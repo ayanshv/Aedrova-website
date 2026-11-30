@@ -415,3 +415,45 @@ def test_the_header_turns_solid_before_words_slide_under_it(browser, site):
             assert page.evaluate(HEADER)[0] == "rgba(0, 0, 0, 0)"
     finally:
         page.close()
+
+
+BROKEN_WORDS = """() => [...document.querySelectorAll('h1,h2,h3,summary')]
+  .filter(el => el.getClientRects().length && !el.closest('[hidden]'))
+  .flatMap(el => { const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT), bad = [];
+    for (let node; (node = walker.nextNode());)
+      for (const word of node.textContent.matchAll(/[A-Za-z’']+/g)) {
+        const range = document.createRange();
+        range.setStart(node, word.index);
+        range.setEnd(node, word.index + word[0].length);
+        const lines = new Set([...range.getClientRects()].map(r => Math.round(r.top)));
+        if (lines.size > 1) bad.push(word[0]);
+      }
+    return bad; })"""
+
+
+@pytest.mark.parametrize("width", [320, 390, 768, 1280, 1920, 2560])
+@pytest.mark.parametrize("path", PAGES)
+def test_no_word_is_ever_split_across_lines(browser, site, path, width):
+    page, _ = open_page(browser, site, path, width)
+    try:
+        page.wait_for_timeout(150)
+        assert page.evaluate(BROKEN_WORDS) == []
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("width", [390, 1280, 1920, 2560])
+def test_home_sections_never_squeeze_their_content(browser, site, width):
+    page, _ = open_page(browser, site, "/", width)
+    try:
+        narrow = page.evaluate(
+            """() => [...document.querySelectorAll('.visual-home > section, .visual-home article')]
+                .filter(el => el.getClientRects().length)
+                .map(el => { const s = getComputedStyle(el);
+                    return [el.id || el.className, Math.round(el.clientWidth
+                        - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight))]; })
+                .filter(row => row[1] < Math.min(innerWidth - 48, 700))"""
+        )
+        assert narrow == []
+    finally:
+        page.close()

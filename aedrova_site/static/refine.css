@@ -296,6 +296,10 @@ button, summary { -webkit-user-select: none; user-select: none; }
 .scene-caption { font-size: 13px; }
 .illustration-motion { display: none; }
 
+/* These two had their own narrow boxes. The padding above does the centring now, so the box
+   must stay full width, or the side padding eats the words on large screens. */
+.visual-home > .visual-faq, .visual-home > .team-invitation { width: auto; max-width: none; }
+.visual-home > .visual-faq { padding-inline: max(20px, calc((100% - 760px) / 2)); }
 .visual-home .visual-faq h2 { font-size: clamp(34px, 4.4vw, 56px); }
 .visual-home .team-invitation {
   margin: 0;
