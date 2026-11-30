@@ -477,10 +477,10 @@ def test_the_demo_matches_screen_and_theme_and_waits_to_be_seen(
         page.wait_for_timeout(300)
         source, poster, _ = page.evaluate(DEMO)
         assert source is None  # nothing downloads while it only peeks over the film
-        assert poster == f"/static/demo/{shape}-{theme}.webp"
+        assert poster.startswith(f"/static/demo/{shape}-{theme}.webp?v=")
         page.locator(".demo-video").evaluate("el => el.scrollIntoView({block: 'center'})")
         page.wait_for_timeout(500)
-        assert page.evaluate(DEMO)[0] == f"/static/demo/{shape}-{theme}.mp4"
+        assert page.evaluate(DEMO)[0].startswith(f"/static/demo/{shape}-{theme}.mp4?v=")
         assert errors == []
     finally:
         page.close()
@@ -493,7 +493,7 @@ def test_the_demo_stays_still_with_reduced_motion_until_asked(browser, site):
         page.wait_for_timeout(400)
         assert page.evaluate(DEMO)[0] is None and page.evaluate(DEMO)[2] == "Play demo"
         page.click(".demo-toggle")
-        assert page.evaluate(DEMO)[0] == "/static/demo/wide-light.mp4"
+        assert page.evaluate(DEMO)[0].startswith("/static/demo/wide-light.mp4?v=")
     finally:
         page.close()
 
@@ -521,3 +521,19 @@ def test_the_film_plays_first_and_hands_over_to_the_demo(browser, site, width):
         assert page.evaluate(f"{film}.paused")  # only one thing moves
     finally:
         page.close()
+
+
+def test_a_re_rendered_demo_gets_a_new_address(tmp_path):
+    from aedrova_site.app import ROOT, asset_fingerprint
+
+    static = tmp_path / "static"
+    (static / "locales").mkdir(parents=True)
+    (static / "demo").mkdir()
+    for source in (ROOT / "static").glob("*.*"):
+        if source.suffix in {".css", ".js"}:
+            (static / source.name).write_bytes(source.read_bytes())
+    (static / "feature-scenes.css").write_text("fixture")
+    (static / "demo/wide-light.mp4").write_bytes(b"first cut")
+    first = asset_fingerprint(tmp_path)
+    (static / "demo/wide-light.mp4").write_bytes(b"second cut")
+    assert asset_fingerprint(tmp_path) != first

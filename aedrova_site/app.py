@@ -188,6 +188,8 @@ def asset_fingerprint(root):
         )
     ]
     paths.extend(sorted((static / "locales").glob("*.json")))
+    # The demo films are re-rendered under the same names, so they count too.
+    paths.extend(sorted((static / "demo").glob("*.*")))
     digest = hashlib.sha256()
     for path in paths:
         digest.update(str(path.relative_to(static)).encode())

@@ -91,11 +91,12 @@ if(demo){
   }
   function syncDemo(){
     const name=cut();
-    demo.poster='/static/demo/'+name+'.webp';
+    const stamp='?v='+demo.dataset.version;
+    demo.poster='/static/demo/'+name+'.webp'+stamp;
     demo.width=wide.matches?1920:1080;demo.height=wide.matches?1200:1350;
     if(loaded&&loaded!==name){demo.removeAttribute('src');demo.load();loaded='';}
     const play=wanted&&inView&&!document.hidden;
-    if(play&&!loaded){loaded=name;demo.src='/static/demo/'+name+'.mp4';}
+    if(play&&!loaded){loaded=name;demo.src='/static/demo/'+name+'.mp4'+stamp;}
     if(play)demo.play().catch(error=>{if(error.name!=='AbortError'){wanted=false;label();}});
     else demo.pause();
     label();
