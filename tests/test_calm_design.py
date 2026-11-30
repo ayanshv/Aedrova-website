@@ -537,3 +537,16 @@ def test_a_re_rendered_demo_gets_a_new_address(tmp_path):
     first = asset_fingerprint(tmp_path)
     (static / "demo/wide-light.mp4").write_bytes(b"second cut")
     assert asset_fingerprint(tmp_path) != first
+
+
+@pytest.mark.parametrize("path", ["/", "/product", "/faq"])
+def test_no_bud_is_presented_as_the_builder(site, path):
+    page = html(site, path)
+
+    assert "Builder" not in re.sub(r"<script.*?</script>", "", page, flags=re.S)
+    assert "I’ll build" not in page  # building belongs to the Aedrova agent
+
+
+def test_the_codebase_bud_is_called_navigator(site):
+    for path in ("/product", "/faq"):
+        assert "Navigator, Designer, Marketing" in html(site, path)
