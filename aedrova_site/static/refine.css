@@ -114,17 +114,44 @@ button, summary { -webkit-user-select: none; user-select: none; }
   .text-link, .visual-text-link { display: inline-flex; align-items: center; min-height: 44px; }
 }
 
-/* Opening screen: say it, offer one action, show the real thing. */
+/* Opening screen: the film sets the mood, then the real app rises out of it. */
 .hero {
   display: flex;
   flex-direction: column;
   align-items: center;
-  padding: calc(var(--bar) + clamp(56px, 10vh, 112px)) 24px 0;
   text-align: center;
+}
+.hero-film {
+  --overlap: clamp(140px, 22vh, 220px);
+  justify-content: center;
+  min-height: min(100svh, 980px);
+  padding: calc(var(--bar) + 24px) 24px calc(var(--overlap) + 24px);
+  overflow: hidden;
+  isolation: isolate;
+  color: #fff;
+  background: #0d0f12;
+}
+.film, .film::after, .film-poster, .film-video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+.film { z-index: -1; }
+.film-poster, .film-video { object-fit: cover; }
+.film-video { opacity: 0; transition: opacity 600ms ease; }
+.film-video.active { opacity: 1; }
+/* Darker under the header and the words, so both stay readable on any frame. */
+.film::after {
+  content: "";
+  background: linear-gradient(
+    rgba(8, 10, 14, 0.72), rgba(8, 10, 14, 0.5) 40%, rgba(8, 10, 14, 0.55) 70%, rgba(8, 10, 14, 0.72)
+  );
 }
 .hero h1 {
   max-width: 11em;
   margin: 0 auto 20px;
+  color: #fff;
   font-size: clamp(44px, 7.6vw, 96px);
   line-height: 1.04;
   letter-spacing: -0.03em;
@@ -132,24 +159,67 @@ button, summary { -webkit-user-select: none; user-select: none; }
 .hero-copy > p {
   max-width: 32em;
   margin: 0 auto 28px;
+  color: rgba(255, 255, 255, 0.9);
   font-size: clamp(18px, 1.8vw, 22px);
   line-height: 1.45;
 }
-.hero-copy > .hero-availability { margin: 0 auto 14px; color: var(--text); font-size: 15px; font-weight: 600; }
+.hero-copy > .hero-availability { margin: 0 auto 14px; color: #fff; font-size: 15px; font-weight: 600; }
 .hero-cta { padding-inline: 28px; font-size: 17px; }
-.hero-product { width: min(1200px, 100%); margin: clamp(48px, 7vw, 88px) auto 0; padding-bottom: clamp(24px, 4vw, 56px); }
+.hero-film .button { background: #fff; color: #14181f; }
+.film-toggle {
+  display: block;
+  min-height: 44px;
+  margin: 10px auto 0;
+  padding: 0 14px;
+  border: 0;
+  color: rgba(255, 255, 255, 0.75);
+  background: none;
+  font-size: 13px;
+}
+.hero-film :focus-visible { outline-color: #fff; }
+
+.hero-rise {
+  position: relative;
+  z-index: 2;
+  margin-top: calc(-1 * clamp(140px, 22vh, 220px));
+  padding: 0 24px;
+  text-align: center;
+}
+.hero-product { width: min(1200px, 100%); margin: 0 auto; padding-bottom: clamp(40px, 6vw, 80px); }
 .hero-product img {
   display: block;
   width: 100%;
   height: auto;
   border-radius: 14px;
-  box-shadow: 0 0 0 1px var(--edge), 0 30px 80px rgba(16, 19, 24, 0.13);
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14), 0 34px 90px rgba(8, 10, 14, 0.34);
 }
 .hero-product figcaption { margin-top: 16px; color: var(--muted); font-size: 13px; }
-.hero .mobile-workspace-preview { width: 100%; margin-top: 44px; }
+.hero-rise .mobile-workspace-preview { width: 100%; margin: 0 auto 48px; }
 .mobile-preview-label { font-size: 12px; }
-@media (max-width: 700px) { .hero-product { display: none; } }
+@media (max-width: 700px) {
+  .hero-product { display: none; }
+  .hero-film { --overlap: 150px; min-height: min(84svh, 700px); }
+  .hero-rise { margin-top: -150px; }
+}
 @media (min-width: 701px) { .workspace-peek { display: none; } }
+
+/* The header is clear only while the film is behind it. */
+@media (scripting: enabled) {
+  .nav.nav-over-film, .home-page .nav.nav-over-film {
+    background: transparent;
+    box-shadow: none;
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+  .home-page .nav.nav-over-film .wordmark,
+  .home-page .nav.nav-over-film .desktop-nav > a:not(.button),
+  .home-page .nav.nav-over-film .theme-toggle,
+  .home-page .nav.nav-over-film .menu-toggle { color: #fff; }
+  .home-page .nav.nav-over-film .desktop-nav .button { background: #fff; color: #14181f; }
+  .menu-open.home-page .nav.nav-over-film .wordmark,
+  .menu-open.home-page .nav.nav-over-film .menu-toggle { color: var(--text); }
+}
+.nav { transition: background-color 200ms ease; }
 
 /* Chapters: full-width fields that alternate light and near-black. */
 .visual-home { width: auto; margin: 0; }

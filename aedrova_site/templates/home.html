@@ -1,19 +1,27 @@
 {% extends "base.html" %}
 {% block body_class %}home-page{% endblock %}
 {% block main %}
-<section class="hero" aria-labelledby="hero-heading">
+<section class="hero hero-film" aria-labelledby="hero-heading">
+  <div class="film" aria-hidden="true">
+    <img class="film-poster" src="/static/overhead-pedestrians.jpg" alt="">
+    <video class="film-video" poster="/static/overhead-pedestrians.jpg" muted loop playsinline preload="none" data-src="/static/overhead-pedestrians.mp4"></video>
+  </div>
   <div class="hero-copy">
     <h1 id="hero-heading">Your team working as one</h1>
     <p>Your team’s shared context. Your Aedrova agent. One workspace to build together.</p>
     {% if waitlist_only %}<p class="hero-availability">Coming soon for Mac and Windows</p>{% endif %}
     <a class="button hero-cta" href="{{ "/waitlist" if waitlist_only else "/onboarding" }}">{{ "Join the waitlist" if waitlist_only else "Get started" }}</a>
+    <button class="film-toggle" type="button" aria-label="Pause background video">Pause video</button>
   </div>
+</section>
+
+<div class="hero-rise">
   <figure class="hero-product">
     <picture><img class="meeting-image-light" src="/static/app-light.webp" srcset="/static/app-light-small.webp 1100w, /static/app-light.webp 2200w" sizes="(max-width: 1200px) 92vw, 1100px" width="2200" height="1375" alt="Aedrova desktop app showing a product channel, its pinned decision and the message box" fetchpriority="high"><img class="meeting-image-dark" src="/static/app-dark.webp" srcset="/static/app-dark-small.webp 1100w, /static/app-dark.webp 2200w" sizes="(max-width: 1200px) 92vw, 1100px" width="2200" height="1375" alt="Aedrova desktop app in dark mode showing a product channel, its pinned decision and the message box" loading="lazy"></picture>
     <figcaption>The Aedrova desktop app, shown with sample data</figcaption>
   </figure>
   {% include "mobile-workspace-preview.html" %}
-</section>
+</div>
 
 <div class="visual-home">
   <section class="chapter band-dark context-section" id="how-it-works" aria-labelledby="context-heading">

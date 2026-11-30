@@ -40,14 +40,21 @@ def html(site, path="/"):
     return response.text
 
 
-def test_home_leads_with_the_real_app_instead_of_video(site):
+def test_home_opens_on_the_film_and_then_the_real_app(site):
     page = html(site)
 
-    assert "<video" not in page and 'class="cinema"' not in page
-    assert "/static/app-light.webp" in page and "/static/app-dark.webp" in page
-    assert "shown with sample data" in page
-    for name in ("app-light.webp", "app-dark.webp", "app-light-small.webp"):
-        assert site.get("/static/" + name).status_code == 200
+    videos = re.findall(r"<video[^>]*>", page)
+    assert len(videos) == 1
+    for part in ("muted", "loop", "playsinline", 'preload="none"',
+                 'poster="/static/overhead-pedestrians.jpg"',
+                 'data-src="/static/overhead-pedestrians.mp4"'):
+        assert part in videos[0], part
+    assert " src=" not in videos[0]  # nothing downloads until it is allowed to play
+    assert 'class="film-toggle"' in page
+    assert page.index("<video") < page.index("/static/app-light.webp")
+    assert "/static/app-dark.webp" in page and "shown with sample data" in page
+    for gone in ("hero-facts", "hero-scroll", "Discover more"):
+        assert gone not in page
 
 
 def test_availability_is_plain_text_above_one_button(site):
@@ -326,5 +333,85 @@ def test_dark_chapters_reach_both_edges(browser, site, path, width):
                 .filter(row => row[1] || row[2])"""
         )
         assert gaps == []
+    finally:
+        page.close()
+
+
+HEADER = """() => { const nav = document.querySelector('.nav');
+    return [getComputedStyle(nav).backgroundColor,
+            getComputedStyle(nav.querySelector('.wordmark')).color]; }"""
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_the_header_is_clear_over_the_film_and_solid_after_it(browser, site, width):
+    page, errors = open_page(browser, site, "/", width)
+    try:
+        page.wait_for_timeout(300)
+        background, ink = page.evaluate(HEADER)
+        assert background == "rgba(0, 0, 0, 0)" and ink == "rgb(255, 255, 255)"
+        page.evaluate("window.scrollTo({top: 2400, behavior: 'instant'})")
+        page.wait_for_timeout(400)
+        background, ink = page.evaluate(HEADER)
+        assert background != "rgba(0, 0, 0, 0)" and ink != "rgb(255, 255, 255)"
+        assert errors == []
+    finally:
+        page.close()
+
+
+def test_the_phone_menu_stays_readable_over_the_film(browser, site):
+    page, _ = open_page(browser, site, "/", 390)
+    try:
+        page.wait_for_timeout(300)
+        page.click(".menu-toggle")
+        colour = page.evaluate("getComputedStyle(document.querySelector('.menu-toggle')).color")
+        assert colour != "rgb(255, 255, 255)"
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_the_app_rises_out_of_the_film(browser, site, width):
+    page, _ = open_page(browser, site, "/", width)
+    try:
+        product = ".hero-product" if width > 700 else ".mobile-workspace-preview"
+        film, top = page.evaluate(
+            f"""[document.querySelector('.hero-film').getBoundingClientRect().bottom,
+                 document.querySelector('{product}').getBoundingClientRect().top]"""
+        )
+        assert top < film - 60  # they overlap
+        if width > 700:
+            assert top < 844  # and the app is already in sight
+    finally:
+        page.close()
+
+
+def test_reduced_motion_holds_the_film_until_asked(browser, site):
+    page, _ = open_page(browser, site, "/", 1280, reduced_motion="reduce")
+    try:
+        page.wait_for_timeout(300)
+        video = "document.querySelector('.film-video')"
+        assert page.evaluate(f"[{video}.paused, {video}.getAttribute('src')]") == [True, None]
+        button = page.locator(".film-toggle")
+        assert button.inner_text() == "Play video"
+        button.click()
+        assert page.evaluate(f"{video}.getAttribute('src')").endswith("pedestrians.mp4")
+    finally:
+        page.close()
+
+
+def test_the_header_turns_solid_before_words_slide_under_it(browser, site):
+    page, _ = open_page(browser, site, "/", 1280)
+    try:
+        page.wait_for_timeout(300)
+        for _ in range(2):  # down, up, and down again
+            page.evaluate(
+                """window.scrollTo({behavior: 'instant', top:
+                    document.querySelector('h1').getBoundingClientRect().top + scrollY - 30})"""
+            )
+            page.wait_for_timeout(400)
+            assert page.evaluate(HEADER)[0] != "rgba(0, 0, 0, 0)"
+            page.evaluate("window.scrollTo({top: 0, behavior: 'instant'})")
+            page.wait_for_timeout(400)
+            assert page.evaluate(HEADER)[0] == "rgba(0, 0, 0, 0)"
     finally:
         page.close()

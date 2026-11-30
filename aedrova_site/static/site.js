@@ -38,6 +38,45 @@ document.querySelectorAll('.theme-toggle').forEach(button=>button.addEventListen
 document.querySelectorAll('.desktop-nav a,.mobile-menu a').forEach(link=>{if(link.getAttribute('href')===location.pathname&&location.pathname!=='/')link.setAttribute('aria-current','page');});
 
 
+const film=$('.hero-film');
+if(film){
+  const nav=$('.nav'),video=film.querySelector('.film-video'),toggle=film.querySelector('.film-toggle');
+  const reduced=matchMedia('(prefers-reduced-motion: reduce)');
+  let visible=true,paused=reduced.matches,blocked=false,pending=false;
+  video.muted=true;video.defaultMuted=true;
+  function renderFilm(){
+    const stopped=paused||blocked;
+    toggle.textContent=stopped?'Play video':'Pause video';
+    toggle.setAttribute('aria-label',stopped?'Play background video':'Pause background video');
+  }
+  function syncFilm(){
+    if(!paused&&visible&&!document.hidden){
+      if(!video.hasAttribute('src')){video.src=video.dataset.src;video.load();}
+      if(!pending){
+        pending=true;
+        video.play().catch(error=>{
+          if(error.name!=='AbortError'&&!paused&&visible&&!document.hidden){blocked=true;renderFilm();}
+        }).finally(()=>{pending=false;});
+      }
+    }else video.pause();
+    renderFilm();
+  }
+  video.addEventListener('playing',()=>{blocked=false;video.classList.add('active');renderFilm();});
+  video.addEventListener('error',()=>{video.classList.remove('active');blocked=true;renderFilm();});
+  toggle.addEventListener('click',()=>{
+    paused=blocked?false:!paused;blocked=false;
+    if(video.error){video.src=video.dataset.src;video.load();}
+    syncFilm();
+  });
+  document.addEventListener('visibilitychange',syncFilm);
+  reduced.addEventListener('change',event=>{paused=event.matches;syncFilm();});
+  if('IntersectionObserver' in window){
+    new IntersectionObserver(entries=>{visible=entries[0].isIntersecting;syncFilm();},{threshold:.05}).observe(film);
+    // Clear only while nothing but film is behind it: solid before the headline slides under.
+    new IntersectionObserver(entries=>{const last=entries[entries.length-1];nav.classList.toggle('nav-over-film',last.boundingClientRect.top>64);},{rootMargin:'-64px 0px 100000px 0px',threshold:1}).observe(film.querySelector('h1'));
+  }else nav.classList.remove('nav-over-film');
+  syncFilm();
+}
 const menuButton=$('.menu-toggle'),menu=$('#mobile-menu');
 if(menuButton&&menu){
   const behind=[$('main'),$('footer'),$('.nav .wordmark')];

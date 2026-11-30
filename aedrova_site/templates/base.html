@@ -29,7 +29,7 @@
 </head>
 <body class="{% block body_class %}inner-page{% endblock %}">
 <a class="skip" href="#main">Skip to content</a>
-<header class="nav">
+<header class="nav{% if request.url.path == '/' %} nav-over-film{% endif %}">
   <a class="wordmark" href="/" aria-label="Aedrova home"><img src="/static/brand.png" alt="" width="36" height="36">{% include "brand-wordmark.svg" %}</a>
   <nav class="desktop-nav liquid-glass" aria-label="Main navigation">
     <a href="/#how-it-works">How it works</a><a href="/#features">The workspace</a><a href="/#ai-teammates">Buds</a><a href="/#meetings">Meetings</a><a href="/onboarding">Plans</a>{% if not waitlist_only %}<a href="/account">Sign in</a>{% endif %}
