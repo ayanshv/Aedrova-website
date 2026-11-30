@@ -1,21 +1,18 @@
 {% extends "base.html" %}
 {% block body_class %}home-page{% endblock %}
 {% block main %}
-<section class="cinema" aria-label="A space to build together">
-  <div class="scene-backdrop" aria-hidden="true">
-    <img class="scene-poster active" src="/static/overhead-pedestrians.jpg" alt="">
-    <video class="scene" poster="/static/overhead-pedestrians.jpg" autoplay muted loop playsinline preload="auto" data-src="/static/overhead-pedestrians.mp4"></video>
-  </div>
-  <div class="scene-shade" aria-hidden="true"></div>
-  <div class="cinema-content">
-    <h1>Your team working as one</h1>
+<section class="hero" aria-labelledby="hero-heading">
+  <div class="hero-copy">
+    <h1 id="hero-heading">Your team working as one</h1>
     <p>Your team’s shared context. Your Aedrova agent. One workspace to build together.</p>
-    <a class="hero-entry liquid-glass" href="{{ "/waitlist" if waitlist_only else "/onboarding" }}"><span>{{ "Coming soon for Mac and Windows" if waitlist_only else "Your next workspace" }}</span><span class="entry-action">{{ "Join waitlist today" if waitlist_only else "Get started" }} <span aria-hidden="true">↗</span></span></a>
-    {% include "mobile-workspace-preview.html" %}
+    {% if waitlist_only %}<p class="hero-availability">Coming soon for Mac and Windows</p>{% endif %}
+    <a class="button hero-cta" href="{{ "/waitlist" if waitlist_only else "/onboarding" }}">{{ "Join the waitlist" if waitlist_only else "Get started" }}</a>
   </div>
-  <span class="bud-peek hero-bud-companion" aria-hidden="true"><span class="site-bud look-designer"></span></span>
-  <span class="bud-peek hero-bud" aria-hidden="true"><span class="site-bud look-builder"></span></span>
-  <div class="cinema-bottom"><div class="hero-facts"><span>Private workspaces</span><i></i><span>Your Aedrova agent</span><i></i><span>Your local project</span><i></i><span>Mac and Windows</span></div><div class="scene-controls"><button class="motion-toggle" aria-label="Pause background video">Pause motion <span aria-hidden="true">Ⅱ</span></button><a class="hero-scroll" href="#how-it-works" aria-label="Scroll down to learn about Aedrova"><span class="scroll-arrow" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none"><path d="M16 5v21M7 17l9 9 9-9" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg></span><span class="scroll-label">Discover more</span></a></div></div>
+  <figure class="hero-product">
+    <picture><img class="meeting-image-light" src="/static/app-light.webp" srcset="/static/app-light-small.webp 1100w, /static/app-light.webp 2200w" sizes="(max-width: 1200px) 92vw, 1100px" width="2200" height="1375" alt="Aedrova desktop app showing a product channel, its pinned decision and the message box" fetchpriority="high"><img class="meeting-image-dark" src="/static/app-dark.webp" srcset="/static/app-dark-small.webp 1100w, /static/app-dark.webp 2200w" sizes="(max-width: 1200px) 92vw, 1100px" width="2200" height="1375" alt="Aedrova desktop app in dark mode showing a product channel, its pinned decision and the message box" loading="lazy"></picture>
+    <figcaption>The Aedrova desktop app, shown with sample data</figcaption>
+  </figure>
+  {% include "mobile-workspace-preview.html" %}
 </section>
 
 <div class="visual-home">
@@ -89,6 +86,6 @@
 
   <section class="visual-faq" id="questions" aria-labelledby="visual-faq-heading"><h2 id="visual-faq-heading">A few things to know</h2><div><details><summary>What can my agent see?</summary><p>Permitted conversations, shared files and selected connected resources. Private-source access is checked for each request.</p></details><details><summary>Who approves changes?</summary><p>You review before changes reach your original files. Publishing requires a separate approval.</p></details><details><summary>How do meeting notes work?</summary><p>Audio transcription requires current consent from every participant. AI reuse is a separate choice. You review notes before sharing them as context. Screen sharing does not give the agent automatic visual understanding of your screen.</p></details><details><summary>When can I get it?</summary><p>Mac and Windows releases are being prepared. Public rollout pending final acceptance. <a href="/waitlist">Join the waitlist</a> for availability.</p></details></div></section>
   <section class="team-invitation" id="meet-the-team" aria-labelledby="team-invitation-heading"><div><h2 id="team-invitation-heading">The people behind Aedrova</h2><p>Ayansh Varma, Minh-Khoa Nguyen and Abhinav Thirumala</p></div><a class="visual-text-link" href="/team">Meet the team</a></section>
-  <section class="visual-cta"><span class="site-bud look-marketing" aria-hidden="true"></span><h2>Make something together</h2><a class="button" href="{{ "/waitlist" if waitlist_only else "/onboarding" }}">{{ "Join the waitlist" if waitlist_only else "Get started" }}</a></section>
+  <section class="visual-cta"><h2>Make something together</h2><a class="button" href="{{ "/waitlist" if waitlist_only else "/onboarding" }}">{{ "Join the waitlist" if waitlist_only else "Get started" }}</a></section>
 </div>
 {% endblock %}

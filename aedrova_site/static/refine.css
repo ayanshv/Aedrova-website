@@ -1,0 +1,247 @@
+/*
+ * The calm look: frosted header, large type, generous space, nothing that moves by itself.
+ * Loaded last on every page. Brand fonts, colours and logo come from site.css unchanged.
+ * The opening screen's markup in home.html relies on these rules: undo the whole commit,
+ * not only this file, to go back.
+ */
+
+:root {
+  --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
+  --bar: 52px;
+  --card-radius: 22px;
+}
+
+html {
+  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: 100%;
+  scroll-padding-top: 72px;
+}
+
+p { font-size: 17px; line-height: 1.55; }
+h1, h2 { letter-spacing: -0.022em; line-height: 1.08; text-wrap: balance; }
+p, figcaption { text-wrap: pretty; }
+
+/* Header: a quiet frosted bar. Text behind it is blurred away, never bent. */
+.nav, .home-page .nav {
+  min-height: var(--bar);
+  padding: calc(4px + env(safe-area-inset-top, 0px)) max(24px, env(safe-area-inset-right, 0px))
+    4px max(24px, env(safe-area-inset-left, 0px));
+  color: var(--text);
+  background: var(--bg);
+  background: color-mix(in srgb, var(--bg) 82%, transparent);
+  box-shadow: 0 1px 0 var(--edge);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  backdrop-filter: blur(20px) saturate(180%);
+}
+.nav::before { display: none; }
+.nav .wordmark, .nav .desktop-nav > a:not(.button), .nav .theme-toggle,
+.home-page .nav .menu-toggle, .nav > .menu-toggle {
+  color: var(--text);
+  text-shadow: none;
+}
+.nav .wordmark img { width: 28px; height: 28px; }
+@media (min-width: 1081px) { .nav { grid-template-columns: auto minmax(0, 1fr); } }
+.nav .brand-name { height: calc(17px * var(--wordmark-canvas-scale)); }
+.nav .desktop-nav { padding-block: 0; gap: 26px; }
+.nav .desktop-nav > a:not(.button) {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  font-size: 13px;
+}
+.nav .desktop-nav .button.small { min-height: 32px; padding: 6px 14px; font-size: 13px; gap: 8px; }
+.nav .desktop-nav .button.small span { display: none; }
+@media (max-width: 700px) {
+  .nav, .home-page .nav { padding-inline: max(16px, env(safe-area-inset-left, 0px)); }
+}
+@media (prefers-reduced-transparency: reduce) {
+  .nav, .home-page .nav {
+    background: var(--bg);
+    -webkit-backdrop-filter: none;
+    backdrop-filter: none;
+  }
+}
+
+/* Phone menu wears the page's own colours. */
+.mobile-menu {
+  background: var(--bg);
+  color: var(--text);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.mobile-menu nav {
+  min-height: 100%;
+  justify-content: flex-start;
+  align-items: stretch;
+  gap: 0;
+  padding: 84px 28px calc(32px + env(safe-area-inset-bottom, 0px));
+}
+.mobile-menu nav > a:not(.button) {
+  display: flex;
+  align-items: center;
+  min-height: 52px;
+  font-size: 26px;
+  animation: none;
+}
+.mobile-menu .button { background: var(--text); color: var(--bg); margin: 20px 0 8px; }
+.mobile-menu .theme-toggle { min-height: 44px; }
+.menu-toggle[aria-expanded=true], .home-page .nav .menu-toggle[aria-expanded=true] {
+  color: var(--text);
+}
+
+/* Buttons: rounded, roomy, and they answer the press. */
+.button {
+  min-height: 44px;
+  gap: 10px;
+  padding: 11px 22px;
+  border-radius: 980px;
+  font-size: 15px;
+  transition: transform 160ms var(--ease-out), filter 160ms ease, background-color 160ms ease;
+}
+.button.small { font-size: 14px; }
+.button:hover { transform: none; }
+.button:active, summary:active { transform: scale(0.97); }
+@media (hover: hover) and (pointer: fine) {
+  .button:hover { filter: brightness(1.12); }
+  [data-theme=dark] .button:hover { filter: brightness(0.92); }
+}
+button, summary { -webkit-user-select: none; user-select: none; }
+.text-link, .visual-text-link { font-size: 15px; }
+@media (pointer: coarse) {
+  input:not([type=checkbox]):not([type=radio]), textarea, select { font-size: 16px; min-height: 44px; }
+  .text-link, .visual-text-link { display: inline-flex; align-items: center; min-height: 44px; }
+}
+
+/* Opening screen: say it, offer one action, show the real thing. */
+.hero {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: calc(var(--bar) + clamp(56px, 10vh, 112px)) 24px 0;
+  text-align: center;
+}
+.hero h1 {
+  max-width: 11em;
+  margin: 0 auto 20px;
+  font-size: clamp(44px, 7.2vw, 88px);
+  line-height: 1.04;
+  letter-spacing: -0.03em;
+}
+.hero-copy > p {
+  max-width: 32em;
+  margin: 0 auto 28px;
+  font-size: clamp(18px, 1.8vw, 22px);
+  line-height: 1.45;
+}
+.hero-copy > .hero-availability { margin: 0 auto 14px; color: var(--text); font-size: 15px; font-weight: 600; }
+.hero-cta { padding-inline: 28px; font-size: 17px; }
+.hero-product { width: min(1100px, 100%); margin: clamp(48px, 7vw, 88px) auto 0; }
+.hero-product img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 14px;
+  box-shadow: 0 0 0 1px var(--edge), 0 30px 80px rgba(16, 19, 24, 0.13);
+}
+.hero-product figcaption { margin-top: 16px; color: var(--muted); font-size: 13px; }
+.hero .mobile-workspace-preview { width: 100%; margin-top: 44px; }
+.mobile-preview-label { font-size: 12px; }
+@media (max-width: 700px) { .hero-product { display: none; } }
+@media (min-width: 701px) { .workspace-peek { display: none; } }
+
+/* Sections: one idea at a time, with room around it. */
+.visual-home { width: min(100% - 40px, 1100px); }
+.visual-section, .visual-duo, .visual-faq { padding-top: 132px; }
+.visual-duo { margin-top: 0; }
+.visual-home h2 {
+  font-family: var(--serif);
+  font-size: clamp(34px, 4.4vw, 56px);
+  font-weight: 700;
+  letter-spacing: -0.025em;
+}
+.visual-home .visual-heading p, .visual-home .connected-copy p, .visual-home .feature-copy p {
+  font-size: 19px;
+}
+.feature-scene { border-radius: var(--card-radius); }
+.scene-caption { font-size: 13px; }
+.illustration-motion { display: none; }
+.visual-cta { padding: 132px 0 120px; }
+.visual-cta h2 { font-size: clamp(36px, 5vw, 60px); }
+@media (max-width: 700px) {
+  .visual-section, .visual-duo, .visual-faq { padding-top: 84px; }
+  .visual-heading { flex-direction: column; align-items: flex-start; gap: 14px; }
+  .visual-cta { padding: 84px 0 72px; }
+}
+summary { min-height: 44px; }
+
+.page-header { padding: calc(var(--bar) + 20px) 24px 40px; }
+.page-header h1 { font-size: clamp(40px, 5.6vw, 64px); }
+.page-header p { max-width: 34em; font-size: 19px; }
+
+/* Footer: readable, and every link is easy to hit. */
+.footer-columns > div { gap: 0; }
+.footer-columns a, .footer-columns .storage-settings {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  font-size: 13px;
+  text-align: start;
+}
+@media (pointer: coarse) {
+  .footer-columns a, .footer-columns .storage-settings { min-height: 44px; font-size: 14px; }
+}
+.trust-footer { padding-bottom: calc(32px + env(safe-area-inset-bottom, 0px)); }
+
+/* The storage question sits in a corner instead of covering the page. */
+.storage-notice {
+  left: auto;
+  right: 16px;
+  bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+  width: min(380px, calc(100% - 32px));
+  max-height: 60dvh;
+  margin: 0;
+  padding: 16px;
+  overflow: auto;
+  border-radius: 18px;
+  box-shadow: 0 18px 50px rgba(16, 19, 24, 0.16);
+}
+.storage-notice[hidden] { display: none; }
+.storage-notice h2 { font-size: 15px; }
+.storage-notice p { font-size: 13px; line-height: 1.45; }
+.storage-actions { display: grid; grid-template-columns: 1fr 1fr; }
+.storage-actions .button { padding: 10px 12px; font-size: 13px; }
+@media (max-width: 500px) {
+  .storage-notice { right: 8px; width: calc(100% - 16px); gap: 8px; padding: 12px; }
+  .storage-notice p { line-height: 1.35; }
+}
+
+/* Nothing loops, floats or waits for a scroll before it can be read. */
+.agent-art > img, .sweep, .scroll-arrow svg, .bud-role .site-bud, .bud-peek .site-bud,
+.visual-home.motion-enabled .bud-portrait > .site-bud,
+.visual-home.motion-enabled .audio-wave > span {
+  animation: none !important;
+}
+.js-motion :is(.reveal, .team-member), .js-motion :is(.reveal, .team-member).visible {
+  opacity: 1;
+  transform: none;
+  animation: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .button, summary { transition: filter 160ms ease, background-color 160ms ease; }
+  .button:active, summary:active { transform: none; filter: brightness(0.9); }
+}
+
+/* No caption smaller than 12px, however small the screen. */
+.visual-home .feature-scene :is(code, .code-lines span, .source-sheet p, .evidence-reference,
+  .build-outcome-detail, .tool-source span, .connected-bud-note p) {
+  font-size: 12px;
+}
+.team-page .team-tier-label, .team-tier-label { font-size: 12px; }
+.visual-home .build-phase-controls button { min-height: 44px; }

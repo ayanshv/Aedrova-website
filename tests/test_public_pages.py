@@ -144,26 +144,6 @@ def test_signed_in_account_retains_all_workspace_and_billing_controls(client):
     assert 'href="/download"' in response.text
 
 
-def test_hero_keeps_local_scenery_when_remote_video_is_unavailable(client):
-    nodes = Document(client.get("/").text).nodes
-    posters = [
-        attrs
-        for tag, attrs in nodes
-        if tag == "img" and "scene-poster" in attrs.get("class", "").split()
-    ]
-    videos = [attrs for tag, attrs in nodes if tag == "video"]
-    assert len(posters) == len(videos) == 1
-    assert len({poster["src"] for poster in posters}) == 1
-    assert videos[0]["data-src"] == "/static/overhead-pedestrians.mp4"
-    assert not any("data-scene" in attrs for _, attrs in nodes)
-    for poster, video in zip(posters, videos, strict=True):
-        assert video["poster"] == poster["src"]
-        response = client.get(poster["src"])
-        assert response.status_code == 200
-        assert response.headers["content-type"] == "image/jpeg"
-        assert response.content.startswith(b"\xff\xd8")
-
-
 def test_entry_buttons_navigate_without_javascript_and_assets_are_versioned(client):
     nodes = Document(client.get("/").text).nodes
     entry_links = [

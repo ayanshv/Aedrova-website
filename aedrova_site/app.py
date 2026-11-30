@@ -182,7 +182,7 @@ def asset_fingerprint(root):
             "site.js",
             "preparation.js",
             "localization.js",
-            "navigation-contrast.js",
+            "refine.css",
             "feature-scenes.css",
             "feature-scenes.js",
             "buds-motion.js",
