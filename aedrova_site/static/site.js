@@ -42,7 +42,7 @@ const film=$('.hero-film');
 if(film){
   const nav=$('.nav'),video=film.querySelector('.film-video'),toggle=film.querySelector('.film-toggle');
   const reduced=matchMedia('(prefers-reduced-motion: reduce)');
-  let visible=true,paused=reduced.matches,blocked=false,pending=false;
+  let visible=true,paused=reduced.matches,blocked=false,pending=false,upstaged=false;
   video.muted=true;video.defaultMuted=true;
   function renderFilm(){
     const stopped=paused||blocked;
@@ -50,7 +50,7 @@ if(film){
     toggle.setAttribute('aria-label',stopped?'Play background video':'Pause background video');
   }
   function syncFilm(){
-    if(!paused&&visible&&!document.hidden){
+    if(!paused&&visible&&!upstaged&&!document.hidden){
       if(!video.hasAttribute('src')){video.src=video.dataset.src;video.load();}
       if(!pending){
         pending=true;
@@ -69,6 +69,8 @@ if(film){
     syncFilm();
   });
   document.addEventListener('visibilitychange',syncFilm);
+  // Only one thing moves at a time: the film holds while the demo has the screen.
+  document.addEventListener('aedrova:demo',event=>{upstaged=event.detail;syncFilm();});
   reduced.addEventListener('change',event=>{paused=event.matches;syncFilm();});
   if('IntersectionObserver' in window){
     new IntersectionObserver(entries=>{visible=entries[0].isIntersecting;syncFilm();},{threshold:.05}).observe(film);
@@ -76,6 +78,38 @@ if(film){
     new IntersectionObserver(entries=>{const last=entries[entries.length-1];nav.classList.toggle('nav-over-film',last.boundingClientRect.top>64);},{rootMargin:'-64px 0px 100000px 0px',threshold:1}).observe(film.querySelector('h1'));
   }else nav.classList.remove('nav-over-film');
   syncFilm();
+}
+const demo=$('.demo-video');
+if(demo){
+  const toggle=$('.demo-toggle'),root=document.documentElement;
+  const wide=matchMedia('(min-width: 701px)'),reduced=matchMedia('(prefers-reduced-motion: reduce)');
+  let inView=false,wanted=!reduced.matches,loaded='';
+  const cut=()=>(wide.matches?'wide':'tall')+'-'+(root.dataset.theme==='dark'?'dark':'light');
+  function label(){
+    toggle.textContent=wanted?'Pause demo':'Play demo';
+    toggle.setAttribute('aria-label',wanted?'Pause product demo':'Play product demo');
+  }
+  function syncDemo(){
+    const name=cut();
+    demo.poster='/static/demo/'+name+'.webp';
+    demo.width=wide.matches?1920:1080;demo.height=wide.matches?1200:1350;
+    if(loaded&&loaded!==name){demo.removeAttribute('src');demo.load();loaded='';}
+    const play=wanted&&inView&&!document.hidden;
+    if(play&&!loaded){loaded=name;demo.src='/static/demo/'+name+'.mp4';}
+    if(play)demo.play().catch(error=>{if(error.name!=='AbortError'){wanted=false;label();}});
+    else demo.pause();
+    label();
+    document.dispatchEvent(new CustomEvent('aedrova:demo',{detail:inView}));
+  }
+  toggle.addEventListener('click',()=>{wanted=!wanted;if(wanted)inView=true;syncDemo();});
+  new MutationObserver(syncDemo).observe(root,{attributes:true,attributeFilter:['data-theme']});
+  wide.addEventListener('change',syncDemo);
+  reduced.addEventListener('change',event=>{wanted=!event.matches;syncDemo();});
+  document.addEventListener('visibilitychange',syncDemo);
+  // It starts once you scroll it up the screen, not while it only peeks over the film.
+  if('IntersectionObserver' in window)new IntersectionObserver(entries=>{inView=entries[entries.length-1].intersectionRatio>=.5;syncDemo();},{rootMargin:'0px 0px -25% 0px',threshold:[0,.5]}).observe(demo);
+  else{inView=true;}
+  syncDemo();
 }
 const menuButton=$('.menu-toggle'),menu=$('#mobile-menu');
 if(menuButton&&menu){

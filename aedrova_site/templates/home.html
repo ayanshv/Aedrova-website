@@ -17,10 +17,12 @@
 
 <div class="hero-rise">
   <figure class="hero-product">
-    <picture><img class="meeting-image-light" src="/static/app-light.webp" srcset="/static/app-light-small.webp 1100w, /static/app-light.webp 2200w" sizes="(max-width: 1200px) 92vw, 1100px" width="2200" height="1375" alt="Aedrova desktop app showing a product channel, its pinned decision and the message box" fetchpriority="high"><img class="meeting-image-dark" src="/static/app-dark.webp" srcset="/static/app-dark-small.webp 1100w, /static/app-dark.webp 2200w" sizes="(max-width: 1200px) 92vw, 1100px" width="2200" height="1375" alt="Aedrova desktop app in dark mode showing a product channel, its pinned decision and the message box" loading="lazy"></picture>
-    <figcaption>The Aedrova desktop app, shown with sample data</figcaption>
+    <div class="demo-stage">
+      <video class="demo-video" muted loop playsinline preload="none" width="1920" height="1200" poster="/static/demo/wide-light.webp" aria-label="Animated demo: teammates joke about an invite screen nobody can skip, one asks Aedrova to make invites optional, the agent works through its steps, and the changes are reviewed and applied after approval"></video>
+    </div>
+    <button class="demo-toggle" type="button" aria-label="Pause product demo">Pause demo</button>
+    <figcaption>An animated demo of Aedrova with sample data · Applying changes requires your approval</figcaption>
   </figure>
-  {% include "mobile-workspace-preview.html" %}
 </div>
 
 <div class="visual-home">

@@ -186,18 +186,27 @@ button, summary { -webkit-user-select: none; user-select: none; }
   text-align: center;
 }
 .hero-product { width: min(1200px, 100%); margin: 0 auto; padding-bottom: clamp(40px, 6vw, 80px); }
-.hero-product img {
-  display: block;
-  width: 100%;
-  height: auto;
+.demo-stage {
+  overflow: hidden;
   border-radius: 14px;
+  background: var(--surface);
   box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14), 0 34px 90px rgba(8, 10, 14, 0.34);
 }
-.hero-product figcaption { margin-top: 16px; color: var(--muted); font-size: 13px; }
-.hero-rise .mobile-workspace-preview { width: 100%; margin: 0 auto 48px; }
-.mobile-preview-label { font-size: 12px; }
+.demo-video { display: block; width: 100%; height: auto; aspect-ratio: 16 / 10; }
+.demo-toggle {
+  display: block;
+  min-height: 44px;
+  margin: 8px auto 0;
+  padding: 0 16px;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font-size: 13px;
+}
+.hero-product figcaption { color: var(--muted); font-size: 13px; }
 @media (max-width: 700px) {
-  .hero-product { display: none; }
+  .hero-rise { padding: 0 14px; }
+  .demo-video { aspect-ratio: 4 / 5; }
   .hero-film { --overlap: 150px; min-height: min(84svh, 700px); }
   .hero-rise { margin-top: -150px; }
 }
@@ -330,7 +339,7 @@ button, summary { -webkit-user-select: none; user-select: none; }
 /* The one moment that moves: the app settles into place as you start to scroll. */
 @media (prefers-reduced-motion: no-preference) {
   @supports (animation-timeline: view()) {
-    .hero-product picture {
+    .demo-stage {
       display: block;
       transform-origin: 50% 0;
       animation: product-arrive linear both;

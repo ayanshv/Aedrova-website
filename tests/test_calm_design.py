@@ -30,6 +30,9 @@ PAGES = [
 def site(tmp_path_factory):
     database = tmp_path_factory.mktemp("calm") / "site.sqlite3"
     app = create_app(Config(database=f"sqlite:///{database}", waitlist_only=True))
+    # One visitor loading hundreds of pages in a minute is this file, not a person. The request
+    # limit has its own tests; here it only made results depend on how fast the machine is.
+    app.state.store.rate_limit = lambda *args, **kwargs: None
     with TestClient(app) as client:
         yield client
 
@@ -44,15 +47,15 @@ def test_home_opens_on_the_film_and_then_the_real_app(site):
     page = html(site)
 
     videos = re.findall(r"<video[^>]*>", page)
-    assert len(videos) == 1
+    assert len(videos) == 2
     for part in ("muted", "loop", "playsinline", 'preload="none"',
                  'poster="/static/overhead-pedestrians.jpg"',
                  'data-src="/static/overhead-pedestrians.mp4"'):
         assert part in videos[0], part
     assert " src=" not in videos[0]  # nothing downloads until it is allowed to play
     assert 'class="film-toggle"' in page
-    assert page.index("<video") < page.index("/static/app-light.webp")
-    assert "/static/app-dark.webp" in page and "shown with sample data" in page
+    assert page.index("film-video") < page.index("demo-video")
+    assert "An animated demo of Aedrova with sample data" in page
     for gone in ("hero-facts", "hero-scroll", "Discover more"):
         assert gone not in page
 
@@ -240,7 +243,7 @@ def test_conversation_and_building_are_shown_with_the_real_app(site):
         for theme in ("light", "dark"):
             assert f"/static/{name}-{theme}.webp" in page
             assert site.get(f"/static/{name}-{theme}.webp").status_code == 200
-    assert page.count("shown with sample data") >= 3
+    assert page.count("shown with sample data") >= 2
     assert "Applying changes and publishing require approval" in page
     # Permission-heavy ideas stay as labelled illustrations.
     assert "Illustrated notes" in page and "Illustrated connections" in page
@@ -286,7 +289,7 @@ def test_text_stands_out_from_whatever_is_behind_it(browser, site, path, theme):
 def test_one_signature_moment_the_app_grows_into_place(browser, site, motion):
     page, _ = open_page(browser, site, "/", 1280, reduced_motion=motion)
     try:
-        read = """() => { const el = document.querySelector('.hero-product picture');
+        read = """() => { const el = document.querySelector('.demo-stage');
             return [getComputedStyle(el).animationName,
                     new DOMMatrix(getComputedStyle(el).transform).a]; }"""
         name, scale = page.evaluate(read)
@@ -373,14 +376,13 @@ def test_the_phone_menu_stays_readable_over_the_film(browser, site):
 def test_the_app_rises_out_of_the_film(browser, site, width):
     page, _ = open_page(browser, site, "/", width)
     try:
-        product = ".hero-product" if width > 700 else ".mobile-workspace-preview"
+        product = ".hero-product"
         film, top = page.evaluate(
             f"""[document.querySelector('.hero-film').getBoundingClientRect().bottom,
                  document.querySelector('{product}').getBoundingClientRect().top]"""
         )
         assert top < film - 60  # they overlap
-        if width > 700:
-            assert top < 844  # and the app is already in sight
+        assert top < 844  # and the demo is already in sight
     finally:
         page.close()
 
@@ -455,5 +457,67 @@ def test_home_sections_never_squeeze_their_content(browser, site, width):
                 .filter(row => row[1] < Math.min(innerWidth - 48, 700))"""
         )
         assert narrow == []
+    finally:
+        page.close()
+
+
+DEMO = """() => { const v = document.querySelector('.demo-video');
+    return [v.getAttribute('src'), v.getAttribute('poster'),
+            document.querySelector('.demo-toggle').textContent]; }"""
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("width,shape", [(1280, "wide"), (390, "tall")])
+def test_the_demo_matches_screen_and_theme_and_waits_to_be_seen(
+    browser, site, width, shape, theme
+):
+    page, errors = open_page(browser, site, "/", width)
+    try:
+        page.evaluate(f"document.documentElement.dataset.theme='{theme}'")
+        page.wait_for_timeout(300)
+        source, poster, _ = page.evaluate(DEMO)
+        assert source is None  # nothing downloads while it only peeks over the film
+        assert poster == f"/static/demo/{shape}-{theme}.webp"
+        page.locator(".demo-video").evaluate("el => el.scrollIntoView({block: 'center'})")
+        page.wait_for_timeout(500)
+        assert page.evaluate(DEMO)[0] == f"/static/demo/{shape}-{theme}.mp4"
+        assert errors == []
+    finally:
+        page.close()
+
+
+def test_the_demo_stays_still_with_reduced_motion_until_asked(browser, site):
+    page, _ = open_page(browser, site, "/", 1280, reduced_motion="reduce")
+    try:
+        page.locator(".demo-video").evaluate("el => el.scrollIntoView({block: 'center'})")
+        page.wait_for_timeout(400)
+        assert page.evaluate(DEMO)[0] is None and page.evaluate(DEMO)[2] == "Play demo"
+        page.click(".demo-toggle")
+        assert page.evaluate(DEMO)[0] == "/static/demo/wide-light.mp4"
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("shape", ["wide", "tall"])
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_the_demo_files_are_served_and_stay_small(site, shape, theme):
+    video = site.get(f"/static/demo/{shape}-{theme}.mp4")
+    assert video.status_code == 200 and video.headers["content-type"] == "video/mp4"
+    assert b"ftyp" in video.content[:32] and len(video.content) < 4_500_000
+    assert video.content.index(b"moov") < video.content.index(b"mdat")  # plays while loading
+    assert site.get(f"/static/demo/{shape}-{theme}.webp").status_code == 200
+
+
+@pytest.mark.parametrize("width", [390, 1280])
+def test_the_film_plays_first_and_hands_over_to_the_demo(browser, site, width):
+    page, _ = open_page(browser, site, "/", width)
+    try:
+        page.wait_for_timeout(400)
+        film = "document.querySelector('.film-video')"
+        assert page.evaluate(f"{film}.getAttribute('src')") is not None  # film goes first
+        assert page.evaluate(DEMO)[0] is None
+        page.locator(".demo-video").evaluate("el => el.scrollIntoView({block: 'center'})")
+        page.wait_for_timeout(500)
+        assert page.evaluate(f"{film}.paused")  # only one thing moves
     finally:
         page.close()
