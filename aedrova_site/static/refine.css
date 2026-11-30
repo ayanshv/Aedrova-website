@@ -125,7 +125,7 @@ button, summary { -webkit-user-select: none; user-select: none; }
 .hero h1 {
   max-width: 11em;
   margin: 0 auto 20px;
-  font-size: clamp(44px, 7.2vw, 88px);
+  font-size: clamp(44px, 7.6vw, 96px);
   line-height: 1.04;
   letter-spacing: -0.03em;
 }
@@ -137,7 +137,7 @@ button, summary { -webkit-user-select: none; user-select: none; }
 }
 .hero-copy > .hero-availability { margin: 0 auto 14px; color: var(--text); font-size: 15px; font-weight: 600; }
 .hero-cta { padding-inline: 28px; font-size: 17px; }
-.hero-product { width: min(1100px, 100%); margin: clamp(48px, 7vw, 88px) auto 0; }
+.hero-product { width: min(1200px, 100%); margin: clamp(48px, 7vw, 88px) auto 0; padding-bottom: clamp(24px, 4vw, 56px); }
 .hero-product img {
   display: block;
   width: 100%;
@@ -151,29 +151,170 @@ button, summary { -webkit-user-select: none; user-select: none; }
 @media (max-width: 700px) { .hero-product { display: none; } }
 @media (min-width: 701px) { .workspace-peek { display: none; } }
 
-/* Sections: one idea at a time, with room around it. */
-.visual-home { width: min(100% - 40px, 1100px); }
-.visual-section, .visual-duo, .visual-faq { padding-top: 132px; }
-.visual-duo { margin-top: 0; }
+/* Chapters: full-width fields that alternate light and near-black. */
+.visual-home { width: auto; margin: 0; }
+.visual-home > section, .feature-chapters > article {
+  margin: 0;
+  padding: clamp(88px, 11vw, 148px) max(20px, calc((100% - 1100px) / 2));
+}
 .visual-home h2 {
   font-family: var(--serif);
-  font-size: clamp(34px, 4.4vw, 56px);
+  font-size: clamp(38px, 6vw, 76px);
   font-weight: 700;
-  letter-spacing: -0.025em;
+  line-height: 1.06;
+  letter-spacing: -0.03em;
 }
-.visual-home .visual-heading p, .visual-home .connected-copy p, .visual-home .feature-copy p {
-  font-size: 19px;
+.chapter { scroll-margin-top: var(--bar); }
+.chapter-heading { max-width: 860px; margin: 0 auto 64px; text-align: center; }
+.visual-home .chapter-heading p { max-width: 30em; margin: 0 auto; font-size: clamp(19px, 2vw, 23px); line-height: 1.45; }
+.chapter-heading .visual-text-link { display: inline-flex; align-items: center; min-height: 44px; margin-top: 18px; }
+
+.band-dark {
+  --bg: #0b0d11;
+  --surface: #171b22;
+  --soft: #222731;
+  --text: #f5f6f8;
+  --muted: #a3aec0;
+  --edge: rgba(255, 255, 255, 0.1);
+  --blue: #6c9eff;
+  --glass: rgba(28, 28, 30, 0.7);
+  --scene-bg: #171b22;
+  --scene-blue: #6c9eff;
+  --scene-wash: #253a5c;
+  --scene-green: #85c8a5;
+  --scene-green-wash: #243b31;
+  --scene-red: #e6a0a7;
+  --scene-red-wash: #422c32;
+  --scene-shadow: 0 16px 48px rgba(0, 0, 0, 0.3), 0 3px 10px rgba(0, 0, 0, 0.12);
+  color-scheme: dark;
+  color: var(--text);
+  background: var(--bg);
 }
+/* In the dark theme the page is already deep, so the chapters step down to true night. */
+[data-theme=dark] .band-dark { --bg: #050608; --surface: #14181f; --scene-bg: #14181f; }
+.band-dark .button { background: var(--text); color: var(--bg); }
+.band-dark .meeting-image-dark { display: block !important; }
+.band-dark .meeting-image-light { display: none !important; }
+
+/* The real app, large. */
+.product-shot { margin: 0 auto; }
+.product-shot img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 16px;
+  box-shadow: 0 0 0 1px var(--edge), 0 40px 100px rgba(0, 0, 0, 0.28);
+}
+.product-shot-build { max-width: 820px; }
+.product-shot-build img { box-shadow: 0 0 0 1px var(--edge), 0 30px 80px rgba(16, 19, 24, 0.14); }
+.product-shot figcaption { margin-top: 20px; color: var(--muted); font-size: 13px; text-align: center; }
+
+/* One idea beside its picture. */
+.chapter-split {
+  display: grid;
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+  align-items: center;
+  gap: 56px;
+}
+.chapter-split .feature-copy, .chapter-split .connected-copy { margin: 0; }
+.visual-home .chapter-split h2 { font-size: clamp(34px, 3.8vw, 52px); }
+.visual-home .chapter-split .feature-copy p, .visual-home .chapter-split .connected-copy p { font-size: 19px; }
+.chapter-split figure { margin: 0; }
+.feature-chapters > #ai-teammates .feature-copy { order: 2; }
+.feature-chapters > #ai-teammates { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); }
 .feature-scene { border-radius: var(--card-radius); }
 .scene-caption { font-size: 13px; }
 .illustration-motion { display: none; }
-.visual-cta { padding: 132px 0 120px; }
-.visual-cta h2 { font-size: clamp(36px, 5vw, 60px); }
-@media (max-width: 700px) {
-  .visual-section, .visual-duo, .visual-faq { padding-top: 84px; }
-  .visual-heading { flex-direction: column; align-items: flex-start; gap: 14px; }
-  .visual-cta { padding: 84px 0 72px; }
+
+.visual-home .visual-faq h2 { font-size: clamp(34px, 4.4vw, 56px); }
+.visual-home .team-invitation {
+  margin: 0;
+  padding: 56px max(20px, calc((100% - 1100px) / 2));
+  border-top: 1px solid var(--edge);
 }
+
+/* Endings: one line, one action, in the dark. */
+.visual-cta, .statement { text-align: center; }
+.visual-home > .visual-cta { padding-block: clamp(110px, 14vw, 180px); }
+.visual-cta h2 { margin: 0 auto 32px; max-width: 12em; }
+.visual-home .visual-cta .button { padding-inline: 28px; font-size: 17px; }
+.statement.band-dark { max-width: none; margin: 0; padding: clamp(100px, 12vw, 150px) 24px; }
+.statement h2 { font-size: clamp(38px, 6vw, 72px); }
+.statement .text-link { color: var(--text); }
+.trust-footer.band-dark { margin: 0; max-width: none; border-top: 1px solid var(--edge); }
+.band-dark .footer-social img:not(.footer-social-dark) { display: none !important; }
+.band-dark .footer-social-dark { display: block !important; }
+.band-dark .brand-name, .band-dark .footer-columns h2 { color: var(--text); }
+.band-dark select { background-color: var(--surface); color: var(--text); border-color: var(--edge); }
+
+@media (max-width: 860px) {
+  .chapter-split, .feature-chapters > #ai-teammates { grid-template-columns: minmax(0, 1fr); gap: 36px; }
+  .feature-chapters > #ai-teammates .feature-copy { order: 0; }
+  .chapter-heading { margin-bottom: 40px; }
+}
+
+/* The one moment that moves: the app settles into place as you start to scroll. */
+@media (prefers-reduced-motion: no-preference) {
+  @supports (animation-timeline: view()) {
+    .hero-product picture {
+      display: block;
+      transform-origin: 50% 0;
+      animation: product-arrive linear both;
+      animation-timeline: view();
+      animation-range: entry 0% cover 48%;
+    }
+  }
+}
+@keyframes product-arrive {
+  from { transform: scale(0.9); }
+  to { transform: scale(1); }
+}
+
+/* Plans: four clear cards, the suggested one in the dark. */
+.plans { gap: 16px; max-width: 1180px; margin-inline: auto; padding-inline: 20px; }
+.plans .plan { border: 0; border-radius: var(--card-radius); background: var(--surface); box-shadow: 0 1px 2px rgba(16, 19, 24, 0.05); }
+.plans .plan.recommended {
+  --surface: #14181f;
+  --text: #f5f6f8;
+  --muted: #a3aec0;
+  --edge: rgba(255, 255, 255, 0.12);
+  color: var(--text);
+  background: var(--surface);
+  box-shadow: 0 30px 70px rgba(16, 19, 24, 0.22);
+}
+[data-theme=dark] .plans .plan.recommended { --surface: #252e3f; box-shadow: 0 0 0 1px #6c9eff; }
+.plans .plan h2, .plans .plan .price { color: var(--text); }
+.plans .plan.recommended .button { background: #1f5fe0; color: #fff; }
+.plans .plan p, .plans .plan li { font-size: 14px; }
+.plans .price small { display: inline-block; font-size: 13px; }
+
+/* Reading pages: a comfortable measure and clear steps between topics. */
+.inner-page .page-header { padding-top: calc(var(--bar) + clamp(56px, 8vw, 104px)); padding-bottom: 48px; }
+.inner-page .page-header h1 { font-size: clamp(42px, 6.4vw, 80px); letter-spacing: -0.03em; }
+.inner-page main h2 { margin-top: 1.6em; margin-bottom: 0.6em; }
+.inner-page main p, .inner-page main li { max-width: 68ch; }
+.inner-page .page-header p, .pricing-disclosure { margin-inline: auto; }
+.inner-page .plans .plan h2, .inner-page .statement h2, .inner-page .wizard h2,
+.inner-page .login-panel h2 { margin-top: 0; }
+.inner-page main img.meeting-image-light, .inner-page main img.meeting-image-dark { border-radius: 14px; }
+
+.inner-page p.eyebrow { font-size: 14px; font-weight: 400; letter-spacing: normal; line-height: 1.5; }
+
+/* The parts the browser draws. */
+::selection { background: color-mix(in srgb, var(--blue) 28%, transparent); }
+input, textarea { caret-color: var(--blue); }
+a:focus-visible, button:focus-visible, summary:focus-visible, input:focus-visible,
+select:focus-visible, textarea:focus-visible {
+  outline: 2px solid var(--blue);
+  outline-offset: 3px;
+}
+a { text-underline-offset: 0.2em; }
+.price, .plans .price { font-variant-numeric: tabular-nums; }
+@media (hover: hover) and (pointer: fine) {
+  .footer-columns a, .nav .desktop-nav > a:not(.button) { transition: color 150ms ease, opacity 150ms ease; }
+  .nav .desktop-nav > a:not(.button):hover { opacity: 0.65; }
+}
+
 summary { min-height: 44px; }
 
 .page-header { padding: calc(var(--bar) + 20px) 24px 40px; }

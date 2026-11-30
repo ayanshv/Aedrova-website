@@ -184,7 +184,6 @@ def asset_fingerprint(root):
             "localization.js",
             "refine.css",
             "feature-scenes.css",
-            "feature-scenes.js",
             "buds-motion.js",
         )
     ]

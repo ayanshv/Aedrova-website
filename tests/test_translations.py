@@ -186,7 +186,6 @@ def test_locale_updates_and_new_catalogs_invalidate_browser_assets(tmp_path):
         "localization.js",
         "refine.css",
         "feature-scenes.css",
-        "feature-scenes.js",
         "buds-motion.js",
     ):
         (static / name).write_text("fixture")

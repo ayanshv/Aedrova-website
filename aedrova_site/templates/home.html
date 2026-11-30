@@ -16,29 +16,31 @@
 </section>
 
 <div class="visual-home">
-  <section class="visual-section context-section" id="how-it-works" aria-labelledby="context-heading">
-    <div class="visual-heading">
-      <div><h2 id="context-heading">Already on the same page</h2><p>Your conversations, decisions and files. A useful starting point for every request.</p></div>
-      <button class="illustration-motion" type="button" aria-pressed="false"><span aria-hidden="true">Ⅱ</span> Pause illustrations</button>
+  <section class="chapter band-dark context-section" id="how-it-works" aria-labelledby="context-heading">
+    <div class="chapter-heading">
+      <h2 id="context-heading">Already on the same page</h2>
+      <p>Your conversations, decisions and files. A useful starting point for every request.</p>
     </div>
-    <figure class="context-scene feature-scene" data-feature-scene aria-label="Illustration of Aedrova turning permitted team context into a source-backed answer">
-      <div class="context-sources">
-        <div class="source-sheet source-conversation"><div class="sheet-title"><span class="source-symbol">#</span> product</div><div class="mini-message"><span class="initial-avatar">M</span><div><strong>Maya</strong><p>Keep the invite step optional</p></div></div><div class="mini-message"><span class="initial-avatar avatar-teal">A</span><div><strong>Alex</strong><p>Agreed, let’s ship it Friday</p></div></div></div>
-        <div class="source-sheet source-brief"><span class="document-mark" aria-hidden="true"></span><div><strong>Onboarding brief</strong><p>Welcome · Profile · Invite</p></div><span class="source-check" aria-hidden="true">✓</span></div>
-        <div class="source-sheet source-design"><img src="/static/feature-icons/figma.svg" width="27" height="27" alt="Figma"><div><strong>Design handoff</strong><p>Reviewed by the team</p></div><span class="source-check" aria-hidden="true">✓</span></div>
-      </div>
-      <div class="context-bridge" aria-hidden="true"><span></span><img src="/static/brand.png" alt="" width="82" height="82"><span></span></div>
-      <div class="answer-sheet">
-        <div class="visual-prompt">What did we decide about onboarding?</div>
-        <div class="answer-author"><img src="/static/brand.png" width="32" height="32" alt=""><strong>Aedrova</strong></div>
-        <div class="context-answer"><p>Ship on Friday, with an optional invite step</p><div class="evidence-reference"><span>#</span> product conversation</div><div class="answer-detail"><span aria-hidden="true">✓</span> Onboarding brief<br><span aria-hidden="true">✓</span> Reviewed design</div></div>
-      </div>
-      <figcaption class="scene-caption">Illustrated workflow · Your workspace permissions apply</figcaption>
+    <figure class="product-shot product-shot-thread">
+      <picture><img class="meeting-image-light" src="/static/shot-thread-light.webp" width="2200" height="1375" alt="Aedrova showing a product channel beside the thread where the team agreed a decision" loading="lazy"><img class="meeting-image-dark" src="/static/shot-thread-dark.webp" width="2200" height="1375" alt="Aedrova in dark mode showing a product channel beside the thread where the team agreed a decision" loading="lazy"></picture>
+      <figcaption>The Aedrova desktop app, shown with sample data · Your workspace permissions apply</figcaption>
     </figure>
   </section>
 
-  <section class="visual-duo" id="features" aria-label="Your AI teammates and meeting context">
-    <article class="visual-feature" id="ai-teammates">
+  <section class="chapter build-section" id="build-evidence" aria-labelledby="build-heading">
+    <div class="chapter-heading">
+      <h2 id="build-heading">From “let’s” to “it’s ready”</h2>
+      <p>Aedrova works in a build copy. You review what reaches your project.</p>
+      <a class="visual-text-link" href="/product#building">How building works</a>
+    </div>
+    <figure class="product-shot product-shot-build">
+      <picture><img class="meeting-image-light" src="/static/shot-build-light.webp" width="1440" height="784" alt="Aedrova’s steps while it works, then three changed files ready for review" loading="lazy"><img class="meeting-image-dark" src="/static/shot-build-dark.webp" width="1440" height="784" alt="Aedrova’s steps while it works in dark mode, then three changed files ready for review" loading="lazy"></picture>
+      <figcaption>The Aedrova desktop app, shown with sample data · Applying changes and publishing require approval</figcaption>
+    </figure>
+  </section>
+
+  <div class="feature-chapters" id="features">
+    <article class="chapter chapter-split band-dark visual-feature" id="ai-teammates">
       <div class="feature-copy"><h2>A little personality<br>A lot of teamwork</h2><p>Specialist Buds that build on your team’s shared context.</p></div>
       <figure class="bud-scene feature-scene" data-feature-scene>
         <div class="bud-illustration">
@@ -48,7 +50,7 @@
         <figcaption class="scene-caption">Illustrated workflow · Shared context, specialist work</figcaption>
       </figure>
     </article>
-    <article class="visual-feature" id="meetings">
+    <article class="chapter chapter-split visual-feature" id="meetings">
       <div class="feature-copy"><h2>Keep the thought<br>after the call</h2><p>Reviewed meeting notes can become your agent’s next starting point.</p></div>
       <figure class="notes-scene feature-scene" data-feature-scene aria-label="Illustration of consented meeting notes becoming reviewed workspace context">
         <div class="call-strip"><span class="call-symbol" aria-hidden="true">▥</span><strong>Product catch-up</strong><span class="call-duration">12:04</span></div>
@@ -58,22 +60,9 @@
         <figcaption class="scene-caption">Illustrated notes · Recording and AI reuse need permission</figcaption>
       </figure>
     </article>
-  </section>
+  </div>
 
-  <section class="visual-section build-section" id="build-evidence" aria-labelledby="build-heading">
-    <div class="visual-heading"><div><h2 id="build-heading">From “let’s” to “it’s ready”</h2><p>Aedrova works in a build copy. You review what reaches your project.</p></div><a class="visual-text-link" href="/product#building">How building works</a></div>
-    <figure class="build-scene feature-scene" data-feature-scene data-build-phase="review">
-      <div class="build-toolbar"><div class="answer-author"><img src="/static/brand.png" width="30" height="30" alt=""><strong>Aedrova</strong></div><span class="build-task">Make the invite step optional</span><div class="build-phase-controls" role="group" aria-label="Explore the illustrated build workflow"><button type="button" data-build-step="build" aria-pressed="false">Build</button><button type="button" data-build-step="review" aria-pressed="true">Review</button><button type="button" data-build-step="apply" aria-pressed="false">Apply</button></div></div>
-      <div class="build-panels">
-        <div class="diff-sheet"><div class="diff-file"><span class="document-mark" aria-hidden="true"></span><strong>InviteStep.tsx</strong><span>+2 −1</span></div><div class="code-lines" aria-label="Illustrative code change makes an invite step optional"><div><span>12</span><code>return (</code></div><div><span>13</span><code>  &lt;InviteTeam</code></div><div class="code-removed"><span>14</span><code>  required={true}</code></div><div class="code-added"><span>14</span><code>  optional={true}</code></div><div class="code-added"><span>15</span><code>  onSkip={openWorkspace}</code></div><div><span>16</span><code>  /&gt;</code></div><div><span>17</span><code>);</code></div></div><div class="build-checks"><span class="check-orbit" aria-hidden="true">✓</span><span data-build-status>Invite flow checked</span></div></div>
-        <div class="build-preview"><span class="preview-label">Preview</span><div class="invite-preview"><div class="invite-people" aria-hidden="true"><span>M</span><span>A</span><span>+</span></div><h3>Better with your team</h3><p>Invite them now, or settle in first</p><div class="preview-field">teammate@company.com</div><span class="preview-invite">Send invite</span><span class="preview-skip">I’ll do this later</span></div></div>
-      </div>
-      <div class="build-outcome" aria-live="polite"><span class="source-check" aria-hidden="true">✓</span><p data-build-outcome>Ready for your review</p><span class="build-outcome-detail" data-build-detail>Your original files stay yours</span></div>
-      <figcaption class="scene-caption">Interactive illustration · Applying changes and publishing require approval</figcaption>
-    </figure>
-  </section>
-
-  <section class="visual-section connected-section" id="product-memory" aria-labelledby="connected-heading">
+  <section class="chapter chapter-split connected-section" id="product-memory" aria-labelledby="connected-heading">
     <div class="connected-copy"><h2 id="connected-heading">Your tools<br>in the conversation</h2><p>Give a Bud the sources it needs. Choose the account, resource and access.</p><a class="visual-text-link" href="/product#shared-context">Explore shared context</a></div>
     <figure class="connections-scene feature-scene" data-feature-scene aria-label="Illustration of selected GitHub, Figma, Notion and Buffer resources feeding a Bud’s work">
       <div class="tool-stack"><div class="tool-source"><img src="/static/feature-icons/github.svg" alt="GitHub" width="30" height="30"><div><strong>GitHub</strong><span>Selected repository</span></div><span class="source-check" aria-hidden="true">✓</span></div><div class="tool-source"><img src="/static/feature-icons/figma.svg" alt="Figma" width="30" height="30"><div><strong>Figma</strong><span>Selected design file</span></div><span class="source-check" aria-hidden="true">✓</span></div><div class="tool-source"><img src="/static/feature-icons/notion.svg" alt="Notion" width="30" height="30"><div><strong>Notion</strong><span>Selected product brief</span></div><span class="source-check" aria-hidden="true">✓</span></div><div class="tool-source"><img src="/static/feature-icons/buffer.svg" alt="Buffer" width="30" height="30"><div><strong>Buffer</strong><span>Selected social profiles</span></div><span class="source-check" aria-hidden="true">✓</span></div></div>
@@ -86,6 +75,6 @@
 
   <section class="visual-faq" id="questions" aria-labelledby="visual-faq-heading"><h2 id="visual-faq-heading">A few things to know</h2><div><details><summary>What can my agent see?</summary><p>Permitted conversations, shared files and selected connected resources. Private-source access is checked for each request.</p></details><details><summary>Who approves changes?</summary><p>You review before changes reach your original files. Publishing requires a separate approval.</p></details><details><summary>How do meeting notes work?</summary><p>Audio transcription requires current consent from every participant. AI reuse is a separate choice. You review notes before sharing them as context. Screen sharing does not give the agent automatic visual understanding of your screen.</p></details><details><summary>When can I get it?</summary><p>Mac and Windows releases are being prepared. Public rollout pending final acceptance. <a href="/waitlist">Join the waitlist</a> for availability.</p></details></div></section>
   <section class="team-invitation" id="meet-the-team" aria-labelledby="team-invitation-heading"><div><h2 id="team-invitation-heading">The people behind Aedrova</h2><p>Ayansh Varma, Minh-Khoa Nguyen and Abhinav Thirumala</p></div><a class="visual-text-link" href="/team">Meet the team</a></section>
-  <section class="visual-cta"><h2>Make something together</h2><a class="button" href="{{ "/waitlist" if waitlist_only else "/onboarding" }}">{{ "Join the waitlist" if waitlist_only else "Get started" }}</a></section>
+  <section class="visual-cta band-dark"><h2>Make something together</h2><a class="button" href="{{ "/waitlist" if waitlist_only else "/onboarding" }}">{{ "Join the waitlist" if waitlist_only else "Get started" }}</a></section>
 </div>
 {% endblock %}

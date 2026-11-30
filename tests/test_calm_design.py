@@ -206,3 +206,125 @@ def test_words_are_never_hidden_waiting_to_scroll(browser, site):
         assert hidden == []
     finally:
         page.close()
+
+
+def test_home_alternates_light_and_dark_chapters(site):
+    page = html(site)
+
+    def classes(anchor):
+        tag = re.search(rf'<(?:section|article)[^>]*id="{anchor}"[^>]*>', page)[0]
+        return re.search(r'class="([^"]*)"', tag)[1].split()
+
+    assert "band-dark" in classes("how-it-works")
+    assert "band-dark" not in classes("build-evidence")
+    assert "band-dark" in classes("ai-teammates")
+    assert "band-dark" not in classes("meetings")
+    assert re.search(r'<section class="visual-cta band-dark"', page)
+    assert re.search(r'<footer id="footer" class="trust-footer[^"]*band-dark', page)
+    assert [page.index(f'id="{a}"') for a in ("how-it-works", "build-evidence", "features")] == (
+        sorted(page.index(f'id="{a}"') for a in ("how-it-works", "build-evidence", "features"))
+    )
+
+
+def test_conversation_and_building_are_shown_with_the_real_app(site):
+    page = html(site)
+
+    for name in ("shot-thread", "shot-build"):
+        for theme in ("light", "dark"):
+            assert f"/static/{name}-{theme}.webp" in page
+            assert site.get(f"/static/{name}-{theme}.webp").status_code == 200
+    assert page.count("shown with sample data") >= 3
+    assert "Applying changes and publishing require approval" in page
+    # Permission-heavy ideas stay as labelled illustrations.
+    assert "Illustrated notes" in page and "Illustrated connections" in page
+
+
+CONTRAST = """() => {
+  const rgb = value => (value.match(/[\\d.]+/g) || []).map(Number);
+  const light = c => { const [r, g, b] = c.slice(0, 3).map(v => { v /= 255;
+      return v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; });
+    return .2126 * r + .7152 * g + .0722 * b; };
+  const behind = el => { for (; el; el = el.parentElement) {
+      const style = getComputedStyle(el), c = rgb(style.backgroundColor);
+      if (style.backgroundImage !== 'none') return null;
+      if (c.length === 3 || c[3] >= .95) return c; } return null; };
+  return [...document.querySelectorAll('h1,h2,h3,p,li,a,button,summary,figcaption,small,label')]
+    .filter(el => [...el.childNodes].some(n => n.nodeType === 3 && n.textContent.trim().length > 1))
+    .filter(el => { const b = el.getBoundingClientRect(), seen = getComputedStyle(el);
+      const skip = '[hidden], .skip, .feature-scene, .nav, .mobile-workspace-preview, :disabled';
+      return b.width > 1 && b.height > 1 && !el.closest(skip) && seen.visibility !== 'hidden'; })
+    .map(el => { const back = behind(el), ink = rgb(getComputedStyle(el).color);
+      if (!back || ink.length > 3 && ink[3] < .9) return null;
+      const [a, b] = [light(ink), light(back)].sort((x, y) => y - x);
+      const ratio = (a + .05) / (b + .05);
+      return ratio < 4.4 ? el.tagName + ' ' + ratio.toFixed(2) + ' '
+        + el.textContent.trim().slice(0, 30) : null; })
+    .filter(Boolean);
+}"""
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("path", PAGES)
+def test_text_stands_out_from_whatever_is_behind_it(browser, site, path, theme):
+    page, _ = open_page(browser, site, path, 1280)
+    try:
+        page.evaluate(f"document.documentElement.dataset.theme='{theme}'")
+        page.wait_for_timeout(250)
+        assert page.evaluate(CONTRAST) == []
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("motion", ["no-preference", "reduce"])
+def test_one_signature_moment_the_app_grows_into_place(browser, site, motion):
+    page, _ = open_page(browser, site, "/", 1280, reduced_motion=motion)
+    try:
+        read = """() => { const el = document.querySelector('.hero-product picture');
+            return [getComputedStyle(el).animationName,
+                    new DOMMatrix(getComputedStyle(el).transform).a]; }"""
+        name, scale = page.evaluate(read)
+        if motion == "reduce":
+            assert name == "none" and scale == 1
+        else:
+            assert name == "product-arrive" and scale < 1
+            page.evaluate("window.scrollTo({top: 600, behavior: 'instant'})")
+            page.wait_for_timeout(200)
+            assert page.evaluate(read)[1] > scale
+        others = page.evaluate(
+            """() => document.getAnimations().map(a => a.animationName)
+                .filter(n => n && n !== 'product-arrive')"""
+        )
+        assert others == []
+    finally:
+        page.close()
+
+
+def test_dark_theme_keeps_the_chapters_distinct(browser, site):
+    page, _ = open_page(browser, site, "/", 1280)
+    try:
+        page.evaluate("document.documentElement.dataset.theme='dark'")
+        page.wait_for_timeout(250)
+        colours = page.evaluate(
+            """() => ['#how-it-works', '#build-evidence'].map(
+                s => getComputedStyle(document.querySelector(s)).backgroundColor)"""
+        )
+        assert colours[0] != colours[1]
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("width", [390, 1440, 1920])
+@pytest.mark.parametrize("path", ["/", "/plans"])
+def test_dark_chapters_reach_both_edges(browser, site, path, width):
+    page, _ = open_page(browser, site, path, width)
+    try:
+        gaps = page.evaluate(
+            """() => [...document.querySelectorAll('.band-dark')].map(el => {
+                const b = el.getBoundingClientRect();
+                return [el.id || el.className, Math.round(b.left),
+                        Math.round(document.documentElement.clientWidth - b.right)]; })
+                .filter(row => row[1] || row[2])"""
+        )
+        assert gaps == []
+    finally:
+        page.close()

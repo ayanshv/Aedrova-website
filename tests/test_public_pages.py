@@ -197,13 +197,13 @@ def test_feature_illustrations_preserve_permissions_and_release_disclosures(clie
     assert "does not give the agent automatic visual understanding" in page
     assert "Applying changes and publishing require approval" in page
     assert "Illustrated workflow" in page
-    for asset in ("feature-scenes.css", "feature-scenes.js", "feature-icons/figma.svg"):
+    for asset in ("feature-scenes.css", "feature-icons/figma.svg"):
         assert asset in page
         assert client.get("/static/" + asset).status_code == 200
     assert 'data-bud-demo' not in page
     assert 'class="bud-role-tabs"' not in page
     assert 'id="questions"' in page
-    assert 'data-build-step="review"' in page
+    assert "/static/shot-build-light.webp" in page
     assert "Planned video calls" not in page
 
 
