@@ -9,6 +9,8 @@
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --bar: 52px;
   --card-radius: 22px;
+  /* Buttons are message bubbles: three soft corners and one tight one, bottom left. */
+  --bubble: 18px 18px 18px 5px;
 }
 
 html {
@@ -91,16 +93,18 @@ p, figcaption { text-wrap: pretty; }
   color: var(--text);
 }
 
-/* Buttons: rounded, roomy, and they answer the press. */
+/* Buttons: bubble shaped, roomy, and they answer the press. */
 .button {
   min-height: 44px;
   gap: 10px;
   padding: 11px 22px;
-  border-radius: 980px;
+  border-radius: var(--bubble);
   font-size: 15px;
   transition: transform 160ms var(--ease-out), filter 160ms ease, background-color 160ms ease;
 }
 .button.small { font-size: 14px; }
+.billing-switch { border-radius: 22px 22px 22px 8px; }
+.billing-switch a { border-radius: var(--bubble); }
 .button:hover { transform: none; }
 .button:active, summary:active { transform: scale(0.97); }
 @media (hover: hover) and (pointer: fine) {
@@ -149,13 +153,55 @@ button, summary { -webkit-user-select: none; user-select: none; }
   );
 }
 .hero h1 {
-  max-width: 11em;
   margin: 0 auto 20px;
   color: #fff;
-  font-size: clamp(44px, 7.6vw, 96px);
-  line-height: 1.04;
+  font-size: clamp(28px, 8.9vw, 96px);
+  line-height: 1.16;
   letter-spacing: -0.03em;
 }
+.hero-line { display: block; white-space: nowrap; }
+/* App icons sit in the headline as if they were words. */
+.tool-slot {
+  display: inline-block;
+  position: relative;
+  width: 0.86em;
+  height: 0.86em;
+  margin: 0 0.03em;
+  vertical-align: -0.11em;
+}
+/* Order of arrival. Set here because the site's security policy blocks inline styles. */
+.tool-slot { --i: 0; }
+.hero-line + .hero-line .tool-slot { --i: 1; }
+.hero-line + .hero-line .tool-slot ~ .tool-slot { --i: 2; }
+.tool-slot img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 23%;
+  /* Three shadows, tight to wide, lift each icon off the film; the faint ring keeps black ones visible. */
+  box-shadow:
+    0 0 0 1px rgba(255, 255, 255, 0.12),
+    0 0.02em 0.04em rgba(0, 0, 0, 0.4),
+    0 0.09em 0.16em rgba(0, 0, 0, 0.34),
+    0 0.22em 0.42em -0.06em rgba(0, 0, 0, 0.5);
+}
+.tool-slot img.first {
+  animation: tool-arrive 520ms cubic-bezier(0.34, 1.45, 0.64, 1) backwards;
+  animation-delay: calc(1050ms + var(--i) * 140ms);
+}
+@keyframes tool-arrive { from { opacity: 0; filter: blur(10px); transform: scale(0.4); } }
+/* The opening: the words come into focus, the app rises, the headline makes room, the icons pop in. */
+/* The lines move, not the h1: the header watches the h1 to know when to turn solid. */
+.hero-copy > :not(h1), .hero-line { animation: hero-arrive 760ms cubic-bezier(0.23, 1, 0.32, 1) backwards; }
+.hero-copy > :nth-child(2) { animation-delay: 120ms; }
+.hero-copy > :nth-child(n + 3) { animation-delay: 220ms; }
+.hero-rise .hero-product { animation: hero-lift 900ms cubic-bezier(0.23, 1, 0.32, 1) 320ms backwards; }
+.tool-slot { animation: tool-room 460ms cubic-bezier(0.23, 1, 0.32, 1) backwards; animation-delay: calc(820ms + var(--i) * 140ms); }
+@keyframes hero-arrive { from { opacity: 0; filter: blur(14px); transform: translateY(22px) scale(0.97); } }
+@keyframes hero-lift { from { opacity: 0; transform: translateY(90px) scale(0.96); } }
+@keyframes tool-room { from { width: 0; margin: 0 -0.05em; } }
+.hero-copy > .hero-tools-note { max-width: 40em; margin: 0 auto; color: rgba(255, 255, 255, 0.72); font-size: 12px; line-height: 1.5; }
 .hero-copy > p {
   max-width: 32em;
   margin: 0 auto 28px;

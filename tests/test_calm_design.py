@@ -192,6 +192,7 @@ def test_the_header_is_frosted_and_never_warps_the_page(browser, site, path):
 def test_controls_are_big_enough_to_tap_on_a_phone(browser, site, path):
     page, _ = open_page(browser, site, path, 390, has_touch=True)
     try:
+        page.wait_for_timeout(1500)  # past the opening
         small = page.evaluate(
             """() => [...document.querySelectorAll(
                     'a.button, button, summary, select, .footer-columns a, .menu-toggle')]
@@ -208,6 +209,7 @@ def test_controls_are_big_enough_to_tap_on_a_phone(browser, site, path):
 def test_words_are_never_hidden_waiting_to_scroll(browser, site):
     page, _ = open_page(browser, site, "/", 1280)
     try:
+        page.wait_for_timeout(1500)  # past the opening
         hidden = page.evaluate(
             """() => [...document.querySelectorAll('.reveal, h1, h2, p')]
                 .filter(el => el.textContent.trim() && getComputedStyle(el).opacity < 1)
@@ -302,7 +304,7 @@ def test_one_signature_moment_the_app_grows_into_place(browser, site, motion):
             assert page.evaluate(read)[1] > scale
         others = page.evaluate(
             """() => document.getAnimations().map(a => a.animationName)
-                .filter(n => n && n !== 'product-arrive')"""
+                .filter(n => n && !/^(product|tool|hero)-/.test(n))"""
         )
         assert others == []
     finally:
@@ -376,6 +378,7 @@ def test_the_phone_menu_stays_readable_over_the_film(browser, site):
 def test_the_app_rises_out_of_the_film(browser, site, width):
     page, _ = open_page(browser, site, "/", width)
     try:
+        page.wait_for_timeout(1500)  # past the opening
         product = ".hero-product"
         film, top = page.evaluate(
             f"""[document.querySelector('.hero-film').getBoundingClientRect().bottom,
@@ -394,7 +397,7 @@ def test_reduced_motion_holds_the_film_until_asked(browser, site):
         video = "document.querySelector('.film-video')"
         assert page.evaluate(f"[{video}.paused, {video}.getAttribute('src')]") == [True, None]
         button = page.locator(".film-toggle")
-        assert button.inner_text() == "Play video"
+        assert button.inner_text() == "Play motion"
         button.click()
         assert page.evaluate(f"{video}.getAttribute('src')").endswith("pedestrians.mp4")
     finally:
@@ -550,3 +553,130 @@ def test_no_bud_is_presented_as_the_builder(site, path):
 def test_the_codebase_bud_is_called_navigator(site):
     for path in ("/product", "/faq"):
         assert "Navigator, Designer, Marketing" in html(site, path)
+
+
+SHOWN_TOOLS = (
+    "[...document.querySelectorAll('.tool-slot')]"
+    ".map(slot => slot.lastElementChild.getAttribute('src'))"
+)
+
+
+def test_the_headline_carries_real_tool_icons_and_says_what_is_planned(site):
+    page = html(site)
+
+    names = re.search(r'<h1 id="hero-heading" data-tools="([a-z,]+)"', page)[1].split(",")
+    assert len(names) == len(set(names)) == 16
+    for name in names:
+        tile = site.get(f"/static/tools/{name}.svg")
+        assert tile.status_code == 200 and "<script" not in tile.text, name
+        assert "<filter" not in tile.text, name  # blur filters make the icon soft
+    assert page.count('class="tool-slot" aria-hidden="true"') == 3
+    assert "Google Drive, Google Calendar, PostHog and Google Analytics are planned." in page
+
+
+@pytest.mark.parametrize("width", [320, 390, 768, 1440])
+def test_the_headline_stays_on_two_lines_with_its_icons(browser, site, width):
+    page, errors = open_page(browser, site, "/", width)
+    try:
+        page.wait_for_timeout(1200)
+        lines = page.evaluate(
+            """[...document.querySelectorAll('.hero-line')].map(line => ({
+                rows: Math.round(line.offsetHeight / parseFloat(getComputedStyle(line).lineHeight)),
+                inside: line.scrollWidth <= line.clientWidth + 1}))"""
+        )
+        assert lines == [{"rows": 1, "inside": True}] * 2
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert not errors
+    finally:
+        page.close()
+
+
+def test_the_icons_trade_places_one_at_a_time_and_hold_when_paused(browser, site):
+    page, errors = open_page(browser, site, "/", 1280)
+    try:
+        page.wait_for_timeout(300)
+        first = page.evaluate(SHOWN_TOOLS)
+        page.wait_for_timeout(3000)
+        second = page.evaluate(SHOWN_TOOLS)
+        assert sum(a != b for a, b in zip(first, second, strict=True)) == 1
+        page.wait_for_timeout(4000)
+        later = page.evaluate(SHOWN_TOOLS)
+        assert len(set(later)) == 3  # never the same tool twice at once
+        assert page.evaluate("document.querySelectorAll('.tool-slot img').length") <= 4
+        page.locator(".film-toggle").click()
+        page.wait_for_timeout(600)
+        held = page.evaluate(SHOWN_TOOLS)
+        page.wait_for_timeout(2000)
+        assert page.evaluate(SHOWN_TOOLS) == held
+        assert not errors
+    finally:
+        page.close()
+
+
+def test_the_icons_hold_still_with_reduced_motion(browser, site):
+    page, _ = open_page(browser, site, "/", 1280, reduced_motion="reduce")
+    try:
+        page.wait_for_timeout(300)
+        first = page.evaluate(SHOWN_TOOLS)
+        page.wait_for_timeout(2500)
+        assert page.evaluate(SHOWN_TOOLS) == first
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("motion", ["no-preference", "reduce"])
+def test_the_page_pops_into_place_when_it_opens(browser, site, motion):
+    page, errors = open_page(browser, site, "/", 1280, reduced_motion=motion)
+    try:
+        names = page.evaluate("document.getAnimations().map(a => a.animationName)")
+        opening = {"hero-arrive", "hero-lift", "tool-room", "tool-arrive"}
+        if motion == "reduce":
+            assert opening.isdisjoint(names)  # site.css stops every animation
+        else:
+            assert opening <= set(names)
+            delays = page.evaluate(
+                """[...document.querySelectorAll('.tool-slot img')]
+                    .map(image => getComputedStyle(image).animationDelay)"""
+            )
+            assert delays == ["1.05s", "1.19s", "1.33s"]  # one after another
+        page.wait_for_timeout(2200)
+        settled = page.evaluate(
+            """[...document.querySelectorAll(
+                    '.hero-copy > *, .hero-line, .hero-product, .tool-slot img')]
+                .every(el => getComputedStyle(el).opacity === '1'
+                    && ['none', 'blur(0px)'].includes(getComputedStyle(el).filter))"""
+        )
+        assert settled
+        assert page.evaluate("document.querySelector('.tool-slot').offsetWidth") > 20
+        assert not errors
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize(
+    "path", ["/", "/plans", "/product", "/faq", "/team", "/support", "/waitlist"]
+)
+def test_no_button_is_a_pill(browser, site, path):
+    page, _ = open_page(browser, site, path, 1280)
+    try:
+        pills = page.evaluate(
+            """() => [...document.querySelectorAll(
+                    'a, button, input[type=submit], .billing-switch')]
+                .filter(el => { const box = el.getBoundingClientRect(), s = getComputedStyle(el);
+                    const filled = s.backgroundColor !== 'rgba(0, 0, 0, 0)'
+                        || parseFloat(s.borderTopWidth) > 0;
+                    const corners = ['TopLeft', 'TopRight', 'BottomRight', 'BottomLeft']
+                        .map(c => parseFloat(s['border' + c + 'Radius']));
+                    return filled && box.width > box.height * 1.4
+                        && corners.every(r => r >= box.height / 2 - 1); })
+                .map(el => [el.tagName, el.className, el.textContent.trim().slice(0, 24)]
+                    .join(' '))"""
+        )
+        assert pills == []
+        shape = page.evaluate(
+            """() => [...document.querySelectorAll('.button')]
+                .map(el => getComputedStyle(el).borderRadius)"""
+        )
+        assert set(shape) <= {"18px 18px 18px 5px"}
+    finally:
+        page.close()

@@ -46,10 +46,33 @@ if(film){
   video.muted=true;video.defaultMuted=true;
   function renderFilm(){
     const stopped=paused||blocked;
-    toggle.textContent=stopped?'Play video':'Pause video';
-    toggle.setAttribute('aria-label',stopped?'Play background video':'Pause background video');
+    toggle.textContent=stopped?'Play motion':'Pause motion';
+    toggle.setAttribute('aria-label',stopped?'Play background motion':'Pause background motion');
+  }
+  // The tools in the headline trade places one at a time, and hold whenever the film is paused or unseen.
+  const slots=[...film.querySelectorAll('.tool-slot')],tools=(film.querySelector('h1').dataset.tools||'').split(',');
+  const settle='cubic-bezier(0.23, 1, 0.32, 1)',soft={opacity:0,filter:'blur(8px)',transform:'scale(0.8)'},sharp={opacity:1,filter:'blur(0)',transform:'scale(1)'};
+  let turn=0,upcoming=slots.length,timer=0;
+  // The first three get a moment to be read before anything changes.
+  function tick(){swapTool();timer=setTimeout(tick,1400);}
+  const nameOf=image=>image.getAttribute('src').split('/').pop().replace('.svg','');
+  function swapTool(){
+    const slot=slots[turn++%slots.length],shown=slots.map(item=>nameOf(item.lastElementChild));
+    while(shown.includes(tools[upcoming%tools.length]))upcoming++;
+    const image=new Image(80,80);image.alt='';image.src='/static/tools/'+tools[upcoming++%tools.length]+'.svg';
+    image.decode().then(()=>{
+      const old=slot.lastElementChild;slot.append(image);
+      image.animate([soft,sharp],{duration:420,delay:110,easing:settle,fill:'backwards'});
+      old.animate([sharp,soft],{duration:220,easing:settle,fill:'forwards'}).finished.then(()=>old.remove());
+    }).catch(()=>{});
+  }
+  function syncTools(){
+    const run=slots.length>0&&!paused&&visible&&!upstaged&&!document.hidden;
+    if(run&&!timer)timer=setTimeout(tick,turn?1400:2600);
+    if(!run&&timer){clearTimeout(timer);timer=0;}
   }
   function syncFilm(){
+    syncTools();
     if(!paused&&visible&&!upstaged&&!document.hidden){
       if(!video.hasAttribute('src')){video.src=video.dataset.src;video.load();}
       if(!pending){
