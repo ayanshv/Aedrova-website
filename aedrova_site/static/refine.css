@@ -554,7 +554,7 @@ summary { min-height: 44px; }
 .team-page .team-tier-label, .team-tier-label { font-size: 12px; }
 .visual-home .build-phase-controls button { min-height: 44px; }
 
-@media (min-width: 701px) and (max-height: 820px) {
+@media (min-width: 701px) and (max-height: 820px), (orientation: landscape) and (max-height: 500px) {
   /* A low bar instead of a tall card, so it never sits on the headline's button. */
   .storage-notice {
     right: 12px; bottom: 12px; left: 12px; width: auto;
@@ -564,4 +564,18 @@ summary { min-height: 44px; }
   .storage-notice h2 { display: none; }
   .storage-notice p { flex: 1 1 0; min-width: 0; margin: 0; }
   .storage-notice .storage-actions { flex: 0 0 auto; width: auto; margin: 0; }
+}
+
+/* A phone held sideways: very little height, so everything tightens and clears the header. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .hero-film { --overlap: 60px; min-height: 100svh; padding-top: calc(var(--bar) + 18px); }
+  .hero-rise { margin-top: -60px; }
+  .hero h1 { margin-bottom: 8px; font-size: clamp(30px, 10svh, 44px); line-height: 1.12; }
+  .hero-line:first-child { max-width: none; white-space: nowrap; }
+  .hero-copy > p { max-width: none; margin-bottom: 8px; font-size: 14px; }
+  .hero-copy > .hero-availability { margin-bottom: 6px; font-size: 13px; }
+  .hero-cta { min-height: 44px; font-size: 15px; }
+  .storage-notice { max-height: none; }
+  .storage-notice h2 { display: none; }
+  .storage-notice p { font-size: 12px; line-height: 1.35; }
 }

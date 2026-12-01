@@ -719,3 +719,22 @@ def test_the_subtitle_breaks_only_between_sentences(browser, site, width):
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     finally:
         page.close()
+
+
+@pytest.mark.parametrize("width,height", [(844, 390), (667, 375)])
+def test_a_phone_held_sideways_keeps_the_button_clear(browser, site, width, height):
+    page, _ = open_page(browser, site, "/", width)
+    try:
+        page.set_viewport_size({"width": width, "height": height})
+        page.wait_for_timeout(1700)
+        found = page.evaluate(
+            """() => { const r = s => document.querySelector(s).getBoundingClientRect();
+                return {button: r('.hero-cta').bottom, notice: r('.storage-notice').top,
+                        title: r('#hero-heading').top,
+                        clear: document.querySelector('.nav').classList.contains('nav-over-film'),
+                        fits: document.documentElement.scrollWidth <= innerWidth}; }"""
+        )
+        assert found["button"] <= found["notice"], found
+        assert found["title"] > 64 and found["clear"] and found["fits"], found
+    finally:
+        page.close()
