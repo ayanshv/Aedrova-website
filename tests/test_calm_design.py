@@ -641,12 +641,42 @@ def test_the_page_pops_into_place_when_it_opens(browser, site, motion):
             assert delays == ["1.05s", "1.19s", "1.33s"]  # one after another
         page.wait_for_timeout(2200)
         settled = page.evaluate(
-            """[...document.querySelectorAll('.hero-copy > *, .hero-line, .hero-product, .tool-slot img')]
+            """[...document.querySelectorAll(
+                    '.hero-copy > *, .hero-line, .hero-product, .tool-slot img')]
                 .every(el => getComputedStyle(el).opacity === '1'
                     && ['none', 'blur(0px)'].includes(getComputedStyle(el).filter))"""
         )
         assert settled
         assert page.evaluate("document.querySelector('.tool-slot').offsetWidth") > 20
         assert not errors
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize(
+    "path", ["/", "/plans", "/product", "/faq", "/team", "/support", "/waitlist"]
+)
+def test_no_button_is_a_pill(browser, site, path):
+    page, _ = open_page(browser, site, path, 1280)
+    try:
+        pills = page.evaluate(
+            """() => [...document.querySelectorAll(
+                    'a, button, input[type=submit], .billing-switch')]
+                .filter(el => { const box = el.getBoundingClientRect(), s = getComputedStyle(el);
+                    const filled = s.backgroundColor !== 'rgba(0, 0, 0, 0)'
+                        || parseFloat(s.borderTopWidth) > 0;
+                    const corners = ['TopLeft', 'TopRight', 'BottomRight', 'BottomLeft']
+                        .map(c => parseFloat(s['border' + c + 'Radius']));
+                    return filled && box.width > box.height * 1.4
+                        && corners.every(r => r >= box.height / 2 - 1); })
+                .map(el => [el.tagName, el.className, el.textContent.trim().slice(0, 24)]
+                    .join(' '))"""
+        )
+        assert pills == []
+        shape = page.evaluate(
+            """() => [...document.querySelectorAll('.button')]
+                .map(el => getComputedStyle(el).borderRadius)"""
+        )
+        assert set(shape) <= {"18px 18px 18px 5px"}
     finally:
         page.close()

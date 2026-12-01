@@ -9,6 +9,8 @@
   --ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --bar: 52px;
   --card-radius: 22px;
+  /* Buttons are message bubbles: three soft corners and one tight one, bottom left. */
+  --bubble: 18px 18px 18px 5px;
 }
 
 html {
@@ -91,16 +93,18 @@ p, figcaption { text-wrap: pretty; }
   color: var(--text);
 }
 
-/* Buttons: rounded, roomy, and they answer the press. */
+/* Buttons: bubble shaped, roomy, and they answer the press. */
 .button {
   min-height: 44px;
   gap: 10px;
   padding: 11px 22px;
-  border-radius: 980px;
+  border-radius: var(--bubble);
   font-size: 15px;
   transition: transform 160ms var(--ease-out), filter 160ms ease, background-color 160ms ease;
 }
 .button.small { font-size: 14px; }
+.billing-switch { border-radius: 22px 22px 22px 8px; }
+.billing-switch a { border-radius: var(--bubble); }
 .button:hover { transform: none; }
 .button:active, summary:active { transform: scale(0.97); }
 @media (hover: hover) and (pointer: fine) {
