@@ -144,3 +144,19 @@ def test_windows_beta_link_is_gated_and_signed(tmp_path):
         assert "Download for Windows" in c.get("/download").text
     with r2_client(tmp_path, beta_password="") as c:
         assert c.get("/api/download/windows").status_code == 403
+
+
+def test_the_gate_works_while_the_site_is_in_waitlist_mode(tmp_path):
+    app = create_app(
+        Config(
+            database=f"sqlite:///{tmp_path / 'wait.sqlite'}",
+            beta_password=PASSWORD,
+            origin=ORIGIN,
+            waitlist_only=True,
+        )
+    )
+    with TestClient(app, follow_redirects=False) as c:
+        assert "Part of the Beta?" in c.get("/plans").text
+        assert c.get("/download").headers["location"] == "/plans#beta"
+        assert unlock(c, PASSWORD).headers["location"] == "/download"
+        assert c.get("/download").status_code == 200

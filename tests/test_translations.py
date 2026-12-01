@@ -184,9 +184,8 @@ def test_locale_updates_and_new_catalogs_invalidate_browser_assets(tmp_path):
         "site.js",
         "preparation.js",
         "localization.js",
-        "navigation-contrast.js",
+        "refine.css",
         "feature-scenes.css",
-        "feature-scenes.js",
         "buds-motion.js",
     ):
         (static / name).write_text("fixture")
@@ -201,7 +200,7 @@ def test_locale_updates_and_new_catalogs_invalidate_browser_assets(tmp_path):
     (static / "locales/es.json").write_text('{"Continue":"Continuar"}')
     fourth = asset_fingerprint(tmp_path)
     assert fourth != third
-    (static / "navigation-contrast.js").write_text("updated contrast")
+    (static / "refine.css").write_text("updated look")
     fifth = asset_fingerprint(tmp_path)
     assert fifth != fourth
     (static / "feature-scenes.css").write_text("updated layout")
