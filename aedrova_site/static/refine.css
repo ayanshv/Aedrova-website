@@ -275,6 +275,10 @@ button, summary { -webkit-user-select: none; user-select: none; }
   .hero h1 { margin-bottom: 18px; font-size: clamp(36px, min(12.4vw, 7.4svh), 64px); line-height: 1.16; }
   /* Too narrow for "working", so it drops to its own line. No markup, so wide screens are untouched. */
   .hero-line:first-child { max-width: 7em; margin-inline: auto; white-space: normal; }
+  /* Phones hold each icon's place from the first frame. Opening the space while the line wraps
+     left an empty row in Safari, so here the icons only pop into places already there. */
+  .tool-slot { animation: none; }
+  .tool-slot img.first { animation-delay: calc(420ms + var(--i) * 120ms); }
   .hero-copy > p { max-width: 20em; margin-bottom: 24px; font-size: 17px; }
   .hero-copy > .hero-availability { margin-bottom: 12px; font-size: 14px; }
   .hero-meta { gap: 8px; margin-top: 14px; }
