@@ -239,6 +239,11 @@ button, summary { -webkit-user-select: none; user-select: none; }
   text-align: center;
 }
 .hero-product { width: min(1200px, 100%); margin: 0 auto; padding-bottom: clamp(40px, 6vw, 80px); }
+/* Small laptops, Chromebooks among them: the whole demo fits on screen under the header, with room
+   at both sides. Without this it outgrew the window and its own zoom read as edge to edge. */
+@media (min-width: 701px) {
+  .hero-product { width: min(1200px, 100%, max(720px, (100svh - 130px) * 1.6)); }
+}
 .demo-stage {
   overflow: hidden;
   border-radius: 14px;

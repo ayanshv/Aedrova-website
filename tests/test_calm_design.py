@@ -738,3 +738,24 @@ def test_a_phone_held_sideways_keeps_the_button_clear(browser, site, width, heig
         assert found["title"] > 64 and found["clear"] and found["fits"], found
     finally:
         page.close()
+
+
+@pytest.mark.parametrize("width,height", [(1024, 600), (1280, 650), (1280, 720), (1366, 650)])
+def test_the_whole_demo_fits_on_a_small_laptop(browser, site, width, height):
+    page, _ = open_page(browser, site, "/", width)
+    try:
+        page.set_viewport_size({"width": width, "height": height})
+        page.wait_for_timeout(1700)
+        page.evaluate("document.querySelector('.demo-video').scrollIntoView({block: 'center'})")
+        page.wait_for_timeout(400)
+        found = page.evaluate(
+            """() => { const v = document.querySelector('.demo-video').getBoundingClientRect();
+                const nav = document.querySelector('.nav').getBoundingClientRect();
+                return {tall: v.height, room: innerHeight - nav.bottom, left: v.left,
+                        right: document.documentElement.clientWidth - v.right}; }"""
+        )
+        assert found["tall"] <= found["room"], found  # never taller than what you can see
+        assert min(found["left"], found["right"]) >= width * 0.06, found
+        assert abs(found["left"] - found["right"]) <= 2, found
+    finally:
+        page.close()
