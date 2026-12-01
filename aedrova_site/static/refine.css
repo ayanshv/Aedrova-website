@@ -253,8 +253,20 @@ button, summary { -webkit-user-select: none; user-select: none; }
 @media (max-width: 700px) {
   .hero-rise { padding: 0 14px; }
   .demo-video { aspect-ratio: 4 / 5; }
-  .hero-film { --overlap: 150px; min-height: min(84svh, 700px); }
-  .hero-rise { margin-top: -150px; }
+  .hero-film {
+    --overlap: 132px;
+    min-height: min(88svh, 760px);
+    padding: calc(var(--bar) + 16px) 20px calc(var(--overlap) + 28px);
+  }
+  .hero-rise { margin-top: -132px; }
+  /* A phone gets three taller lines, then one steady rhythm down to the button. */
+  .hero h1 { margin-bottom: 18px; font-size: clamp(36px, min(12.4vw, 7.4svh), 64px); line-height: 1.16; }
+  /* Too narrow for "working", so it drops to its own line. No markup, so wide screens are untouched. */
+  .hero-line:first-child { max-width: 7em; margin-inline: auto; white-space: normal; }
+  .hero-copy > p { max-width: 20em; margin-bottom: 24px; font-size: 17px; }
+  .hero-copy > .hero-availability { margin-bottom: 12px; font-size: 14px; }
+  .film-toggle { margin-top: 4px; }
+  .hero-copy > .hero-tools-note { max-width: 27em; font-size: 12px; line-height: 1.4; color: rgba(255, 255, 255, 0.66); }
 }
 @media (min-width: 701px) { .workspace-peek { display: none; } }
 

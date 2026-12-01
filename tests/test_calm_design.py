@@ -575,7 +575,7 @@ def test_the_headline_carries_real_tool_icons_and_says_what_is_planned(site):
 
 
 @pytest.mark.parametrize("width", [320, 390, 768, 1440])
-def test_the_headline_stays_on_two_lines_with_its_icons(browser, site, width):
+def test_the_headline_breaks_only_where_it_should(browser, site, width):
     page, errors = open_page(browser, site, "/", width)
     try:
         page.wait_for_timeout(1200)
@@ -584,7 +584,8 @@ def test_the_headline_stays_on_two_lines_with_its_icons(browser, site, width):
                 rows: Math.round(line.offsetHeight / parseFloat(getComputedStyle(line).lineHeight)),
                 inside: line.scrollWidth <= line.clientWidth + 1}))"""
         )
-        assert lines == [{"rows": 1, "inside": True}] * 2
+        first = 2 if width <= 700 else 1  # a phone gives "working" its own line
+        assert lines == [{"rows": first, "inside": True}, {"rows": 1, "inside": True}]
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         assert not errors
     finally:
