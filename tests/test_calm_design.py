@@ -571,7 +571,7 @@ def test_the_headline_carries_real_tool_icons_and_says_what_is_planned(site):
         assert tile.status_code == 200 and "<script" not in tile.text, name
         assert "<filter" not in tile.text, name  # blur filters make the icon soft
     assert page.count('class="tool-slot" aria-hidden="true"') == 3
-    assert "Google Drive, Google Calendar, PostHog and Google Analytics are planned." in page
+    assert "Google Drive, Calendar, Analytics and PostHog are planned." in page
 
 
 @pytest.mark.parametrize("width", [320, 390, 768, 1440])
@@ -679,5 +679,43 @@ def test_no_button_is_a_pill(browser, site, path):
                 .map(el => getComputedStyle(el).borderRadius)"""
         )
         assert set(shape) <= {"18px 18px 18px 5px"}
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("width,height", [(1024, 640), (1280, 720), (1366, 657), (1440, 780)])
+def test_a_short_window_still_shows_the_app(browser, site, width, height):
+    page, _ = open_page(browser, site, "/", width)
+    try:
+        page.set_viewport_size({"width": width, "height": height})
+        page.wait_for_timeout(1700)
+        found = page.evaluate(
+            """() => { const r = s => document.querySelector(s).getBoundingClientRect();
+                const notice = r('.storage-notice');
+                const clear = ['.hero-cta', '.hero-meta'].every(s => r(s).bottom <= notice.top);
+                return {showing: innerHeight - r('.hero-product').top,
+                        under: r('.hero-product').top - r('.hero-meta').bottom,
+                        header: r('#hero-heading').top - r('.nav').bottom, clear,
+                        noticeHeight: notice.height}; }"""
+        )
+        assert found["showing"] >= 120, found
+        assert found["under"] >= 8 and found["header"] >= 0, found
+        assert found["clear"], found  # the first-visit notice leaves the button and note alone
+        assert found["noticeHeight"] <= 110, found  # a low bar here, not a tall card
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("width", [320, 390, 768, 1440, 2560])
+def test_the_subtitle_breaks_only_between_sentences(browser, site, width):
+    page, _ = open_page(browser, site, "/", width)
+    try:
+        page.wait_for_timeout(1500)
+        rows = page.evaluate(
+            """[...document.querySelectorAll('.hero-lede > span')].map(span =>
+                Math.round(span.offsetHeight / parseFloat(getComputedStyle(span).lineHeight)))"""
+        )
+        assert rows == [1, 1, 1] if width >= 375 else max(rows) <= 2
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     finally:
         page.close()
