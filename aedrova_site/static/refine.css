@@ -201,7 +201,13 @@ button, summary { -webkit-user-select: none; user-select: none; }
 @keyframes hero-arrive { from { opacity: 0; filter: blur(14px); transform: translateY(22px) scale(0.97); } }
 @keyframes hero-lift { from { opacity: 0; transform: translateY(90px) scale(0.96); } }
 @keyframes tool-room { from { width: 0; margin: 0 -0.05em; } }
-.hero-copy > .hero-tools-note { max-width: 40em; margin: 0 auto; color: rgba(255, 255, 255, 0.72); font-size: 12px; line-height: 1.5; }
+/* One quiet row: what is still planned, and the way to stop the motion. */
+.hero-meta { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px 12px; margin-top: 14px; }
+.hero-meta > .hero-tools-note { margin: 0; color: rgba(255, 255, 255, 0.92); font-size: 13px; line-height: 1.45; }
+/* A soft shadow keeps the small words readable over bright frames of the film. */
+.hero-copy > :is(p, div) { text-shadow: 0 1px 2px rgba(0, 0, 0, 0.55), 0 0 18px rgba(0, 0, 0, 0.55); }
+/* Each sentence stays whole; lines break between them. */
+.hero-lede > span { display: inline-block; }
 .hero-copy > p {
   max-width: 32em;
   margin: 0 auto 28px;
@@ -215,11 +221,12 @@ button, summary { -webkit-user-select: none; user-select: none; }
 .film-toggle {
   display: block;
   min-height: 44px;
-  margin: 10px auto 0;
   padding: 0 14px;
   border: 0;
-  color: rgba(255, 255, 255, 0.75);
-  background: none;
+  border-radius: var(--bubble);
+  color: #fff;
+  background: rgba(8, 10, 14, 0.46);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.18);
   font-size: 13px;
 }
 .hero-film :focus-visible { outline-color: #fff; }
@@ -253,8 +260,39 @@ button, summary { -webkit-user-select: none; user-select: none; }
 @media (max-width: 700px) {
   .hero-rise { padding: 0 14px; }
   .demo-video { aspect-ratio: 4 / 5; }
-  .hero-film { --overlap: 150px; min-height: min(84svh, 700px); }
+  .hero-film {
+    --overlap: 132px;
+    min-height: min(88svh, 760px);
+    padding: calc(var(--bar) + 16px) 20px calc(var(--overlap) + 28px);
+  }
+  .hero-rise { margin-top: -132px; }
+  /* A phone gets three taller lines, then one steady rhythm down to the button. */
+  .hero h1 { margin-bottom: 18px; font-size: clamp(36px, min(12.4vw, 7.4svh), 64px); line-height: 1.16; }
+  /* Too narrow for "working", so it drops to its own line. No markup, so wide screens are untouched. */
+  .hero-line:first-child { max-width: 7em; margin-inline: auto; white-space: normal; }
+  .hero-copy > p { max-width: 20em; margin-bottom: 24px; font-size: 17px; }
+  .hero-copy > .hero-availability { margin-bottom: 12px; font-size: 14px; }
+  .hero-meta { gap: 8px; margin-top: 14px; }
+  .hero-meta > .hero-tools-note { max-width: 27em; font-size: 12px; }
+}
+/* Short laptop windows: the words give up height so the app is properly in view. */
+@media (min-width: 701px) and (max-height: 820px) {
+  .hero-film { --overlap: 150px; padding-top: calc(var(--bar) + 8px); padding-bottom: calc(var(--overlap) + 12px); }
   .hero-rise { margin-top: -150px; }
+  .hero h1 { margin-bottom: 12px; font-size: min(96px, 8.9vw, 10.8svh); line-height: 1.12; }
+  .hero-copy > p { margin-bottom: 14px; font-size: 18px; }
+  .hero-copy > .hero-availability { margin-bottom: 8px; }
+  .hero-meta { margin-top: 10px; }
+}
+/* Very large screens: grow with the room instead of floating small in it. */
+@media (min-width: 1800px) and (min-height: 1000px) {
+  .hero-film { min-height: min(86svh, 1180px); }
+  .hero h1 { margin-bottom: 28px; font-size: min(136px, 6.2vw); }
+  .hero-copy > p { max-width: 36em; margin-bottom: 36px; font-size: 26px; }
+  .hero-copy > .hero-availability { font-size: 18px; }
+  .hero-cta { min-height: 54px; padding-inline: 36px; font-size: 20px; }
+  .hero-meta > .hero-tools-note { font-size: 15px; }
+  .hero-product { width: min(1500px, 100%); }
 }
 @media (min-width: 701px) { .workspace-peek { display: none; } }
 
@@ -515,3 +553,29 @@ summary { min-height: 44px; }
 }
 .team-page .team-tier-label, .team-tier-label { font-size: 12px; }
 .visual-home .build-phase-controls button { min-height: 44px; }
+
+@media (min-width: 701px) and (max-height: 820px), (orientation: landscape) and (max-height: 500px) {
+  /* A low bar instead of a tall card, so it never sits on the headline's button. */
+  .storage-notice {
+    right: 12px; bottom: 12px; left: 12px; width: auto;
+    flex-direction: row; flex-wrap: nowrap; align-items: center; justify-content: space-between;
+    gap: 8px 20px; padding: 10px 16px;
+  }
+  .storage-notice h2 { display: none; }
+  .storage-notice p { flex: 1 1 0; min-width: 0; margin: 0; }
+  .storage-notice .storage-actions { flex: 0 0 auto; width: auto; margin: 0; }
+}
+
+/* A phone held sideways: very little height, so everything tightens and clears the header. */
+@media (orientation: landscape) and (max-height: 500px) {
+  .hero-film { --overlap: 60px; min-height: 100svh; padding-top: calc(var(--bar) + 18px); }
+  .hero-rise { margin-top: -60px; }
+  .hero h1 { margin-bottom: 8px; font-size: clamp(30px, 10svh, 44px); line-height: 1.12; }
+  .hero-line:first-child { max-width: none; white-space: nowrap; }
+  .hero-copy > p { max-width: none; margin-bottom: 8px; font-size: 14px; }
+  .hero-copy > .hero-availability { margin-bottom: 6px; font-size: 13px; }
+  .hero-cta { min-height: 44px; font-size: 15px; }
+  .storage-notice { max-height: none; }
+  .storage-notice h2 { display: none; }
+  .storage-notice p { font-size: 12px; line-height: 1.35; }
+}

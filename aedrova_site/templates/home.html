@@ -11,11 +11,13 @@
       <span class="hero-line">Your team <span class="tool-slot" aria-hidden="true"><img class="first" src="/static/tools/slack.svg" alt="" width="80" height="80"></span> working</span>
       <span class="hero-line"><span class="tool-slot" aria-hidden="true"><img class="first" src="/static/tools/claude.svg" alt="" width="80" height="80"></span> as one <span class="tool-slot" aria-hidden="true"><img class="first" src="/static/tools/stripe.svg" alt="" width="80" height="80"></span></span>
     </h1>
-    <p>Your team’s shared context. Your Aedrova agent. One workspace to build together.</p>
+    <p class="hero-lede"><span>Your team’s shared context.</span> <span>Your Aedrova agent.</span> <span>One workspace to build together.</span></p>
     {% if waitlist_only %}<p class="hero-availability">Coming soon for Mac and Windows</p>{% endif %}
     <a class="button hero-cta" href="{{ "/waitlist" if waitlist_only else "/onboarding" }}">{{ "Join the waitlist" if waitlist_only else "Get started" }}</a>
-    <button class="film-toggle" type="button" aria-label="Pause background motion">Pause motion</button>
-    <p class="hero-tools-note">Connections vary by account and provider approval. Google Drive, Google Calendar, PostHog and Google Analytics are planned.</p>
+    <div class="hero-meta">
+      <p class="hero-tools-note">Google Drive, Calendar, Analytics and PostHog are planned. Connections vary by account.</p>
+      <button class="film-toggle" type="button" aria-label="Pause background motion">Pause motion</button>
+    </div>
   </div>
 </section>
 
