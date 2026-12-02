@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import re
 import struct
 from pathlib import Path
 
@@ -46,7 +45,7 @@ def test_team_is_server_rendered_on_dedicated_page(client):  # noqa: F811
         assert 'class="team-member"' not in markup
 
 
-def test_capture_inventory_and_optional_workspace_preview(client):  # noqa: F811
+def test_capture_inventory_and_home_screenshot(client):  # noqa: F811
     inventory = json.loads((STATIC / "product-captures.json").read_text())
     assert inventory["captured_at"] == "2026-10-26"
     captures = {item["file"]: item for item in inventory["captures"]}
@@ -55,14 +54,7 @@ def test_capture_inventory_and_optional_workspace_preview(client):  # noqa: F811
         data = (STATIC / name).read_bytes()
         assert hashlib.sha256(data).hexdigest() == item["sha256"]
         assert struct.unpack(">II", data[16:24]) == (item["width"], item["height"])
+    # The home page shows one current app screenshot; the older phone-only preview is gone.
     markup = client.get("/").text
-    images = re.findall(r'<img\b[^>]*src="/static/([\w-]+\.png)([^\"]*)"', markup)
-    ui_images = [(name, query) for name, query in images if name in captures]
-
-
-    assert {name for name, _ in ui_images} == {
-        "workspace-light.png", "workspace-dark.png"
-    }
-    assert all(query == "?v=20261026" for _, query in ui_images)
-    for name, _ in ui_images:
-        assert client.get("/static/" + name).status_code == 200
+    assert "workspace-preview" not in markup and "workspace-peek" not in markup
+    assert "/static/shot-thread-light.webp" in markup

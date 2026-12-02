@@ -1,6 +1,7 @@
 """The public site stays calm, readable and easy to tap. In-process only; no provider calls."""
 
 import re
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import pytest
@@ -103,8 +104,8 @@ def browser(site):
         instance.close()
 
 
-def open_page(browser, site, path, width, **options):
-    page = browser.new_page(viewport={"width": width, "height": 844}, **options)
+def open_page(browser, site, path, width, height=844, **options):
+    page = browser.new_page(viewport={"width": width, "height": height}, **options)
     errors = []
     page.on("pageerror", lambda error: errors.append(str(error)))
 
@@ -220,35 +221,52 @@ def test_words_are_never_hidden_waiting_to_scroll(browser, site):
         page.close()
 
 
-def test_home_alternates_light_and_dark_chapters(site):
+def test_home_tells_one_story_in_one_light(site):
     page = html(site)
 
-    def classes(anchor):
-        tag = re.search(rf'<(?:section|article)[^>]*id="{anchor}"[^>]*>', page)[0]
-        return re.search(r'class="([^"]*)"', tag)[1].split()
-
-    assert "band-dark" in classes("how-it-works")
-    assert "band-dark" not in classes("build-evidence")
-    assert "band-dark" in classes("ai-teammates")
-    assert "band-dark" not in classes("meetings")
-    assert re.search(r'<section class="visual-cta band-dark"', page)
-    assert re.search(r'<footer id="footer" class="trust-footer[^"]*band-dark', page)
-    assert [page.index(f'id="{a}"') for a in ("how-it-works", "build-evidence", "features")] == (
-        sorted(page.index(f'id="{a}"') for a in ("how-it-works", "build-evidence", "features"))
+    anchors = ("how-it-works", "build-evidence", "ai-teammates", "features", "meetings",
+               "product-memory", "questions", "meet-the-team")
+    assert [page.index(f'id="{a}"') for a in anchors] == sorted(
+        page.index(f'id="{a}"') for a in anchors
     )
+    # The Buds sit in the same light as everything else, not in a band of their own.
+    assert re.search(r'<section class="story-section buds-band" id="ai-teammates"', page)
+    assert "band-dark" not in page.split('id="ai-teammates"')[1].split("</section>")[0]
+    # The ending follows the theme, like the app: light wash by day.
+    assert re.search(r'<section class="story-cta" ', page)
+    # On the home page the footer carries the closing gradient to the bottom of the page.
+    assert re.search(r'<footer id="footer" class="trust-footer[^"]*page-end', page)
+    assert re.search(r'<footer id="footer" class="trust-footer[^"]*page-end', html(site, "/plans"))
 
 
-def test_conversation_and_building_are_shown_with_the_real_app(site):
+@pytest.mark.parametrize("width", [1440, 1024, 800, 699, 528, 390])
+def test_the_app_screenshot_is_never_cut_off(browser, site, width):
+    page, _ = open_page(browser, site, "/", width)
+    try:
+        cut = page.evaluate(
+            """() => { const img = [...document.querySelectorAll('.device-shot img')]
+                    .find(el => getComputedStyle(el).display !== 'none');
+                const i = img.getBoundingClientRect();
+                const w = img.closest('.app-window').getBoundingClientRect();
+                return [w.left - i.left, i.right - w.right, w.top - i.top, i.bottom - w.bottom]
+                    .filter(over => over > 1); }"""
+        )
+        assert cut == []
+    finally:
+        page.close()
+
+
+def test_the_real_app_is_shown_and_drawings_are_labelled(site):
     page = html(site)
 
-    for name in ("shot-thread", "shot-build"):
-        for theme in ("light", "dark"):
-            assert f"/static/{name}-{theme}.webp" in page
-            assert site.get(f"/static/{name}-{theme}.webp").status_code == 200
-    assert page.count("shown with sample data") >= 2
+    for theme in ("light", "dark"):
+        assert f"/static/shot-thread-{theme}.webp" in page
+        assert site.get(f"/static/shot-thread-{theme}.webp").status_code == 200
+    assert "shown with sample data" in page
     assert "Applying changes and publishing require approval" in page
-    # Permission-heavy ideas stay as labelled illustrations.
-    assert "Illustrated notes" in page and "Illustrated connections" in page
+    for label in ("Illustrated build", "Illustrated review", "Illustrated replies",
+                  "Illustrated notes", "Illustrated connections"):
+        assert label in page, label
 
 
 CONTRAST = """() => {
@@ -311,16 +329,20 @@ def test_one_signature_moment_the_app_grows_into_place(browser, site, motion):
         page.close()
 
 
-def test_dark_theme_keeps_the_chapters_distinct(browser, site):
+@pytest.mark.parametrize("theme", ["light", "dark"])
+def test_the_story_and_its_ending_follow_the_theme(browser, site, theme):
     page, _ = open_page(browser, site, "/", 1280)
     try:
-        page.evaluate("document.documentElement.dataset.theme='dark'")
+        page.evaluate(f"document.documentElement.dataset.theme='{theme}'")
         page.wait_for_timeout(250)
-        colours = page.evaluate(
-            """() => ['#how-it-works', '#build-evidence'].map(
-                s => getComputedStyle(document.querySelector(s)).backgroundColor)"""
+        tile, ending = page.evaluate(
+            """[getComputedStyle(document.querySelector('.story-questions')).color,
+                 getComputedStyle(document.querySelector('.story-cta')).backgroundColor]"""
         )
-        assert colours[0] != colours[1]
+        assert tile == ("rgb(32, 36, 44)" if theme == "light" else "rgb(245, 246, 248)")
+        # The ending's canvas is near white by day; by night it is the story's dark canvas.
+        brightest = max(int(v) for v in re.findall(r"\d+", ending)[:3])
+        assert brightest > 240 if theme == "light" else brightest < 24
     finally:
         page.close()
 
@@ -452,7 +474,7 @@ def test_home_sections_never_squeeze_their_content(browser, site, width):
     page, _ = open_page(browser, site, "/", width)
     try:
         narrow = page.evaluate(
-            """() => [...document.querySelectorAll('.visual-home > section, .visual-home article')]
+            """() => [...document.querySelectorAll('.home-story > section, .home-story > div')]
                 .filter(el => el.getClientRects().length)
                 .map(el => { const s = getComputedStyle(el);
                     return [el.id || el.className, Math.round(el.clientWidth
@@ -781,3 +803,300 @@ def test_a_phone_headline_never_shifts_while_it_opens(browser, site, width):
         )
     finally:
         page.close()
+
+
+SHOWN = """() => [...document.querySelectorAll('.screen')]
+    .map(el => getComputedStyle(el).visibility === 'visible'
+        && Number(getComputedStyle(el).opacity) > 0.9)"""
+
+
+@pytest.mark.parametrize("motion", ["no-preference", "reduce"])
+def test_the_window_stays_and_follows_the_step_being_read(browser, site, motion):
+    page, errors = open_page(browser, site, "/", 1280, reduced_motion=motion)
+    try:
+        page.wait_for_timeout(300)
+        for index in (0, 1, 2, 0):  # down, and back up
+            page.locator(f'[data-step="{index}"]').evaluate(
+                "el => el.scrollIntoView({block: 'center', behavior: 'instant'})"
+            )
+            page.wait_for_timeout(1200)
+            assert page.evaluate(SHOWN) == [at == index for at in range(3)]
+            top = page.evaluate(
+                "document.querySelector('.chapter-screens').getBoundingClientRect().top"
+            )
+            assert 0 < top < 200  # pinned under the header
+        assert errors == []
+    finally:
+        page.close()
+
+
+def test_a_phone_shows_each_picture_under_its_own_words(browser, site):
+    page, errors = open_page(browser, site, "/", 390)
+    try:
+        page.wait_for_timeout(300)
+        assert page.evaluate(SHOWN) == [True, True, True]
+        tops = page.evaluate(
+            """[0, 1, 2].flatMap(i => ['step', 'screen'].map(kind => document
+                .querySelector(`[data-${kind}="${i}"]`).getBoundingClientRect().top))"""
+        )
+        assert tops == sorted(tops)
+        assert errors == []
+    finally:
+        page.close()
+
+
+NOTES = """() => [...document.querySelectorAll('.transcript li, .note-card')]
+    .filter(el => getComputedStyle(el).opacity < 1).length"""
+
+
+@pytest.mark.parametrize("motion", ["no-preference", "reduce"])
+def test_meeting_notes_play_once_when_seen(browser, site, motion):
+    page, errors = open_page(browser, site, "/", 1280, reduced_motion=motion)
+    try:
+        page.wait_for_timeout(300)
+        assert (page.evaluate(NOTES) == 0) == (motion == "reduce")
+        page.locator("#meetings").evaluate(
+            "el => el.scrollIntoView({block: 'center', behavior: 'instant'})")
+        page.wait_for_timeout(4200)
+        assert page.evaluate(NOTES) == 0
+        assert errors == []
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_picking_a_bud_changes_who_answers(browser, site, width):
+    page, errors = open_page(browser, site, "/", width)
+    try:
+        page.get_by_role("button", name="Research").click()
+        assert page.inner_text("[data-bud-name]") == "Research"
+        assert "with each source" in page.inner_text("[data-bud-reply]")
+        pressed = page.locator("[data-bud-picker] button[aria-pressed=true]")
+        assert pressed.count() == 1 and pressed.inner_text() == "Research"
+        assert errors == []
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("size", [(1440, 900), (1280, 700), (2560, 1300), (1024, 640)])
+def test_the_pinned_window_always_fits_under_the_header(browser, site, size):
+    page, _ = open_page(browser, site, "/", size[0])
+    try:
+        page.set_viewport_size({"width": size[0], "height": size[1]})
+        page.wait_for_timeout(300)
+        for index in (0, 1, 2):
+            # Level with where the window pins: its box sits 76px below the top.
+            page.locator(f'[data-step="{index}"]').evaluate(
+                """el => scrollTo({behavior: 'instant',
+                    top: el.getBoundingClientRect().top + scrollY - 76})"""
+            )
+            page.wait_for_timeout(1000)
+            top, bottom = page.evaluate(
+                """(() => { const b = document.querySelector('.screen.current')
+                    .getBoundingClientRect(); return [b.top, b.bottom]; })()"""
+            )
+            assert top >= 52 and bottom <= size[1], (index, top, bottom)
+    finally:
+        page.close()
+
+
+def test_the_new_illustrations_are_labelled(site):
+    page = html(site)
+
+    for label in ("Illustrated request", "Illustrated access check", "Illustrated notes"):
+        assert label in page, label
+    assert 'class="keycaps" aria-hidden="true"' in page
+    assert 'aria-label="Compare your project with Aedrova’s copy"' in page
+
+
+ILLUSTRATIONS = """() => ({
+    waiting: [...document.querySelectorAll(
+            '.ask-text, .ask-chips span, .access-list li, .note-card')]
+        .filter(el => getComputedStyle(el).opacity < 1
+            || !['none', 'inset(0px)'].includes(getComputedStyle(el).clipPath)).length,
+    clock: document.querySelector('[data-clock]').textContent,
+    state: document.querySelector('[data-state]').textContent,
+})"""
+
+
+@pytest.mark.parametrize("motion", ["no-preference", "reduce"])
+def test_each_illustration_plays_once_and_rests_finished(browser, site, motion):
+    page, errors = open_page(browser, site, "/", 1280, reduced_motion=motion)
+    try:
+        for target in ('.ask-bar', '#meetings .art', '#access .art'):
+            page.locator(target).evaluate(
+                "el => el.scrollIntoView({block: 'center', behavior: 'instant'})")
+            page.wait_for_timeout(4200)
+        assert page.evaluate(ILLUSTRATIONS) == {
+            "waiting": 0, "clock": "00:12", "state": "Recorded"}
+        running = "document.getAnimations().filter(a => a.playState === 'running').length"
+        assert page.evaluate(running) == 0
+        assert errors == []
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("width", [1280, 390])
+def test_the_comparison_can_be_dragged_and_keyed(browser, site, width):
+    page, errors = open_page(browser, site, "/", width)
+    try:
+        slider = page.get_by_role("slider", name="Compare your project with Aedrova’s copy")
+        split = "() => document.querySelector('[data-compare]').style.getPropertyValue('--split')"
+        page.locator(".step[data-step='2']").evaluate(
+            "el => el.scrollIntoView({block: 'center', behavior: 'instant'})")
+        slider.scroll_into_view_if_needed()
+        page.wait_for_timeout(1800)
+        assert page.evaluate(split) == "5%"  # rests on the copy
+        clear = page.evaluate(
+            """() => [...document.querySelectorAll('.compare .line')]
+                .filter(el => /rgba\\(.*, 0\\)|transparent/.test(
+                    getComputedStyle(el).webkitTextFillColor)).length""")
+        assert clear == 0  # every line of code is actually painted
+        slider.focus()
+        page.keyboard.press("End")
+        assert page.evaluate(split) == "100%"
+        page.keyboard.press("Home")
+        assert page.evaluate(split) == "0%"
+        slider.evaluate("el => el.scrollIntoView({block: 'center', behavior: 'instant'})")
+        box = slider.bounding_box()
+        page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+        assert 40 <= float(page.evaluate(split).rstrip("%")) <= 60
+        assert errors == []
+    finally:
+        page.close()
+
+
+def test_the_wave_is_black_and_the_lit_key_has_no_halo(browser, site):
+    page, _ = open_page(browser, site, "/", 1280)
+    try:
+        bar, halo = page.evaluate(
+            """() => [getComputedStyle(document.querySelector('.wave i')).backgroundColor,
+                getComputedStyle(document.querySelector('.keycaps .key'), '::before')
+                    .backgroundImage]""")
+        assert bar == "rgb(32, 36, 44)"  # the page's own ink
+        assert halo == "none"
+    finally:
+        page.close()
+
+
+def test_the_keys_keep_pressing_in_order_while_in_view(browser, site):
+    page, errors = open_page(browser, site, "/", 1280)
+    try:
+        page.evaluate(
+            """() => { window.order = [];
+                document.querySelectorAll('.keycaps .key').forEach((key, i) =>
+                    new MutationObserver(() => {
+                        if (key.classList.contains('lit')) order.push(i); })
+                        .observe(key, {attributes: true})); }""")
+        page.locator(".keycaps").evaluate(
+            "el => el.scrollIntoView({block: 'center', behavior: 'instant'})")
+        page.wait_for_timeout(5600)
+        assert page.evaluate("order")[:4] == [0, 1, 0, 1]  # first key, then second, again
+        page.evaluate("window.scrollTo({top: 0, behavior: 'instant'})")
+        page.wait_for_timeout(1500)
+        page.evaluate("window.order.length = 0")
+        page.wait_for_timeout(3000)
+        assert page.evaluate("order") == []  # nothing runs while out of view
+        assert errors == []
+    finally:
+        page.close()
+
+
+SHARED_LOOK_PAGES = ["/plans", "/product", "/team", "/about", "/faq", "/support", "/enterprise",
+                     "/download", "/waitlist", "/onboarding", "/account"]
+
+
+@pytest.mark.parametrize("path", SHARED_LOOK_PAGES)
+def test_every_page_ends_in_the_same_wash_and_stands_on_white(site, path):
+    page = html(site, path)
+
+    assert re.search(r'<footer id="footer" class="trust-footer[^"]*page-end', page)
+    assert "band-dark" not in page
+    assert '/static/look.css' in page
+
+
+@pytest.mark.parametrize("theme", ["light", "dark"])
+@pytest.mark.parametrize("path", SHARED_LOOK_PAGES)
+def test_pages_share_one_canvas_and_a_footer_that_fades_in(browser, site, path, theme):
+    page, errors = open_page(browser, site, path, 1280)
+    try:
+        page.evaluate(f"document.documentElement.dataset.theme='{theme}'")
+        page.wait_for_timeout(200)
+        canvas, footer, fade = page.evaluate(
+            """() => [getComputedStyle(document.body).backgroundColor,
+                getComputedStyle(document.querySelector('.trust-footer')).backgroundColor,
+                getComputedStyle(document.querySelector('.trust-footer'), '::before').maskImage]""")
+        want = "rgb(255, 255, 255)" if theme == "light" else "rgb(11, 14, 21)"
+        assert canvas == footer == want  # no step between the page and its footer
+        if path == "/plans":  # its closing section carries the wash down instead
+            assert fade == "none" and page.locator(".ending").count() == 1
+        else:
+            assert "linear-gradient" in fade  # the wash rises out of the page
+        assert errors == []
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("path, card", [
+    ("/plans", ".plan"), ("/waitlist", ".account-panel"), ("/onboarding", ".wizard"),
+    ("/team", ".team-member")])
+def test_cards_are_soft_fields_not_outlined_boxes(browser, site, path, card):
+    page, _ = open_page(browser, site, path, 1280)
+    try:
+        radius, border = page.evaluate(
+            """(sel) => { const s = getComputedStyle(document.querySelector(sel));
+                return [s.borderTopLeftRadius, s.borderTopWidth]; }""", card)
+        assert radius == "24px" and border == "0px"
+    finally:
+        page.close()
+
+
+SCREENS = [(1512, 982), (1440, 900), (1366, 1000), (1600, 1050), (1280, 720)]
+
+
+@pytest.mark.parametrize("size", SCREENS)
+def test_the_film_reaches_the_bottom_of_the_first_screen(browser, site, size):
+    width, height = size
+    page, _ = open_page(browser, site, "/", width, height)
+    try:
+        page.wait_for_timeout(300)
+        bottom = page.evaluate(
+            "document.querySelector('.hero-film').getBoundingClientRect().bottom")
+        assert bottom >= height  # no strip of white under the film
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("path", ["/", "/plans", "/faq", "/waitlist", "/missing-page"])
+def test_a_dark_system_setting_never_turns_the_site_dark(browser, site, path):
+    page, _ = open_page(browser, site, path, 1280, color_scheme="dark")
+    try:
+        page.wait_for_timeout(300)
+        canvas, scheme = page.evaluate(
+            """() => [getComputedStyle(document.body).backgroundColor,
+                getComputedStyle(document.documentElement).colorScheme]""")
+        assert "dark" not in scheme
+        assert sum(int(v) for v in re.findall(r"\d+", canvas)[:3]) > 600  # near white
+    finally:
+        page.close()
+
+
+def test_the_site_only_goes_dark_when_the_visitor_says_so(browser, site):
+    page, _ = open_page(browser, site, "/", 1280, color_scheme="dark")
+    try:
+        assert page.evaluate("document.documentElement.dataset.theme") == "light"
+        page.locator(".theme-toggle").first.click()
+        assert page.evaluate("document.documentElement.dataset.theme") == "dark"
+    finally:
+        page.close()
+
+
+def test_no_page_or_script_follows_the_system_theme():
+    root = Path(__file__).parent.parent / "aedrova_site"
+    offenders = [
+        str(path.relative_to(root))
+        for path in (*root.glob("static/*.js"), *root.glob("static/*.css"), *root.glob("*.py"),
+                     *root.glob("templates/*.html"))
+        if "prefers-color-scheme" in path.read_text(encoding="utf-8", errors="ignore")
+    ]
+    assert offenders == []
