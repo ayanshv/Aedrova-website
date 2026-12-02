@@ -37,7 +37,7 @@ justify-content:space-between;
 align-items:center}
 a{color:inherit;
 text-decoration:none}
-header a{display:flex;align-items:center;gap:9px;font-size:22px;
+header a{display:flex;align-items:center;min-height:44px;gap:9px;font-size:22px;
 font-weight:650;
 letter-spacing:-.7px}
 header img{width:30px;height:30px;object-fit:contain}
@@ -98,7 +98,7 @@ font-weight:600;
 transition:transform .15s}
 .primary:hover{transform:translateY(-2px)}
 .primary:active{transform:scale(.98)}
-.secondary{font-size:14px}
+.secondary{display:inline-flex;align-items:center;min-height:44px;font-size:14px}
 a:focus-visible{outline:3px solid var(--blue);
 outline-offset:5px}
 .note{font-size:12px}
@@ -107,7 +107,8 @@ color:var(--muted);
 gap:20px;
 flex-wrap:wrap}
 footer nav{display:flex;
-gap:24px}
+gap:8px}
+footer nav a{display:inline-flex;align-items:center;min-height:44px;padding:0 8px}
 @media(max-width:500px){header,footer{padding:24px}
 main{padding-top:35px}
 header span{display:none}
