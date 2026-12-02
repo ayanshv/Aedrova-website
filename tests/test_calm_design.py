@@ -1100,3 +1100,57 @@ def test_no_page_or_script_follows_the_system_theme():
         if "prefers-color-scheme" in path.read_text(encoding="utf-8", errors="ignore")
     ]
     assert offenders == []
+
+
+PHONE_TARGETS = """() => [...document.querySelectorAll(
+        '.billing-switch a, .policy-index a, .wordmark, .footer-email, .footer-bottom a, '
+        + 'header a, footer a.secondary, footer nav a, .secondary')]
+    .filter(el => { const b = el.getBoundingClientRect();
+        return b.width > 1 && b.height > 1 && !el.closest('[hidden]')
+            && !el.classList.contains('skip'); })
+    .filter(el => el.getBoundingClientRect().height < 43.5)
+    .map(el => el.className + ' ' + el.textContent.trim().slice(0, 24))"""
+
+
+@pytest.mark.parametrize("path", ["/", "/plans", "/product", "/privacy", "/support", "/missing-page"])
+@pytest.mark.parametrize("width", [360, 390])
+def test_every_link_in_the_chrome_is_a_full_size_target_on_a_phone(browser, site, path, width):
+    page, _ = open_page(browser, site, path, width, has_touch=True)
+    try:
+        page.wait_for_timeout(500)
+        assert page.evaluate(PHONE_TARGETS) == []
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("width", [320, 360, 390, 430])
+def test_the_comparison_code_never_wraps_or_clips_on_a_phone(browser, site, width):
+    page, _ = open_page(browser, site, "/", width, has_touch=True)
+    try:
+        bad = page.evaluate(
+            """() => [...document.querySelectorAll('.compare .line')]
+                .filter(el => el.getBoundingClientRect().height > 30
+                    || el.scrollWidth > el.clientWidth + 1).map(el => el.textContent.trim())""")
+        tabs = page.evaluate(
+            """() => [...document.querySelectorAll('.review-files span')].filter(el => {
+                const box = el.closest('.review-files').getBoundingClientRect();
+                const b = el.getBoundingClientRect();
+                return b.width > 0 && (b.right > box.right + 1 || el.scrollWidth > el.clientWidth + 1);
+            }).map(el => el.textContent)""")
+        assert bad == [] and tabs == []
+    finally:
+        page.close()
+
+
+@pytest.mark.parametrize("width", [360, 390, 430, 1280])
+def test_the_keys_never_touch_the_closing_headline(browser, site, width):
+    page, _ = open_page(browser, site, "/", width, has_touch=width < 700)
+    try:
+        gap = page.evaluate(
+            """() => { const k = document.querySelector('.keycaps').getBoundingClientRect();
+                const h = document.querySelector('#cta-heading').getBoundingClientRect();
+                const overlapX = k.left < h.right && k.right > h.left;
+                return overlapX ? h.top - k.bottom : 999; }""")
+        assert gap >= 8
+    finally:
+        page.close()

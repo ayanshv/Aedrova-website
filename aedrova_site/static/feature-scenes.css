@@ -150,7 +150,9 @@
 
 .build-review { display: flex; flex-direction: column; min-width: 0; }
 .review-files { display: flex; gap: 4px; padding: 12px 14px; overflow: hidden; border-bottom: 1px solid var(--rule); }
-.review-files span { padding: 6px 10px; border-radius: 8px; color: var(--ink-2); font-size: 12px; white-space: nowrap; }
+.review-files span { flex: 0 1 auto; min-width: 0; padding: 6px 10px; overflow: hidden; border-radius: 8px; color: var(--ink-2); font-size: 12px; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 700px) { .review-files span:nth-child(n + 3) { display: none; } }
+@media (max-width: 380px) { .review-files span:nth-child(n + 2) { display: none; } }
 .review-files .current { background: var(--panel-2); color: var(--text); font-weight: 600; }
 .diff {
   flex: 1;
@@ -621,7 +623,7 @@
 
 /* Two keys, pressed in order: mention, then send. Each lights as it goes down. */
 .home-story > .story-cta { position: relative; }
-.keycaps { display: flex; gap: 22px; margin-top: 56px; pointer-events: none; }
+.keycaps { display: flex; gap: 22px; margin: 8px 0 72px; pointer-events: none; }
 .keycaps .key {
   --edge-low: #d5d9e4;
   position: relative;

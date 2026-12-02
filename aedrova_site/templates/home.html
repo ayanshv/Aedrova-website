@@ -97,17 +97,15 @@
                 <span class="line"> def next_step(state):</span>
                 <span class="line cut">-    if not state.invites:</span>
                 <span class="line cut">-        return "invite"</span>
-                <span class="line add">+    if state.step == "invite":</span>
-                <span class="line add">+        # Inviting can wait. Skip keeps people moving.</span>
-                <span class="line add">+        if state.skipped or state.invites:</span>
-                <span class="line add">+            return "workspace"</span>
-                <span class="line">     return state.step</span>
+                <span class="line add">+    # Inviting can wait.</span>
+                <span class="line add">+    if state.skipped:</span>
+                <span class="line add">+        return "workspace"</span>
+                <span class="line add">+    return "invite"</span>
               </div>
               <div class="diff before" aria-hidden="true">
                 <span class="line"> def next_step(state):</span>
                 <span class="line">     if not state.invites:</span>
                 <span class="line">         return "invite"</span>
-                <span class="line">     return state.step</span>
               </div>
               <div class="compare-handle" aria-hidden="true"><i></i></div>
               <input type="range" min="0" max="100" value="5" aria-label="Compare your project with Aedrova’s copy">
