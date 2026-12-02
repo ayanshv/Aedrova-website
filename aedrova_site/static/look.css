@@ -1,0 +1,120 @@
+/*
+ * One look for every page, the same one the home page uses.
+ *
+ * White canvas, soft grey cards with a faint wash of the app's three colours (indigo, violet,
+ * cyan), generous type, and an ending that rises out of the page into the footer. Colour is
+ * kept for meaning; the wash is the only decoration. Both themes use the same layout.
+ */
+:root {
+  --look-field: #f5f6f9;
+  --look-ink-2: #50617a;
+  --look-rule: #e3e8f0;
+  --look-glow: inset 0 0 0 1px rgba(255, 255, 255, 0.9), 0 0 0 1px rgba(16, 19, 24, 0.07), 0 2px 6px rgba(16, 19, 24, 0.05), 0 26px 50px -28px rgba(16, 19, 24, 0.28);
+  --look-stage: linear-gradient(135deg, rgba(99, 102, 241, 0.06), rgba(139, 92, 246, 0.045) 48%, rgba(34, 211, 238, 0.065));
+  --look-wash: linear-gradient(90deg, rgba(99, 102, 241, 0.15), rgba(139, 92, 246, 0.13) 50%, rgba(34, 211, 238, 0.17));
+  --look-canvas: #ffffff;
+  --look-out: cubic-bezier(0.23, 1, 0.32, 1);
+}
+:root[data-theme=dark] {
+  --look-field: #11151e;
+  --look-ink-2: #b0bccf;
+  --look-rule: #272f40;
+  --look-glow: 0 0 0 1px rgba(255, 255, 255, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 18px 36px -18px rgba(0, 0, 0, 0.85);
+  --look-stage: radial-gradient(120% 90% at 0% 0%, rgba(120, 130, 255, 0.09), transparent 62%), linear-gradient(180deg, rgba(255, 255, 255, 0.035), transparent 55%);
+  --look-wash: linear-gradient(90deg, rgba(99, 102, 241, 0.1), rgba(139, 92, 246, 0.07) 50%, rgba(34, 211, 238, 0.06));
+  --look-canvas: #0b0e15;
+}
+
+/* The footer: the page's last colour, never a black block. */
+.trust-footer.page-end {
+  position: relative;
+  isolation: isolate;
+  margin: 0;
+  max-width: none;
+  border-top: 0;
+  background-color: var(--look-canvas);
+  --muted: #4d596a;
+}
+:root[data-theme=dark] .trust-footer.page-end { --muted: #a3aec0; }
+.trust-footer.page-end::before { content: ""; position: absolute; inset: 0; z-index: -1; background: var(--look-wash); }
+/* On inner pages the wash rises out of the page. On the home page the closing section hands it over. */
+.inner-page .trust-footer.page-end::before {
+  -webkit-mask-image: linear-gradient(transparent, #000 220px);
+  mask-image: linear-gradient(transparent, #000 220px);
+}
+.inner-page:has(.ending) .trust-footer.page-end::before { -webkit-mask-image: none; mask-image: none; }
+
+/* An ending, for pages that close on one line and a link. */
+.ending { position: relative; isolation: isolate; max-width: none; margin: 0; padding: clamp(96px, 12vw, 160px) 24px clamp(120px, 13vw, 180px); text-align: center; }
+.ending::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  background: var(--look-wash);
+  -webkit-mask-image: linear-gradient(transparent, rgba(0, 0, 0, 0.7) 22%, #000 55%);
+  mask-image: linear-gradient(transparent, rgba(0, 0, 0, 0.7) 22%, #000 55%);
+}
+
+/* Inner pages stand on the same canvas and use the same words, scale and cards. */
+.inner-page { --bg: var(--look-canvas); --soft: var(--look-field); background: var(--look-canvas); }
+:root[data-theme=dark] .inner-page { --surface: #1b2130; --edge: rgba(255, 255, 255, 0.08); }
+:root[data-theme=dark] .inner-page :is(.plan:not(.recommended), .account-panel, .wizard, .download-platform, .team-member, .beta-gate, .support-contact) { box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.06); }
+.inner-page :is(h1, h2, h3) { text-wrap: balance; }
+.inner-page .page-header { padding: clamp(56px, 8vw, 112px) 24px clamp(32px, 4vw, 56px); }
+.inner-page .page-header h1 { max-width: 14em; margin-inline: auto; font-size: clamp(40px, 5.6vw, 72px); font-weight: 700; line-height: 1.04; letter-spacing: -0.03em; }
+.inner-page .page-header p { max-width: 34em; color: var(--look-ink-2); font-size: clamp(17px, 1.55vw, 20px); line-height: 1.5; }
+
+/* Cards: a soft field with the wash, no outline, one lifted surface inside. */
+.inner-page :is(.plan:not(.recommended), .account-panel, .wizard, .download-platform, .team-member, .beta-gate) {
+  border: 0;
+  border-radius: 24px;
+  background: var(--look-field) var(--look-stage);
+  box-shadow: none;
+}
+.inner-page .plan.recommended { border-radius: 24px; }
+.inner-page .account-panel, .inner-page .wizard { padding: clamp(28px, 4vw, 52px); }
+.inner-page .account-panel h2, .inner-page .wizard h2 { font-size: clamp(26px, 3vw, 36px); line-height: 1.12; letter-spacing: -0.025em; }
+.inner-page .account-panel p, .inner-page .wizard p { font-size: 15px; line-height: 1.55; }
+.inner-page .team-member { padding: 20px; }
+.inner-page .team-portrait, .inner-page .team-photo { border-radius: 16px; }
+.inner-page .billing-switch { border: 0; background: var(--look-field); }
+.inner-page :is(.option) { border: 0; border-radius: 16px; background: var(--surface); box-shadow: var(--look-glow); transition: transform 160ms var(--look-out), box-shadow 200ms ease; }
+.inner-page .option[aria-pressed=true] { background: var(--surface); box-shadow: 0 0 0 1.5px var(--text); }
+.inner-page .option:active { transform: scale(0.98); }
+.inner-page :is(input:not([type=checkbox]):not([type=radio]), textarea, select) { border: 0; border-radius: 12px; background: var(--surface); box-shadow: var(--look-glow); }
+.inner-page .wizard-progress span { height: 3px; border-radius: 3px; }
+.inner-page .notice { border-radius: 0; }
+
+/* Long reading pages: the same questions list the home page uses. */
+.marketing-doc { max-width: 820px; margin-top: clamp(40px, 6vw, 88px); }
+.marketing-doc h1 { font-size: clamp(40px, 5.6vw, 72px); font-weight: 700; line-height: 1.04; letter-spacing: -0.03em; }
+.marketing-doc h2 { margin-top: 56px; font-size: clamp(26px, 3vw, 36px); line-height: 1.12; letter-spacing: -0.025em; }
+.marketing-doc p, .marketing-doc li { color: var(--look-ink-2); font-size: 17px; line-height: 1.6; }
+.marketing-doc p a, .marketing-doc li a { color: var(--text); }
+.marketing-doc details { border-bottom: 1px solid var(--look-rule); }
+.marketing-doc details:first-of-type { border-top: 1px solid var(--look-rule); }
+.marketing-doc summary { display: flex; align-items: center; justify-content: space-between; gap: 24px; min-height: 72px; padding: 12px 0; list-style: none; font-size: clamp(18px, 1.7vw, 21px); font-weight: 600; cursor: pointer; }
+.marketing-doc summary::-webkit-details-marker { display: none; }
+.marketing-doc summary::after {
+  content: "";
+  flex: none;
+  width: 14px;
+  height: 14px;
+  background: linear-gradient(currentColor 0 0) center / 14px 1.5px no-repeat, linear-gradient(currentColor 0 0) center / 1.5px 14px no-repeat;
+  transition: rotate 220ms var(--look-out);
+}
+.marketing-doc details[open] summary::after { rotate: 45deg; }
+.marketing-doc details p { margin: 0; padding: 0 0 24px; max-width: 38em; }
+.marketing-doc .support-contact { padding: 28px; border-radius: 24px; background: var(--look-field) var(--look-stage); }
+
+@media (prefers-reduced-motion: reduce) {
+  .inner-page .option, .marketing-doc summary::after { transition: none; }
+}
+
+/* The Bud connection pages: the same canvas and card, with the wash resting under the page. */
+.bud-connection-page {
+  background-color: var(--look-canvas);
+  background-image: linear-gradient(180deg, var(--look-canvas) 40%, transparent), var(--look-wash);
+}
+.bud-connection-card { border: 0; border-radius: 24px; background: var(--look-field) var(--look-stage); box-shadow: none; }
