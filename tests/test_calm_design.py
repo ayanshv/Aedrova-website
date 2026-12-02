@@ -1112,7 +1112,9 @@ PHONE_TARGETS = """() => [...document.querySelectorAll(
     .map(el => el.className + ' ' + el.textContent.trim().slice(0, 24))"""
 
 
-@pytest.mark.parametrize("path", ["/", "/plans", "/product", "/privacy", "/support", "/missing-page"])
+@pytest.mark.parametrize(
+    "path", ["/", "/plans", "/product", "/privacy", "/support", "/missing-page"]
+)
 @pytest.mark.parametrize("width", [360, 390])
 def test_every_link_in_the_chrome_is_a_full_size_target_on_a_phone(browser, site, path, width):
     page, _ = open_page(browser, site, path, width, has_touch=True)
@@ -1135,7 +1137,8 @@ def test_the_comparison_code_never_wraps_or_clips_on_a_phone(browser, site, widt
             """() => [...document.querySelectorAll('.review-files span')].filter(el => {
                 const box = el.closest('.review-files').getBoundingClientRect();
                 const b = el.getBoundingClientRect();
-                return b.width > 0 && (b.right > box.right + 1 || el.scrollWidth > el.clientWidth + 1);
+                return b.width > 0
+                    && (b.right > box.right + 1 || el.scrollWidth > el.clientWidth + 1);
             }).map(el => el.textContent)""")
         assert bad == [] and tabs == []
     finally:
