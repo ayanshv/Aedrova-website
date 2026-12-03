@@ -135,6 +135,119 @@ if(demo){
   else{inView=true;}
   syncDemo();
 }
+// Home chapters: on a wide screen one window stays in place and shows whichever step is
+// being read. Narrow screens and no JavaScript keep each picture under its own words.
+const chapters=$('[data-chapters]');
+if(chapters){
+  const steps=[...chapters.querySelectorAll('[data-step]')],screens=[...chapters.querySelectorAll('[data-screen]')];
+  const wide=matchMedia('(min-width: 981px) and (min-height: 600px)');
+  let shown=0,queued=false;
+  // Whichever step is nearest the middle of the window is the one being read. Measured from
+  // where things are, so a jump link or a fast scroll can never leave the wrong picture up.
+  function follow(){
+    queued=false;
+    const middle=innerHeight/2,away=steps.map(step=>{const box=step.getBoundingClientRect();return Math.abs((box.top+box.bottom)/2-middle);});
+    const index=away.indexOf(Math.min(...away));
+    if(index===shown)return;
+    shown=index;
+    [steps,screens].forEach(list=>list.forEach((item,at)=>item.classList.toggle('current',at===index)));
+  }
+  const queue=()=>{if(!queued){queued=true;requestAnimationFrame(follow);}};
+  const arrange=()=>{chapters.classList.toggle('pinned',wide.matches);queue();};
+  addEventListener('scroll',queue,{passive:true});
+  addEventListener('resize',queue);
+  wide.addEventListener('change',arrange);arrange();
+}
+// Meeting notes play once when properly in view. Without JavaScript, or with reduced motion,
+// they are already in their finished state.
+if(!matchMedia('(prefers-reduced-motion: reduce)').matches&&'IntersectionObserver' in window){
+  const seen=new IntersectionObserver(entries=>entries.forEach(entry=>{if(entry.isIntersecting){entry.target.classList.add('played');seen.unobserve(entry.target);}}),{threshold:.25});
+  document.querySelectorAll('.home-story [data-play]').forEach(element=>{element.classList.add('armed');seen.observe(element);});
+}
+// The recording: a wave of sound runs along the bars while the clock counts, then settles.
+const call=$('#meetings');
+if(call&&call.classList.contains('armed')){
+  const clock=call.querySelector('[data-clock]'),state=call.querySelector('[data-state]');
+  const bars=[...call.querySelectorAll('.wave i')];
+  let frame=0;
+  const flow=(length,count)=>{
+    cancelAnimationFrame(frame);
+    const began=performance.now();
+    const draw=now=>{
+      const t=Math.min(1,(now-began)/length),seconds=(now-began)/1000;
+      const swell=Math.min(1,t*6),settle=Math.max(0,(t-0.72)/0.28);
+      bars.forEach((bar,i)=>{
+        const crest=Math.pow(Math.sin(i*0.21-seconds*6.2)*0.5+0.5,2);
+        const ripple=Math.sin(i*0.57+seconds*3.1)*0.5+0.5;
+        const live=0.18+1.05*crest*(0.55+0.45*ripple);
+        const level=(0.1+(live-0.1)*swell)*(1-settle)+settle;
+        bar.style.transform='scaleY('+level.toFixed(3)+')';
+      });
+      if(count){
+        const second=Math.min(12,Math.floor(t/0.8*12));
+        clock.textContent='00:'+String(second).padStart(2,'0');
+        state.textContent=t<0.8?'Recording':'Recorded';
+        call.classList.toggle('recording',t<0.8);
+      }
+      if(t<1)frame=requestAnimationFrame(draw);else{bars.forEach(bar=>{bar.style.transform='';});frame=0;}
+    };
+    frame=requestAnimationFrame(draw);
+  };
+  const watch=new MutationObserver(()=>{
+    if(!call.classList.contains('played'))return;
+    watch.disconnect();flow(3600,true);
+  });
+  watch.observe(call,{attributes:true,attributeFilter:['class']});
+  if(matchMedia('(hover: hover) and (pointer: fine)').matches)
+    call.addEventListener('pointerenter',()=>{if(!frame&&call.classList.contains('played'))flow(2200,false);});
+}
+// The keys go down one after the other, again and again while they are on screen.
+const keys=[...document.querySelectorAll('.keycaps .key')];
+if(keys.length&&!matchMedia('(prefers-reduced-motion: reduce)').matches&&'IntersectionObserver' in window){
+  let loop=0,onscreen=false;
+  const press=()=>keys.forEach((key,i)=>{
+    setTimeout(()=>key.classList.add('lit'),250+i*520);
+    setTimeout(()=>key.classList.remove('lit'),650+i*520);
+  });
+  const run=()=>{
+    clearInterval(loop);loop=0;
+    if(onscreen&&!document.hidden){press();loop=setInterval(press,2200);}
+  };
+  new IntersectionObserver(([entry])=>{onscreen=entry.isIntersecting;run();},{threshold:.55}).observe(keys[0].parentElement);
+  document.addEventListener('visibilitychange',run);
+}
+// Before and after: drag, tap or use the arrow keys. It wipes to the copy once, then rests.
+const compare=$('[data-compare]');
+if(compare){
+  const range=compare.querySelector('input');
+  const split=value=>compare.style.setProperty('--split',value+'%');
+  range.addEventListener('input',()=>{compare.classList.remove('wiping');split(range.value);});
+  if(!matchMedia('(prefers-reduced-motion: reduce)').matches&&'IntersectionObserver' in window){
+    split(100);
+    const screen=compare.closest('[data-screen]');
+    let near=false;
+    const sweep=()=>{
+      if(!near||(screen.closest('.pinned')&&!screen.classList.contains('current')))return;
+      seen.disconnect();turned.disconnect();
+      compare.classList.add('wiping');split(range.value);
+    };
+    const seen=new IntersectionObserver(([entry])=>{near=entry.isIntersecting;if(near)setTimeout(sweep,350);},{threshold:.6});
+    const turned=new MutationObserver(sweep);
+    seen.observe(compare);turned.observe(screen,{attributes:true,attributeFilter:['class']});
+  }else split(range.value);
+}
+const picker=$('[data-bud-picker]');
+if(picker){
+  const roles=[...picker.querySelectorAll('button')],answer=picker.querySelector('.bud-answer');
+  roles.forEach(role=>role.addEventListener('click',()=>{
+    if(role.getAttribute('aria-pressed')==='true')return;
+    roles.forEach(other=>other.setAttribute('aria-pressed',String(other===role)));
+    answer.querySelector('[data-bud-name]').textContent=role.textContent.trim();
+    answer.querySelector('[data-bud-reply]').textContent=role.dataset.reply;
+    answer.querySelector('[data-bud-file]').textContent=role.dataset.file;
+    if(!matchMedia('(prefers-reduced-motion: reduce)').matches)answer.animate([{opacity:0,filter:'blur(4px)'},{opacity:1,filter:'blur(0)'}],{duration:220,easing:'cubic-bezier(0.23, 1, 0.32, 1)'});
+  }));
+}
 const menuButton=$('.menu-toggle'),menu=$('#mobile-menu');
 if(menuButton&&menu){
   const behind=[$('main'),$('footer'),$('.nav .wordmark')];

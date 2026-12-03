@@ -13,15 +13,19 @@ from aedrova_site.observability import emit
 
 ROOT = Path(__file__).parent
 STYLE = """
-:root{color-scheme:light dark;
---bg:#f5f6f8;
+:root{color-scheme:light;
+--bg:#ffffff;
 --text:#20242c;
 --muted:#667180;
 --blue:#246bfd;
 --line:#e0e4ec}
 *{box-sizing:border-box}
 body{margin:0;
-background:var(--bg);
+min-height:100vh;
+background:linear-gradient(180deg,var(--bg) 40%,transparent),
+linear-gradient(90deg,rgba(99,102,241,.15),
+rgba(139,92,246,.13) 50%,
+rgba(34,211,238,.17)) var(--bg);
 color:var(--text);
 font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;
 -webkit-font-smoothing:antialiased}
@@ -33,7 +37,7 @@ justify-content:space-between;
 align-items:center}
 a{color:inherit;
 text-decoration:none}
-header a{display:flex;align-items:center;gap:9px;font-size:22px;
+header a{display:flex;align-items:center;min-height:44px;gap:9px;font-size:22px;
 font-weight:650;
 letter-spacing:-.7px}
 header img{width:30px;height:30px;object-fit:contain}
@@ -69,11 +73,11 @@ transform:rotate(12deg)}
 letter-spacing:.15em;
 color:var(--muted);
 font-weight:600}
-h1{font-size:clamp(34px,6vw,56px);
-line-height:1.07;
-letter-spacing:-.045em;
+h1{font-size:clamp(36px,6vw,64px);
+line-height:1.05;
+letter-spacing:-.03em;
 margin:20px 0;
-font-weight:650}
+font-weight:700}
 p{max-width:510px;
 margin:0 auto;
 color:var(--muted);
@@ -85,8 +89,8 @@ gap:20px;
 align-items:center;
 margin:32px 0;
 flex-wrap:wrap}
-.primary{background:var(--blue);
-color:white;
+.primary{background:var(--text);
+color:var(--bg);
 padding:15px 25px;
 border-radius:12px;
 font-size:14px;
@@ -94,23 +98,17 @@ font-weight:600;
 transition:transform .15s}
 .primary:hover{transform:translateY(-2px)}
 .primary:active{transform:scale(.98)}
-.secondary{font-size:14px}
+.secondary{display:inline-flex;align-items:center;min-height:44px;font-size:14px}
 a:focus-visible{outline:3px solid var(--blue);
 outline-offset:5px}
 .note{font-size:12px}
-footer{border-top:1px solid var(--line);
-font-size:12px;
+footer{font-size:12px;
 color:var(--muted);
 gap:20px;
 flex-wrap:wrap}
 footer nav{display:flex;
-gap:24px}
-@media(prefers-color-scheme:dark){:root{--bg:#18191c;
---text:#f5f6f8;
---muted:#a4acb8;
---line:#303238;
---blue:#397dff}
-}
+gap:8px}
+footer nav a{display:inline-flex;align-items:center;min-height:44px;padding:0 8px}
 @media(max-width:500px){header,footer{padding:24px}
 main{padding-top:35px}
 header span{display:none}

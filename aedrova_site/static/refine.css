@@ -112,10 +112,10 @@ p, figcaption { text-wrap: pretty; }
   [data-theme=dark] .button:hover { filter: brightness(0.92); }
 }
 button, summary { -webkit-user-select: none; user-select: none; }
-.text-link, .visual-text-link { font-size: 15px; }
+.text-link { font-size: 15px; }
 @media (pointer: coarse) {
   input:not([type=checkbox]):not([type=radio]), textarea, select { font-size: 16px; min-height: 44px; }
-  .text-link, .visual-text-link { display: inline-flex; align-items: center; min-height: 44px; }
+  .text-link { display: inline-flex; align-items: center; min-height: 44px; }
 }
 
 /* Opening screen: the film sets the mood, then the real app rises out of it. */
@@ -128,7 +128,7 @@ button, summary { -webkit-user-select: none; user-select: none; }
 .hero-film {
   --overlap: clamp(140px, 22vh, 220px);
   justify-content: center;
-  min-height: min(100svh, 980px);
+  min-height: 100svh;
   padding: calc(var(--bar) + 24px) 24px calc(var(--overlap) + 24px);
   overflow: hidden;
   isolation: isolate;
@@ -303,8 +303,6 @@ button, summary { -webkit-user-select: none; user-select: none; }
   .hero-meta > .hero-tools-note { font-size: 15px; }
   .hero-product { width: min(1500px, 100%); }
 }
-@media (min-width: 701px) { .workspace-peek { display: none; } }
-
 /* The header is clear only while the film is behind it. */
 @media (scripting: enabled) {
   .nav.nav-over-film, .home-page .nav.nav-over-film {
@@ -323,24 +321,7 @@ button, summary { -webkit-user-select: none; user-select: none; }
 }
 .nav { transition: background-color 200ms ease; }
 
-/* Chapters: full-width fields that alternate light and near-black. */
-.visual-home { width: auto; margin: 0; }
-.visual-home > section, .feature-chapters > article {
-  margin: 0;
-  padding: clamp(88px, 11vw, 148px) max(20px, calc((100% - 1100px) / 2));
-}
-.visual-home h2 {
-  font-family: var(--serif);
-  font-size: clamp(38px, 6vw, 76px);
-  font-weight: 700;
-  line-height: 1.06;
-  letter-spacing: -0.03em;
-}
-.chapter { scroll-margin-top: var(--bar); }
-.chapter-heading { max-width: 860px; margin: 0 auto 64px; text-align: center; }
-.visual-home .chapter-heading p { max-width: 30em; margin: 0 auto; font-size: clamp(19px, 2vw, 23px); line-height: 1.45; }
-.chapter-heading .visual-text-link { display: inline-flex; align-items: center; min-height: 44px; margin-top: 18px; }
-
+/* Dark fields: the closing sections and the footer. */
 .band-dark {
   --bg: #0b0d11;
   --surface: #171b22;
@@ -350,70 +331,14 @@ button, summary { -webkit-user-select: none; user-select: none; }
   --edge: rgba(255, 255, 255, 0.1);
   --blue: #6c9eff;
   --glass: rgba(28, 28, 30, 0.7);
-  --scene-bg: #171b22;
-  --scene-blue: #6c9eff;
-  --scene-wash: #253a5c;
-  --scene-green: #85c8a5;
-  --scene-green-wash: #243b31;
-  --scene-red: #e6a0a7;
-  --scene-red-wash: #422c32;
-  --scene-shadow: 0 16px 48px rgba(0, 0, 0, 0.3), 0 3px 10px rgba(0, 0, 0, 0.12);
   color-scheme: dark;
   color: var(--text);
   background: var(--bg);
 }
-/* In the dark theme the page is already deep, so the chapters step down to true night. */
-[data-theme=dark] .band-dark { --bg: #050608; --surface: #14181f; --scene-bg: #14181f; }
+/* In the dark theme the page is already deep, so these step down to true night. */
+[data-theme=dark] .band-dark { --bg: #050608; --surface: #14181f; }
 .band-dark .button { background: var(--text); color: var(--bg); }
-.band-dark .meeting-image-dark { display: block !important; }
-.band-dark .meeting-image-light { display: none !important; }
-
-/* The real app, large. */
-.product-shot { margin: 0 auto; }
-.product-shot img {
-  display: block;
-  width: 100%;
-  height: auto;
-  border-radius: 16px;
-  box-shadow: 0 0 0 1px var(--edge), 0 40px 100px rgba(0, 0, 0, 0.28);
-}
-.product-shot-build { max-width: 820px; }
-.product-shot-build img { box-shadow: 0 0 0 1px var(--edge), 0 30px 80px rgba(16, 19, 24, 0.14); }
-.product-shot figcaption { margin-top: 20px; color: var(--muted); font-size: 13px; text-align: center; }
-
-/* One idea beside its picture. */
-.chapter-split {
-  display: grid;
-  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
-  align-items: center;
-  gap: 56px;
-}
-.chapter-split .feature-copy, .chapter-split .connected-copy { margin: 0; }
-.visual-home .chapter-split h2 { font-size: clamp(34px, 3.8vw, 52px); }
-.visual-home .chapter-split .feature-copy p, .visual-home .chapter-split .connected-copy p { font-size: 19px; }
-.chapter-split figure { margin: 0; }
-.feature-chapters > #ai-teammates .feature-copy { order: 2; }
-.feature-chapters > #ai-teammates { grid-template-columns: minmax(0, 7fr) minmax(0, 5fr); }
-.feature-scene { border-radius: var(--card-radius); }
-.scene-caption { font-size: 13px; }
-.illustration-motion { display: none; }
-
-/* These two had their own narrow boxes. The padding above does the centring now, so the box
-   must stay full width, or the side padding eats the words on large screens. */
-.visual-home > .visual-faq, .visual-home > .team-invitation { width: auto; max-width: none; }
-.visual-home > .visual-faq { padding-inline: max(20px, calc((100% - 760px) / 2)); }
-.visual-home .visual-faq h2 { font-size: clamp(34px, 4.4vw, 56px); }
-.visual-home .team-invitation {
-  margin: 0;
-  padding: 56px max(20px, calc((100% - 1100px) / 2));
-  border-top: 1px solid var(--edge);
-}
-
-/* Endings: one line, one action, in the dark. */
-.visual-cta, .statement { text-align: center; }
-.visual-home > .visual-cta { padding-block: clamp(110px, 14vw, 180px); }
-.visual-cta h2 { margin: 0 auto 32px; max-width: 12em; }
-.visual-home .visual-cta .button { padding-inline: 28px; font-size: 17px; }
+.statement { text-align: center; }
 .statement.band-dark { max-width: none; margin: 0; padding: clamp(100px, 12vw, 150px) 24px; }
 .statement h2 { font-size: clamp(38px, 6vw, 72px); }
 .statement .text-link { color: var(--text); }
@@ -423,13 +348,7 @@ button, summary { -webkit-user-select: none; user-select: none; }
 .band-dark .brand-name, .band-dark .footer-columns h2 { color: var(--text); }
 .band-dark select { background-color: var(--surface); color: var(--text); border-color: var(--edge); }
 
-@media (max-width: 860px) {
-  .chapter-split, .feature-chapters > #ai-teammates { grid-template-columns: minmax(0, 1fr); gap: 36px; }
-  .feature-chapters > #ai-teammates .feature-copy { order: 0; }
-  .chapter-heading { margin-bottom: 40px; }
-}
-
-/* The one moment that moves: the app settles into place as you start to scroll. */
+/* The one moment that moves with the scroll: the app settles into place. */
 @media (prefers-reduced-motion: no-preference) {
   @supports (animation-timeline: view()) {
     .demo-stage {
@@ -539,9 +458,7 @@ summary { min-height: 44px; }
 }
 
 /* Nothing loops, floats or waits for a scroll before it can be read. */
-.agent-art > img, .sweep, .scroll-arrow svg, .bud-role .site-bud, .bud-peek .site-bud,
-.visual-home.motion-enabled .bud-portrait > .site-bud,
-.visual-home.motion-enabled .audio-wave > span {
+.agent-art > img, .sweep, .scroll-arrow svg, .bud-role .site-bud, .bud-peek .site-bud {
   animation: none !important;
 }
 .js-motion :is(.reveal, .team-member), .js-motion :is(.reveal, .team-member).visible {
@@ -555,13 +472,7 @@ summary { min-height: 44px; }
   .button:active, summary:active { transform: none; filter: brightness(0.9); }
 }
 
-/* No caption smaller than 12px, however small the screen. */
-.visual-home .feature-scene :is(code, .code-lines span, .source-sheet p, .evidence-reference,
-  .build-outcome-detail, .tool-source span, .connected-bud-note p) {
-  font-size: 12px;
-}
 .team-page .team-tier-label, .team-tier-label { font-size: 12px; }
-.visual-home .build-phase-controls button { min-height: 44px; }
 
 @media (min-width: 701px) and (max-height: 820px), (orientation: landscape) and (max-height: 500px) {
   /* A low bar instead of a tall card, so it never sits on the headline's button. */

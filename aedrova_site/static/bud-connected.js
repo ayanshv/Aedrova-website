@@ -4,7 +4,7 @@ function preferencesAllowed(){try{return JSON.parse(localStorage.getItem('aedrov
 try {
   if(preferencesAllowed()){
     const saved=JSON.parse(localStorage.getItem('aedrova-theme'));
-    theme=saved==='dark'?'dark':saved==='system'&&matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light';
+    theme=saved==='dark'?'dark':'light';
   }
 }catch{}
 document.documentElement.dataset.theme=theme;
