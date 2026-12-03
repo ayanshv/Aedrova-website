@@ -73,6 +73,25 @@
   box-shadow: none;
 }
 .inner-page .plan.recommended { border-radius: 24px; }
+
+/* The beta card: room inside its field, and the link sitting on the sentence's line. */
+.inner-page .beta-gate { padding: 36px 32px 32px; }
+.inner-page .beta-gate h2 { margin-bottom: 14px; }
+.inner-page .beta-gate > p { margin: 0; line-height: 1.5; }
+.inner-page .beta-gate > p .text-link {
+  display: inline;
+  gap: 0;
+  padding: 0;
+  border: 0;
+  font-size: inherit;
+  color: var(--text);
+  text-decoration: underline;
+  text-decoration-color: var(--edge);
+  text-underline-offset: 4px;
+  white-space: nowrap;
+}
+.inner-page .beta-gate > p .text-link:hover { text-decoration-color: currentColor; }
+.inner-page .beta-gate > p .text-link span { margin-left: 6px; }
 .inner-page .account-panel, .inner-page .wizard { padding: clamp(28px, 4vw, 52px); }
 .inner-page .account-panel h2, .inner-page .wizard h2 { font-size: clamp(26px, 3vw, 36px); line-height: 1.12; letter-spacing: -0.025em; }
 .inner-page .account-panel p, .inner-page .wizard p { font-size: 15px; line-height: 1.55; }
