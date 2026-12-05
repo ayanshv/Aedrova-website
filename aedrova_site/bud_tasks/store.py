@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from sqlalchemy import inspect, text
 
+from aedrova_site.credential_patterns import credential_rules
 from aedrova_site.store import Denied
 
 STATES = (
@@ -22,7 +23,7 @@ STATES = (
 TERMINAL = ("completed", "failed", "cancelled")
 LEASABLE = ("assigned", "planning", "running")
 TRANSITIONS = {
-    "assigned": {"planning", "running", "failed", "cancelled"},
+    "assigned": {"planning", "running", "blocked", "failed", "cancelled"},
     "planning": {"running", "blocked", "completed", "failed", "cancelled"},
     "running": {"planning", "awaiting_approval", "blocked", "completed", "failed", "cancelled"},
     "awaiting_approval": {"running", "failed", "cancelled"},
@@ -68,14 +69,32 @@ def input_hash(value):
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
+def _json(value):
+    """JSON text for a stored value; credentials are refused, never stored."""
+    encoded = json.dumps(value, sort_keys=True, default=str, ensure_ascii=False)
+    if credential_rules(encoded.encode()):
+        raise Denied("Task data cannot contain credentials.")
+    return encoded
+
+
 def _task(row):
     if row is None:
         return None
     task = dict(row)
+    # The model conversation is worker state, read through conversation(), never shown.
+    task.pop("conversation", None)
     for key in ("plan", "result"):
         if task[key] is not None:
             task[key] = json.loads(task[key])
     return task
+
+
+def _step(row):
+    if row is None:
+        return None
+    step = dict(row)
+    step["input"] = json.loads(step["input"]) if step.get("input") else None
+    return step
 
 
 class TaskStore:
@@ -89,6 +108,13 @@ class TaskStore:
             columns = {column["name"] for column in inspect(db).get_columns("bud_tasks")}
             if "reply_to" not in columns:
                 db.execute(text("ALTER TABLE bud_tasks ADD COLUMN reply_to TEXT"))
+            if "conversation" not in columns:
+                db.execute(text("ALTER TABLE bud_tasks ADD COLUMN conversation TEXT"))
+            steps = {column["name"] for column in inspect(db).get_columns("bud_task_steps")}
+            if "input" not in steps:
+                db.execute(text("ALTER TABLE bud_task_steps ADD COLUMN input TEXT"))
+            if "call_id" not in steps:
+                db.execute(text("ALTER TABLE bud_task_steps ADD COLUMN call_id TEXT"))
 
     @property
     def postgres(self):
@@ -240,8 +266,10 @@ class TaskStore:
             self._fence(task, worker_id)
             self._move(db, task, state, **fields)
 
-    def start_step(self, task_id, tool, input, *, worker_id=None):
+    def start_step(self, task_id, tool, input, *, worker_id=None, call_id=None):
+        """Open a step before its tool runs. The validated input is kept for resume checks."""
         now = self.now()
+        stored = _json(input)
         with self.store.tx() as db:
             task = self._get(db, task_id, lock=True)
             self._fence(task, worker_id)
@@ -258,8 +286,8 @@ class TaskStore:
             db.execute(
                 text(
                     "INSERT INTO bud_task_steps (id, task, seq, tool, input_hash, "
-                    "idempotency_key, state, created, updated) VALUES (:id, :task, :seq, "
-                    ":tool, :hash, :key, 'started', :now, :now)"
+                    "idempotency_key, state, input, call_id, created, updated) VALUES (:id, "
+                    ":task, :seq, :tool, :hash, :key, 'started', :input, :call_id, :now, :now)"
                 ),
                 {
                     "id": step_id,
@@ -268,6 +296,8 @@ class TaskStore:
                     "tool": tool,
                     "hash": input_hash(input),
                     "key": f"{task_id}:{seq}",
+                    "input": stored,
+                    "call_id": call_id,
                     "now": now,
                 },
             )
@@ -279,7 +309,7 @@ class TaskStore:
             .mappings()
             .first()
         )
-        return dict(row) if row else None
+        return _step(row)
 
     def finish_step(self, step_id, state, *, external_ref=None, summary="", worker_id=None):
         if state not in ("done", "failed"):
@@ -312,7 +342,7 @@ class TaskStore:
                 text("SELECT * FROM bud_task_steps WHERE task=:task ORDER BY seq"),
                 {"task": task_id},
             ).mappings()
-            return [dict(row) for row in rows]
+            return [_step(row) for row in rows]
 
     def open_step(self, task_id):
         with self.store.tx(write=False) as db:
@@ -327,7 +357,48 @@ class TaskStore:
                 .mappings()
                 .first()
             )
-            return dict(row) if row else None
+            return _step(row)
+
+    def step_for_call(self, task_id, call_id):
+        """The step opened for a model function call, if that call already ran."""
+        with self.store.tx(write=False) as db:
+            row = (
+                db.execute(
+                    text(
+                        "SELECT * FROM bud_task_steps WHERE task=:task AND call_id=:call "
+                        "ORDER BY seq DESC LIMIT 1"
+                    ),
+                    {"task": task_id, "call": call_id},
+                )
+                .mappings()
+                .first()
+            )
+            return _step(row)
+
+    def conversation(self, task_id):
+        """The worker's saved model conversation for this task, or None."""
+        with self.store.tx(write=False) as db:
+            value = db.scalar(
+                text("SELECT conversation FROM bud_tasks WHERE id=:id"), {"id": task_id}
+            )
+        return json.loads(value) if value else None
+
+    def save_conversation(self, task_id, conversation, *, worker_id=None):
+        stored = _json(conversation)
+        with self.store.tx() as db:
+            task = self._get(db, task_id, lock=True)
+            self._fence(task, worker_id)
+            db.execute(
+                text("UPDATE bud_tasks SET conversation=:c, updated=:now WHERE id=:id"),
+                {"id": task_id, "c": stored, "now": self.now()},
+            )
+
+    def approval(self, approval_id):
+        with self.store.tx(write=False) as db:
+            try:
+                return self._approval(db, approval_id)
+            except LookupError:
+                return None
 
     def _approval(self, db, approval_id, *, lock=False):
         suffix = " FOR UPDATE" if lock and self.postgres else ""
@@ -342,8 +413,8 @@ class TaskStore:
             raise LookupError("That approval no longer exists.")
         return dict(row)
 
-    def request_approval(self, task_id, step_seq, preview, *, worker_id=None):
-        approval_id = str(uuid4())
+    def request_approval(self, task_id, step_seq, preview, *, worker_id=None, approval_id=None):
+        approval_id = approval_id or str(uuid4())
         with self.store.tx() as db:
             task = self._get(db, task_id, lock=True)
             self._fence(task, worker_id)
