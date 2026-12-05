@@ -3,7 +3,7 @@ from uuid import uuid4
 import pytest
 from cryptography.fernet import Fernet
 
-from aedrova_site.bud_tasks.store import STATES, TaskStore
+from aedrova_site.bud_tasks.store import STATES, LeaseLost, TaskStore
 from aedrova_site.store import Denied, Store
 
 
@@ -72,7 +72,7 @@ def test_lease_is_exclusive_and_expires(tasks):
     assert leased["attempts"] == 1
     assert tasks.lease("worker-b", seconds=120) is None
     tasks.renew(task["id"], "worker-a", seconds=120)
-    with pytest.raises(ValueError):
+    with pytest.raises(LeaseLost):
         tasks.renew(task["id"], "worker-b")
     tasks.clock_ref.now += 121
     again = tasks.lease("worker-b", seconds=120)
@@ -134,3 +134,70 @@ def test_cancel_only_by_assigner_or_admin_flag(tasks):
     other = new_task(tasks)
     tasks.cancel(other["id"], str(uuid4()), is_admin=True)
     assert tasks.get(other["id"])["state"] == "cancelled"
+
+
+def test_stale_worker_is_fenced_after_takeover(tasks):
+    task = new_task(tasks)
+    tasks.lease("worker-a", seconds=120)
+    step = tasks.start_step(task["id"], "notion.page.create", {"t": 1}, worker_id="worker-a")
+    tasks.clock_ref.now += 121
+    tasks.lease("worker-b", seconds=120)
+    with pytest.raises(LeaseLost):
+        tasks.start_step(task["id"], "notion.page.create", {"t": 2}, worker_id="worker-a")
+    with pytest.raises(LeaseLost):
+        tasks.finish_step(step["id"], "done", worker_id="worker-a")
+    with pytest.raises(LeaseLost):
+        tasks.transition(task["id"], "completed", worker_id="worker-a")
+    with pytest.raises(LeaseLost):
+        tasks.request_approval(task["id"], 1, "Publish", worker_id="worker-a")
+    assert len(tasks.steps(task["id"])) == 1
+    tasks.finish_step(step["id"], "done", worker_id="worker-b")
+    tasks.transition(task["id"], "running", worker_id="worker-b")
+
+
+def test_expired_lease_is_fenced_even_before_takeover(tasks):
+    task = new_task(tasks)
+    tasks.lease("worker-a", seconds=120)
+    tasks.clock_ref.now += 121
+    with pytest.raises(LeaseLost):
+        tasks.start_step(task["id"], "x", {}, worker_id="worker-a")
+
+
+def test_start_step_rejects_unleasable_task(tasks):
+    task = new_task(tasks)
+    tasks.transition(task["id"], "running")
+    tasks.request_approval(task["id"], 1, "Refund $20")
+    with pytest.raises(ValueError):
+        tasks.start_step(task["id"], "x", {})
+    tasks.cancel(task["id"], task["assigned_by"])
+    with pytest.raises(ValueError):
+        tasks.start_step(task["id"], "x", {})
+
+
+def test_unleasable_transitions_clear_the_lease(tasks):
+    task = new_task(tasks)
+    tasks.lease("worker-a")
+    tasks.transition(task["id"], "running", worker_id="worker-a")
+    assert tasks.get(task["id"])["lease_owner"] == "worker-a"
+    tasks.transition(task["id"], "blocked", worker_id="worker-a")
+    blocked = tasks.get(task["id"])
+    assert blocked["lease_owner"] is None and blocked["lease_until"] is None
+    tasks.transition(task["id"], "running")
+    tasks.lease("worker-b")
+    tasks.request_approval(task["id"], 1, "Publish", worker_id="worker-b")
+    assert tasks.get(task["id"])["lease_owner"] is None
+    other = new_task(tasks)
+    tasks.lease("worker-c")
+    tasks.transition(other["id"], "failed", error="Gave up", worker_id="worker-c")
+    done = tasks.get(other["id"])
+    assert done["lease_owner"] is None and done["lease_until"] is None
+
+
+def test_cancel_marks_pending_approvals_cancelled(tasks):
+    task = new_task(tasks)
+    tasks.transition(task["id"], "running")
+    approval = tasks.request_approval(task["id"], 1, "Refund $20")
+    tasks.cancel(task["id"], task["assigned_by"])
+    assert tasks.pending_approval(task["id"]) is None
+    with pytest.raises(ValueError):
+        tasks.decide(approval["id"], task["assigned_by"], True)
