@@ -239,3 +239,48 @@ def test_reply_to_column_is_added_to_an_existing_table(tmp_path):
     tasks = TaskStore(store)
     TaskStore(store)
     assert new_task(tasks)["reply_to"] is None
+
+
+def test_step_keeps_validated_input_and_call(tasks):
+    task = new_task(tasks)
+    step = tasks.start_step(task["id"], "stripe.refund", {"payment": "pi_1"}, call_id="call_9")
+    assert step["input"] == {"payment": "pi_1"} and step["call_id"] == "call_9"
+    assert tasks.open_step(task["id"])["input"] == {"payment": "pi_1"}
+    assert tasks.steps(task["id"])[0]["input"] == {"payment": "pi_1"}
+    assert tasks.step_for_call(task["id"], "call_9")["id"] == step["id"]
+    assert tasks.step_for_call(task["id"], "call_other") is None
+
+
+def test_step_input_with_a_credential_is_refused(tasks):
+    task = new_task(tasks)
+    with pytest.raises(Denied, match="credentials"):
+        tasks.start_step(task["id"], "notion.create_page", {"body": "ghp_" + "a" * 36})
+    assert tasks.steps(task["id"]) == []
+
+
+def test_conversation_round_trip_is_fenced_and_hidden_from_the_task(tasks):
+    task = new_task(tasks)
+    assert tasks.conversation(task["id"]) is None
+    tasks.lease("worker-a")
+    tasks.save_conversation(task["id"], {"items": [{"role": "user"}]}, worker_id="worker-a")
+    assert tasks.conversation(task["id"]) == {"items": [{"role": "user"}]}
+    assert "conversation" not in tasks.get(task["id"])
+    with pytest.raises(LeaseLost):
+        tasks.save_conversation(task["id"], {}, worker_id="worker-b")
+    with pytest.raises(Denied, match="credentials"):
+        tasks.save_conversation(task["id"], {"x": "ghp_" + "a" * 36}, worker_id="worker-a")
+
+
+def test_approval_with_a_chosen_id_and_lookup(tasks):
+    task = new_task(tasks)
+    tasks.transition(task["id"], "running")
+    assert tasks.approval("missing") is None
+    approval = tasks.request_approval(task["id"], 1, "Publish", approval_id="fixed-id")
+    assert approval["id"] == "fixed-id"
+    assert tasks.approval("fixed-id")["state"] == "pending"
+
+
+def test_assigned_task_can_be_blocked(tasks):
+    task = new_task(tasks)
+    tasks.transition(task["id"], "blocked", error="You are no longer a member of this workspace.")
+    assert tasks.get(task["id"])["state"] == "blocked"
