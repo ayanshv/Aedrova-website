@@ -82,6 +82,13 @@ class Config:
     checkout_enabled: bool = False
     gateway_enabled: bool = False
     development_ai: bool = False
+    bud_tasks_enabled: bool = False
+    bud_model_provider: str = "openai"
+    azure_openai_endpoint: str = ""
+    azure_openai_deployment: str = ""
+    azure_openai_key: str = field(default="", repr=False)
+    bud_task_budget_microusd: int = 200000
+    bud_task_max_steps: int = 24
     usage_limits: dict = field(default_factory=dict)
     company_budget_microusd: int = 100_000_000
     free_pool_microusd: int = 25_000_000
@@ -294,6 +301,34 @@ class Config:
             for provider in self.models:
                 if not (self.openai_key if provider == "codex" else self.anthropic_key):
                     raise ValueError("Configure every enabled provider's server-only API key.")
+        if self.bud_model_provider not in {"openai", "azure"}:
+            raise ValueError("Choose the openai or azure Bud model provider.")
+        if self.bud_model_provider == "azure":
+            azure = urlparse(self.azure_openai_endpoint)
+            if (
+                not self.azure_openai_deployment
+                or not self.azure_openai_key
+                or azure.scheme != "https"
+                or not azure.hostname
+                or azure.username
+                or azure.password
+                or azure.query
+                or azure.fragment
+                or azure.path not in {"", "/"}
+            ):
+                raise ValueError(
+                    "Azure Bud models require an HTTPS Azure OpenAI endpoint, "
+                    "a deployment name and a server-only key."
+                )
+        if type(self.bud_task_budget_microusd) is not int or self.bud_task_budget_microusd <= 0:
+            raise ValueError("Configure a positive Bud task cost budget.")
+        if type(self.bud_task_max_steps) is not int or not 1 <= self.bud_task_max_steps <= 200:
+            raise ValueError("Configure a bounded Bud task step limit between 1 and 200.")
+        if self.bud_tasks_enabled:
+            if "codex" not in self.models:
+                raise ValueError("Bud tasks require approved codex model rates.")
+            if self.bud_model_provider == "openai" and not self.openai_key:
+                raise ValueError("Bud tasks require the server-only OpenAI key.")
         from aedrova_site.budgets import policies
 
         usage_policy = policies(self.usage_limits)

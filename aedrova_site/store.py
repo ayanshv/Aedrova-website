@@ -917,6 +917,32 @@ class Store:
             )
         return {"id": run_id, "token": token, "expires": now + 7200}
 
+    def run_for_request(self, user, workspace, request_key):
+        """The run created for this user, originating workspace and request key, if any."""
+        with self.tx(write=False) as db:
+            row = (
+                db.execute(
+                    text("SELECT * FROM runs WHERE request_key=:k"),
+                    {"k": digest(user + workspace + request_key)},
+                )
+                .mappings()
+                .first()
+            )
+        return dict(row) if row else None
+
+    def run_spend(self, run_id):
+        """Settled charges plus pending reservations for one run, in micro-USD."""
+        with self.tx(write=False) as db:
+            return int(
+                db.execute(
+                    text(
+                        "SELECT COALESCE(SUM(CASE WHEN state='pending' THEN amount "
+                        "ELSE COALESCE(actual, amount) END),0) FROM inference WHERE run_id=:id"
+                    ),
+                    {"id": run_id},
+                ).scalar()
+            )
+
     def run(self, token):
         with self.tx(write=False) as db:
             row = (
