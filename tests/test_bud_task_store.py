@@ -284,3 +284,36 @@ def test_assigned_task_can_be_blocked(tasks):
     task = new_task(tasks)
     tasks.transition(task["id"], "blocked", error="You are no longer a member of this workspace.")
     assert tasks.get(task["id"])["state"] == "blocked"
+
+
+def test_defer_releases_and_hides_until_retry_time(tasks):
+    task = new_task(tasks)
+    tasks.lease("worker-a")
+    tasks.transition(task["id"], "running", worker_id="worker-a")
+    until = tasks.now() + 60
+    tasks.defer(task["id"], until, worker_id="worker-a")
+    deferred = tasks.get(task["id"])
+    assert deferred["state"] == "running" and deferred["retry_after"] == until
+    assert deferred["lease_owner"] is None
+    assert tasks.lease("worker-b") is None
+    tasks.clock_ref.now += 61
+    assert tasks.lease("worker-b")["id"] == task["id"]
+    with pytest.raises(LeaseLost):
+        tasks.defer(task["id"], until, worker_id="worker-a")
+
+
+def test_listing_does_not_read_the_conversation(tasks):
+    task = new_task(tasks)
+    tasks.lease("worker-a")
+    tasks.save_conversation(task["id"], {"items": []}, worker_id="worker-a")
+    listed = tasks.listing(task["workspace"], task["assigned_by"])
+    assert "conversation" not in listed[0]
+    assert "conversation" not in tasks.get(task["id"])
+
+
+def test_encrypted_content_is_not_credential_checked(tasks):
+    task = new_task(tasks)
+    tasks.lease("worker-a")
+    blob = {"items": [{"type": "reasoning", "encrypted_content": "AKIA" + "ABCDEFGHIJKLMNOP"}]}
+    tasks.save_conversation(task["id"], blob, worker_id="worker-a")
+    assert tasks.conversation(task["id"]) == blob
