@@ -96,7 +96,7 @@ class Config:
     azure_openai_endpoint: str = ""
     azure_openai_deployment: str = ""
     azure_openai_key: str = field(default="", repr=False)
-    bud_task_budget_microusd: int = 200000
+    bud_task_budget_microusd: int = 500000
     bud_task_max_steps: int = 24
     usage_limits: dict = field(default_factory=dict)
     company_budget_microusd: int = 100_000_000
@@ -347,8 +347,11 @@ class Config:
                     "Azure Bud models require an HTTPS Azure OpenAI endpoint, "
                     "a deployment name and a server-only key."
                 )
-        if type(self.bud_task_budget_microusd) is not int or self.bud_task_budget_microusd <= 0:
-            raise ValueError("Configure a positive Bud task cost budget.")
+        if (
+            type(self.bud_task_budget_microusd) is not int
+            or not 0 < self.bud_task_budget_microusd <= 5_000_000
+        ):
+            raise ValueError("Configure a Bud task cost budget between 1 and 5000000 micro-USD.")
         if type(self.bud_task_max_steps) is not int or not 1 <= self.bud_task_max_steps <= 200:
             raise ValueError("Configure a bounded Bud task step limit between 1 and 200.")
         if self.bud_tasks_enabled:
