@@ -208,7 +208,8 @@ def test_unconnected_provider_tools_are_blocked_with_fix(connections):
         "reason": "not connected",
         "fix": "Connect Notion in this Bud's apps",
     }
-    assert len(blocked) == len(tools())
+    offered = [t for t in tools() if registry.offered(t, service.dots.config)]
+    assert set(blocked) == {t.name for t in offered}
     assert "private-fixture-token" not in json.dumps(result.blocked)
 
 

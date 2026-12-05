@@ -8,6 +8,7 @@ Notion search matches titles, not block text. Setting properties is repeatable, 
 ``update_properties`` needs no marker.
 """
 
+import re
 from datetime import date, datetime
 from uuid import UUID
 
@@ -125,9 +126,8 @@ def blocks(markdown):
             language = name if name in LANGUAGES else "plain text"
         elif not stripped:
             continue
-        elif stripped.startswith("#"):
-            level = min(len(stripped) - len(stripped.lstrip("#")), 3)
-            add("heading_" + str(level), stripped.lstrip("#").strip())
+        elif heading := re.fullmatch(r"(#{1,6}) (.*)", stripped):
+            add("heading_" + str(min(len(heading[1]), 3)), heading[2].strip())
         elif stripped[:2] in {"- ", "* "}:
             add("bulleted_list_item", stripped[2:].strip())
         else:
@@ -203,9 +203,13 @@ def find_marked(client, token, resource, key):
     for page in found.get("results", [])[:FIND_PAGES]:
         if not isinstance(page, dict) or page.get("object") != "page":
             continue
-        if _has_marker(client, token, page.get("id"), key, budget):
+        try:
+            page_id = _id(page.get("id"))
+        except Denied:
+            continue
+        if _has_marker(client, token, page_id, key, budget):
             return {
-                "id": _id(page["id"]),
+                "id": page_id,
                 "url": str(page.get("url", "")),
                 "title": _title(page),
                 "key": key,

@@ -7,6 +7,8 @@ API, whose index can lag behind a write by minutes, which is exactly the resume 
 Labelling and closing set state, so repeating them is harmless and they need no marker.
 """
 
+from urllib.parse import quote
+
 from aedrova_site.bud_tools.http import checked_key, no_marker, send
 from aedrova_site.bud_tools.registry import Tool, register
 from aedrova_site.dots import resource as repository
@@ -87,6 +89,23 @@ def _issue(client, token, resource, number):
     return row
 
 
+def _labels_exist(client, token, resource, labels):
+    """Refuse unknown labels: GitHub would otherwise create them silently."""
+    for name in labels or ():
+        send(
+            client,
+            "GitHub",
+            "GET",
+            API + _repo(resource) + "/labels/" + quote(name, safe=""),
+            headers=_headers(token),
+            missing="GitHub has no label named " + name + " in the connected repository.",
+        )
+
+
+def _label_names(row):
+    return {item.get("name") for item in row.get("labels", []) if isinstance(item, dict)}
+
+
 # ---------------------------------------------------------------- create_issue
 
 
@@ -97,14 +116,23 @@ def create_issue(client, token, resource, input, key):
         "body": (input.get("body") or "").rstrip() + "\n\n" + _marker(key),
     }
     if input.get("labels"):
+        _labels_exist(client, token, resource, input["labels"])
         body["labels"] = input["labels"]
     row = _call(client, token, "POST", _repo(resource) + "/issues", body)
-    return {**_issue_result(row, key), "title": input["title"]}
+    return {
+        **_issue_result(row, key),
+        "title": input["title"],
+        "labels": list(input.get("labels") or ()),
+    }
 
 
 def verify_issue(client, token, resource, result):
     row = _issue(client, token, resource, result["number"])
-    return row.get("title") == result["title"] and _marked(row.get("body"), result["key"])
+    return (
+        row.get("title") == result["title"]
+        and _marked(row.get("body"), result["key"])
+        and set(result.get("labels", ())) <= _label_names(row)
+    )
 
 
 def find_issue(client, token, resource, key):
@@ -137,7 +165,11 @@ def comment(client, token, resource, input, key):
 
 def verify_comment(client, token, resource, result):
     row = _call(client, token, "GET", _repo(resource) + "/issues/comments/" + str(result["id"]))
-    return isinstance(row, dict) and _marked(row.get("body"), result["key"])
+    return (
+        isinstance(row, dict)
+        and str(row.get("issue_url", "")).endswith("/issues/" + str(int(result["issue"])))
+        and _marked(row.get("body"), result["key"])
+    )
 
 
 def find_comment(client, token, resource, key):
@@ -158,6 +190,7 @@ def find_comment(client, token, resource, key):
 
 def label(client, token, resource, input, key):
     checked_key(key)
+    _labels_exist(client, token, resource, input["labels"])
     _call(
         client,
         token,
@@ -170,8 +203,7 @@ def label(client, token, resource, input, key):
 
 def verify_label(client, token, resource, result):
     row = _issue(client, token, resource, result["issue"])
-    names = {item.get("name") for item in row.get("labels", []) if isinstance(item, dict)}
-    return set(result["labels"]) <= names
+    return set(result["labels"]) <= _label_names(row)
 
 
 def close_issue(client, token, resource, input, key):

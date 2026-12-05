@@ -18,6 +18,7 @@ from sqlalchemy import text
 
 from aedrova_site.bud_discovery import PICKERS, resources
 from aedrova_site.bud_providers import validate_resource
+from aedrova_site.bud_tools.registry import WRITE_FLAGS
 from aedrova_site.connection_confirmation import TEMPLATES, confirmation
 from aedrova_site.social.providers import BufferAdapter
 from aedrova_site.store import Denied
@@ -69,7 +70,6 @@ WRITE_SCOPE = "aedrova:write"
 """GitHub Apps and Notion grant write access through the app's own configuration, not a
 per-token scope. When the owner has enabled that access, a connection records this
 synthetic scope so the registry can tell write-capable grants from older read-only ones."""
-WRITE_FLAGS = {"github": "github_bud_writes", "notion": "notion_bud_writes"}
 
 
 def grantable_scopes(config, provider):
