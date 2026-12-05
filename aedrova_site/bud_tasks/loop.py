@@ -37,6 +37,7 @@ from aedrova_site.bud_tasks.activity import search_words
 from aedrova_site.bud_tasks.authority import GONE, NOT_MEMBER
 from aedrova_site.bud_tasks.model import UNAVAILABLE
 from aedrova_site.bud_tasks.store import LEASABLE, TERMINAL, LeaseLost
+from aedrova_site.bud_tools.http import Uncertain
 from aedrova_site.bud_tools.registry import validate
 from aedrova_site.credential_patterns import credential_rules
 from aedrova_site.store import Denied
@@ -559,6 +560,12 @@ class _Run:
                 result = tool.run(client, token, resource, clean, key)
             except Denied as error:
                 result = self._find(tool, client, token, resource, key, clean)
+                if result is None and tool.effect == "write" and isinstance(error, Uncertain):
+                    # The request was sent and may have been made: never invite a retry.
+                    self.tasks.finish_step(
+                        step["id"], "failed", summary=NOT_CONFIRMED, worker_id=self.worker
+                    )
+                    return UNCONFIRMED
                 if result is None:
                     self.tasks.finish_step(
                         step["id"], "failed", summary=str(error), worker_id=self.worker
