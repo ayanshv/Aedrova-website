@@ -186,8 +186,10 @@ def _bind(tool, connections, row, context, resources):
         "required": [*tool.schema.get("required", []), "resource"],
     }
 
-    def chosen(client, token, resource, input, key):
-        return run(client, token, resource, _without_resource(input), key)
+    def chosen(client, token, resource, input, key, **extra):
+        return run(client, token, resource, _without_resource(input), key, **extra)
+
+    chosen.takes_mode = getattr(run, "takes_mode", False)
 
     find = tool.find
     if find is not None:
@@ -205,8 +207,26 @@ def _without_resource(input):
     return {k: v for k, v in input.items() if k != "resource"}
 
 
+APP_ONLY = "Web search is available in the app, not in background tasks yet."
+
+
+def _background(connections, rows):
+    """Split rows into those a background task can use and app-only live research grants.
+
+    Live research (``openai_search``) runs on the person's app session and run token, which a
+    background task does not have, so those grants are never offered there."""
+    usable, app_only = [], []
+    kind = getattr(connections, "grant_kind", None)
+    for row in rows:
+        app = row["provider"] == "search" and kind is not None and kind(row) == "openai_search"
+        (app_only if app else usable).append(row)
+    return usable, app_only
+
+
 def toolset(connections, dot, user, *, session=None, run_token=None):
-    """Split every registered tool into available (bound to its grant) or blocked."""
+    """Split every registered tool into available (bound to its grant) or blocked.
+
+    Without a session (the background worker) app-only live research is blocked."""
     now = int(time.time())
     rows = sorted(connections.rows(dot, user, prune=False), key=lambda r: r["resource"])
     context = {"session": session, "run_token": run_token}
@@ -236,6 +256,18 @@ def toolset(connections, dot, user, *, session=None, run_token=None):
                 }
             )
             continue
+        if session is None:
+            candidates, _ = _background(connections, candidates)
+            if not candidates:
+                result.blocked.append(
+                    {
+                        "name": tool.name,
+                        "provider": tool.provider,
+                        "reason": APP_ONLY,
+                        "fix": "Ask for web research in the app",
+                    }
+                )
+                continue
         states = [(_state(tool, row, dot, now), row) for row in candidates]
         usable = [row for state, row in states if state is None]
         if usable:
