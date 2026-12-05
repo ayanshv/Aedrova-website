@@ -2,8 +2,10 @@
 
 The desktop app assigns tasks and decides approvals here; the desktop main agent records its
 builds in the activity log. Responses never include the worker's saved conversation, step
-inputs, leases or billing details. While ``bud_tasks_enabled`` is off every route except
-``/api/buds/features`` answers exactly like a route that does not exist.
+inputs, leases or billing details. ``reply_to`` (the chat question a task answers) is shown so
+the app can find the task again for a question after the chat was closed. While
+``bud_tasks_enabled`` is off every route except ``/api/buds/features``
+answers exactly like a route that does not exist.
 """
 
 from types import SimpleNamespace
@@ -34,6 +36,7 @@ TASK_FIELDS = (
     "result",
     "error",
     "origin",
+    "reply_to",
     "created",
     "updated",
 )
@@ -144,16 +147,19 @@ def install(app, config, store, identity, auth):
             raise Denied("Remove any credentials from the task before sending it.")
         service.authority.check(workspace, user, dot)
         context = identity.billing_context(token, workspace)
-        task = service.tasks.create(
+        # One task per question: a retry returns the open (or answered) task, see
+        # TaskStore.create_for_question.
+        task, created = service.tasks.create_for_question(
             workspace,
             dot,
             user,
             body.request,
             title=_title(body),
-            origin="chat",
             billing_workspace=context["billing_workspace"],
             reply_to=str(body.question),
         )
+        if not created:
+            return {"task": _pick(task, TASK_FIELDS)}
         service.activity.record(
             workspace,
             "person",

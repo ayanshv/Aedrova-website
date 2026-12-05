@@ -22,6 +22,8 @@ STATES = (
 )
 TERMINAL = ("completed", "failed", "cancelled")
 LEASABLE = ("assigned", "planning", "running")
+# A question whose task ended in one of these was never answered, so it may be asked again.
+REASKABLE = ("failed", "cancelled", "blocked")
 MAX_ATTEMPTS = 5  # leases in a row that ended without reaching an approval or a planned retry
 KEPT_STOPPING = "This task kept stopping unexpectedly."
 TRANSITIONS = {
@@ -208,16 +210,67 @@ class TaskStore:
             updated=now,
         )
         with self.store.tx() as db:
-            db.execute(
-                text(
-                    "INSERT INTO bud_tasks (id, workspace, dot, assigned_by, parent_id, title, "
-                    "request, origin, billing_workspace, reply_to, created, updated) VALUES "
-                    "(:id, :workspace, :dot, :assigned_by, :parent_id, :title, :request, "
-                    ":origin, :billing_workspace, :reply_to, :created, :updated)"
-                ),
-                values,
+            return self._insert(db, values)
+
+    def _insert(self, db, values):
+        db.execute(
+            text(
+                "INSERT INTO bud_tasks (id, workspace, dot, assigned_by, parent_id, title, "
+                "request, origin, billing_workspace, reply_to, created, updated) VALUES "
+                "(:id, :workspace, :dot, :assigned_by, :parent_id, :title, :request, "
+                ":origin, :billing_workspace, :reply_to, :created, :updated)"
+            ),
+            values,
+        )
+        return self._get(db, values["id"])
+
+    def create_for_question(
+        self, workspace, dot, assigned_by, request, *, title, billing_workspace, reply_to
+    ):
+        """One chat task per question: returns (task, created).
+
+        While a task for this (dot, assigner, question) is still open, or completed
+        (the question is answered), that task is returned instead of a second one, so a retried
+        request never repeats writes or posts a second reply. Only a task that ended failed,
+        cancelled or blocked lets the question be asked again as a new task."""
+        now = self.now()
+        values = dict(
+            id=str(uuid4()),
+            workspace=workspace,
+            dot=dot,
+            assigned_by=assigned_by,
+            parent_id=None,
+            title=title,
+            request=request,
+            origin="chat",
+            billing_workspace=billing_workspace,
+            reply_to=reply_to,
+            created=now,
+            updated=now,
+        )
+        key = {"dot": dot, "user": assigned_by, "reply_to": reply_to}
+        reaskable = ", ".join(f"'{state}'" for state in REASKABLE)
+        with self.store.tx() as db:
+            if self.postgres:
+                db.execute(
+                    text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 73114013))"),
+                    {"k": f"bud-task-question:{dot}:{assigned_by}:{reply_to}"},
+                )
+            row = (
+                db.execute(
+                    text(
+                        f"SELECT {TASK_COLUMNS} FROM bud_tasks WHERE dot=:dot AND "
+                        "assigned_by=:user AND reply_to=:reply_to AND state NOT IN "
+                        f"({reaskable}) ORDER BY created DESC, id LIMIT 1"
+                    ),
+                    key,
+                )
+                .mappings()
+                .first()
             )
-            return self._get(db, values["id"])
+            if row is not None:  # at most one: a new task is only made when none is left
+                return _task(row), False
+            return self._insert(db, values), True
 
     def get(self, task_id):
         with self.store.tx(write=False) as db:
