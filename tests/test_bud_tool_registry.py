@@ -86,13 +86,115 @@ def test_every_catalog_read_is_registered():
     assert bud_tools.Tool is Tool
 
 
-def test_read_tool_wraps_connection_read(connections):
+def test_every_tool_uses_one_call_contract(connections, isolated):
     service, dot, user = connections
+    seen = []
+    tool = write_tool()
+    register(
+        Tool(
+            **{
+                **tool.__dict__,
+                "run": lambda client, token, resource, input, key: (
+                    seen.append((token, resource, input, key)) or {"id": "c1"}
+                ),
+            }
+        )
+    )
     connect_figma(service, dot)
-    tool, row = toolset(service, dot, user).resolve("figma__read_design")
-    _, secret, oauth = service.access(row)
-    result = tool.run(None, secret, row["resource"], {}, "key-1", connections=service, oauth=oauth)
-    assert result["records"]["name"] == "Product"
+    set_scopes(service, "file_content:write")
+    result = toolset(service, dot, user)
+    outputs = {}
+    for name, arguments in (("figma__read_design", {}), ("figma__add_comment", {"message": "Hi"})):
+        tool, row = result.resolve(name, arguments)
+        clean = validate(tool, arguments)
+        grant, token, _ = service.access(row)
+        with result.client() as client:
+            outputs[name] = tool.run(client, token, grant["resource"], clean, "key-1")
+    assert outputs["figma__read_design"]["records"]["name"] == "Product"
+    assert outputs["figma__add_comment"] == {"id": "c1"}
+    assert seen == [("private-fixture-token", "fileKey123", {"message": "Hi"}, "key-1")]
+
+
+def test_unbound_read_tool_refuses_to_run():
+    tool = next(t for t in tools() if t.name == "figma.read_design")
+    with pytest.raises(Denied):
+        tool.run(None, "token", "fileKey123", {}, "key-1")
+
+
+def insert(service, dot, user, provider, resource, scopes=""):
+    with service.store.tx() as db:
+        db.execute(
+            text(
+                "INSERT INTO bud_connections(id,dot,workspace,user_id,provider,resource,"
+                "dot_version,secret,expires,scopes) VALUES(:i,:d,:w,:u,:p,:r,:v,:s,:e,:sc)"
+            ),
+            {
+                "i": str(uuid4()),
+                "d": dot["id"],
+                "w": dot["workspace_id"],
+                "u": user,
+                "p": provider,
+                "r": resource,
+                "v": dot["version"],
+                "s": service.store.cipher.encrypt(b"private-fixture-token").decode(),
+                "e": int(time.time()) + 3600,
+                "sc": scopes,
+            },
+        )
+
+
+def test_several_resources_of_one_provider_are_chosen_by_enum(connections):
+    service, dot, user = connections
+    insert(service, dot, user, "github", "owner/web")
+    insert(service, dot, user, "github", "owner/api")
+    result = toolset(service, dot, user)
+    [function] = [f for f in result.functions() if f["name"] == "github__read_issues"]
+    resource = function["parameters"]["properties"]["resource"]
+    assert resource == {"type": "string", "enum": ["owner/api", "owner/web"]}
+    assert "resource" in function["parameters"]["required"]
+    assert len([f for f in result.functions() if f["name"] == "github__read_issues"]) == 1
+    for choice in ("owner/web", "owner/api"):
+        tool, row = result.resolve("github__read_issues", {"resource": choice})
+        assert row["resource"] == choice
+        assert validate(tool, {"resource": choice}) == {"resource": choice}
+    for bad in ({"resource": "owner/other"}, {}, None):
+        with pytest.raises(Denied):
+            result.resolve("github__read_issues", bad)
+    with pytest.raises(Denied):
+        validate(tool, {"resource": "owner/other"})
+
+
+def test_single_resource_needs_no_resource_property(connections):
+    service, dot, user = connections
+    insert(service, dot, user, "github", "owner/web")
+    result = toolset(service, dot, user)
+    [function] = [f for f in result.functions() if f["name"] == "github__read_issues"]
+    assert "resource" not in function["parameters"]["properties"]
+    tool, row = result.resolve("github__read_issues", {})
+    assert row["resource"] == "owner/web"
+    with pytest.raises(Denied):
+        validate(tool, {"resource": "owner/web"})
+
+
+def test_string_scopes_are_split_not_iterated(connections):
+    service, dot, user = connections
+    service.connect(
+        "session",
+        dot["workspace_id"],
+        dot["id"],
+        "figma",
+        "fileKey123",
+        "private-fixture-token",
+        24,
+        oauth={
+            "kind": "oauth",
+            "access": "private-fixture-token",
+            "refresh": "",
+            "token_expires": int(time.time()) + 3600,
+            "scopes": "file_content:read,file_content:write",
+        },
+    )
+    assert service.rows(dot, user)[0]["scopes"] == "file_content:read file_content:write"
 
 
 def test_unconnected_provider_tools_are_blocked_with_fix(connections):

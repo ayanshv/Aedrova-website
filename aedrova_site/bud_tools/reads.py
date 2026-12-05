@@ -1,17 +1,47 @@
-"""Every existing connector read, exposed through the registry with no per-Bud wiring."""
+"""Every existing connector read, exposed through the registry with no per-Bud wiring.
+
+A registered read is unbound: a Toolset binds it to the connections service and grant, after
+which it is called like every other tool, ``run(client, token, resource, input, key)``.
+"""
+
+import json
 
 from aedrova_site.bud_providers import CATALOG
 from aedrova_site.bud_tools.registry import Tool, register
+from aedrova_site.store import Denied
 
 READ_SCHEMA = {"type": "object", "properties": {}, "required": []}
 
 
-def _reader(provider, read):
-    def run(client, token, resource, input, key, *, connections, oauth=False):
-        """Reads go through BudConnections.read, which owns each provider's HTTP client."""
-        return connections.read(provider, token, resource, read, oauth=oauth)
+def _mode(connections, row, context):
+    """The oauth argument BudConnections.read expects, as BudConnections.access derives it."""
+    secret = connections.store.cipher.decrypt(row["secret"].encode()).decode()
+    if not secret.startswith("{"):
+        return False
+    envelope = json.loads(secret)
+    kind = envelope.get("kind")
+    if kind == "openai_search":
+        return {**envelope, **context}
+    if kind == "managed_search" or row["provider"] == "vercel":
+        return envelope
+    return True
 
-    return run
+
+class ReadRun:
+    """Unbound read; ``bind`` returns the five-argument callable every tool shares."""
+
+    def __init__(self, provider, read):
+        self.provider, self.read = provider, read
+
+    def __call__(self, client, token, resource, input, key):
+        raise Denied("This read is not connected to a Bud yet.")
+
+    def bind(self, connections, row, context):
+        def run(client, token, resource, input, key):
+            oauth = _mode(connections, row, context)
+            return connections.read(self.provider, token, resource, self.read, oauth=oauth)
+
+        return run
 
 
 def register_reads():
@@ -33,7 +63,7 @@ def register_reads():
                     effect="read",
                     risk="low",
                     scopes=frozenset(),
-                    run=_reader(provider, read),
+                    run=ReadRun(provider, read),
                     verify=None,
                     find=None,
                 )
