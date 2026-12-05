@@ -403,3 +403,52 @@ def test_scopes_column_is_added_to_existing_databases(system):
     row = service.rows(dot, user)[0]
     service.close()
     assert row["scopes"] == "" and row["status"] == "Connected"
+
+
+def add_search_grant(service, dot, user, kind):
+    envelope = {"kind": kind, "workspace": dot["workspace_id"], "user": user}
+    with service.store.tx() as db:
+        db.execute(
+            text(
+                "INSERT INTO bud_connections(id,dot,workspace,user_id,provider,resource,"
+                "dot_version,secret,expires) VALUES(:id,:d,:w,:u,'search','pricing trends',"
+                ":v,:s,:e)"
+            ),
+            {
+                "id": str(uuid4()),
+                "d": dot["id"],
+                "w": dot["workspace_id"],
+                "u": user,
+                "v": dot["version"],
+                "s": service.store.cipher.encrypt(json.dumps(envelope).encode()).decode(),
+                "e": int(time.time()) + 3600,
+            },
+        )
+
+
+def test_app_web_search_is_blocked_in_background_tasks(connections):
+    service, dot, user = connections
+    add_search_grant(service, dot, user, "openai_search")
+    background = toolset(service, dot, user)  # the worker has no session or run token
+    assert "search__read_search" not in {f["name"] for f in background.functions()}
+    [blocked] = [b for b in background.blocked if b["name"] == "search.read_search"]
+    assert blocked["reason"] == "Web search is available in the app, not in background tasks yet."
+    in_app = toolset(service, dot, user, session="session", run_token="run")
+    assert "search__read_search" in {f["name"] for f in in_app.functions()}
+
+
+def test_reads_take_their_mode_from_access_without_decrypting_again(connections, monkeypatch):
+    service, dot, user = connections
+    connect_figma(service, dot)
+    result = toolset(service, dot, user)
+    tool, row = result.resolve("figma__read_design", {})
+    decrypted = []
+    real = service.store.cipher.decrypt
+    monkeypatch.setattr(
+        service.store.cipher, "decrypt", lambda value: decrypted.append(1) or real(value)
+    )
+    grant, token, mode = service.access(row)
+    with result.client() as client:
+        output = tool.run(client, token, grant["resource"], {}, "key-1", mode=mode)
+    assert output["records"]["name"] == "Product"
+    assert len(decrypted) == 1  # access() only

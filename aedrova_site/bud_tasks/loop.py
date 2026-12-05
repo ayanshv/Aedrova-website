@@ -377,7 +377,8 @@ class _Run:
         if self.toolset.blocked:
             lines += ["", "You cannot use these; tell the user how to fix them:"]
             lines += [
-                f"- {b['name']} ({b['reason']}). Fix: {b['fix']}." for b in self.toolset.blocked
+                f"- {b['name']} ({b['reason'].rstrip('.')}). Fix: {b['fix']}."
+                for b in self.toolset.blocked
             ]
         return "\n".join(lines)
 
@@ -557,7 +558,8 @@ class _Run:
 
     def _execute(self, tool, row, clean, call_id):
         self._authorized()
-        grant, token, _ = self._access(row)
+        grant, token, mode = self._access(row)
+        extra = {"mode": mode} if getattr(tool.run, "takes_mode", False) else {}
         try:
             step = self.tasks.start_step(
                 self.id, tool.name, clean, worker_id=self.worker, call_id=call_id
@@ -567,7 +569,7 @@ class _Run:
         key, resource = step["idempotency_key"], grant["resource"]
         with self.toolset.client() as client:
             try:
-                result = tool.run(client, token, resource, clean, key)
+                result = tool.run(client, token, resource, clean, key, **extra)
             except Denied as error:
                 result = self._find(tool, client, token, resource, key, clean)
                 if result is None and tool.effect == "write" and isinstance(error, Uncertain):

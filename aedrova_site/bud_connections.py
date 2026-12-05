@@ -257,6 +257,17 @@ class BudConnections:
             access, resource, tool, oauth=oauth if provider == "vercel" else True
         )
 
+    def grant_kind(self, grant):
+        """The kind of a search grant (``openai_search`` or ``managed_search``), or None.
+
+        Only the kind leaves this method; tokens are handed out by ``access`` alone."""
+        if grant["provider"] != "search":
+            return None
+        secret = self.store.cipher.decrypt(grant["secret"].encode()).decode()
+        if not secret.startswith("{"):
+            return None
+        return json.loads(secret).get("kind")
+
     def access(self, grant, *, force=False):
         """Serialize token rotation without ever recreating a disconnected grant."""
         if grant["provider"] == "buffer":
@@ -316,7 +327,7 @@ class BudConnections:
             if result.rowcount != 1:
                 raise Denied("Needs authorization")
             grant = {**grant, "secret": encoded}
-        return grant, refreshed["access"], True
+        return grant, refreshed["access"], refreshed if grant["provider"] == "vercel" else True
 
     def disconnect(self, session, workspace, dot_id, connection_id):
         dot, user = self.dots.dot(session, workspace, dot_id)

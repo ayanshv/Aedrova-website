@@ -861,3 +861,17 @@ def test_unpostable_reply_ends_the_task_instead_of_asking_the_model_again(env):
     assert run_task(task, env.deps(model), WORKER) == "completed"
     assert len(model.calls) == 2
     assert env.tasks.get(task["id"])["result"] == {"report": "Shorter."}
+
+
+def test_reads_get_the_access_mode_from_the_loop(env):
+    seen = []
+
+    def run(client, token, resource, input, key, *, mode=None):
+        seen.append(mode)
+        return {"title": "Roadmap"}
+
+    run.takes_mode = True
+    env.toolset.available.append((Tool(**{**read_tool().__dict__, "run": run}), ROW))
+    model = ScriptedModel(call("notion__read_page", {}), finish("Read it."))
+    assert run_task(env.task(), env.deps(model), WORKER) == "completed"
+    assert seen == [True] and env.connections.accessed == 1
