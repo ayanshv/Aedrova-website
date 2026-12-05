@@ -1,0 +1,101 @@
+"""Who may run, approve and receive a Bud task, checked against the app's Supabase data.
+
+The worker has no user session, so it asks two security-definer functions granted only to
+the backend's database role: ``public.bud_task_authority`` and ``public.post_bud_task_reply``
+(desktop migration ``202612050001_bud_tasks_backend.sql``). SQLite tests inject ``functions``.
+"""
+
+from uuid import NAMESPACE_URL, uuid5
+
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
+
+from aedrova_site.store import Denied
+
+MEMBER_ROLES = ("owner", "admin", "member")
+APPROVER_ROLES = ("owner", "admin")
+REPLY_LIMIT = 8000
+GONE = "This Bud is no longer available."
+NOT_MEMBER = "You are no longer a member of this workspace."
+REFUSALS = {
+    "42501": GONE,
+    "22023": "This reply could not be posted. Remove any credentials and keep it shorter.",
+    "55000": "There is no question waiting for this Bud's reply.",
+}
+
+
+def denial(error):
+    """The user-facing Denied for a refusal raised by the SQL functions, or None."""
+    sqlstate = getattr(getattr(error, "orig", None), "sqlstate", None)
+    return Denied(REFUSALS[sqlstate]) if sqlstate in REFUSALS else None
+
+
+def reply_id(task_id):
+    """One reply per task, so a retried post never adds a second message."""
+    return str(uuid5(NAMESPACE_URL, f"aedrova:bud-task-reply:{task_id}"))
+
+
+class Authority:
+    def __init__(self, store, *, functions=None):
+        self.store, self.functions = store, functions
+
+    def _call(self, name, params, *, write):
+        if self.functions is not None:
+            return getattr(self.functions, name)(**params)
+        if self.store.engine.dialect.name != "postgresql":
+            raise RuntimeError("Bud task authority needs Postgres or injected functions.")
+        casts = ", ".join(
+            f"CAST(:{key} AS text)" if key == "body" else f"CAST(:{key} AS uuid)" for key in params
+        )
+        bound = {key: None if value is None else str(value) for key, value in params.items()}
+        try:
+            with self.store.tx(write=write) as db:
+                return db.execute(text(f"SELECT public.{name}({casts})"), bound).scalar_one()
+        except DBAPIError as error:
+            refused = denial(error)
+            if refused is None:
+                raise
+            raise refused from error
+
+    def _authority(self, workspace, user, dot):
+        return self._call(
+            "bud_task_authority",
+            {"workspace": workspace, "user": user, "dot": dot},
+            write=False,
+        )
+
+    def check(self, workspace, user, dot):
+        found = self._authority(workspace, user, dot)
+        if found.get("role") not in MEMBER_ROLES:
+            raise Denied(NOT_MEMBER)
+        bud = found.get("bud")
+        if not bud or str(bud.get("workspace_id")) != str(workspace):
+            raise Denied(GONE)
+        return bud
+
+    def can_approve(self, workspace, user, assigned_by):
+        role = self._authority(workspace, user, None).get("role")
+        if str(user) == str(assigned_by):
+            return role in MEMBER_ROLES
+        return role in APPROVER_ROLES
+
+    def post_reply(self, task, report=None):
+        if report is None:
+            result = task.get("result")
+            report = result.get("report") if isinstance(result, dict) else result
+        body = str(report or "").strip()[:REPLY_LIMIT].strip()
+        if not body:
+            raise ValueError("A Bud task reply needs text.")
+        return str(
+            self._call(
+                "post_bud_task_reply",
+                {
+                    "id": reply_id(task["id"]),
+                    "workspace": task["workspace"],
+                    "dot": task["dot"],
+                    "user": task["assigned_by"],
+                    "body": body,
+                },
+                write=True,
+            )
+        )
