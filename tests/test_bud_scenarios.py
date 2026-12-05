@@ -62,6 +62,7 @@ TXNS = [  # amounts in cents; days ago
     txn("txn_c3", "payment", 15_000, 465, 21),
     txn("txn_r1", "refund", -12_000, 0, 12),
     txn("txn_po", "payout", -100_000, 0, 5),  # not revenue
+    txn("txn_edge", "charge", 20_000, 610, 30),  # exactly at the window boundary
     txn("txn_p1", "charge", 90_000, 2_640, 33),
     txn("txn_p2", "charge", 30_000, 900, 47),
     txn("txn_r0", "refund", -6_000, 0, 40),
@@ -85,6 +86,7 @@ class Providers:
         self.labels = {"pricing", "billing"}
         self.next_issue = 41
         self.edits = 0
+        self.returned = []  # transaction ids in each balance_transactions response
 
     def __call__(self, request):
         self.seen.append(request)
@@ -120,6 +122,7 @@ class Providers:
                 key=lambda t: t["created"],
                 reverse=True,
             )
+            self.returned.append([t["id"] for t in rows])
             return {"object": "list", "data": rows, "has_more": False, "url": url.path}
         raise AssertionError("Unexpected Stripe request " + method + " " + path)
 
@@ -453,6 +456,9 @@ def test_scenario_a_finance_reads_stripe_reports_only_real_figures_and_is_findab
         for low, high in windows
     ]
     assert all("Idempotency-Key" not in r.headers for r in env.providers.seen)
+    # The transaction exactly at now-30 days counts once, in the current window (created[gte]).
+    current_ids, previous_ids = env.providers.returned
+    assert "txn_edge" in current_ids and "txn_edge" not in previous_ids
     [step] = env.tasks.steps(task["id"])
     assert step["tool"] == "stripe.revenue" and step["state"] == "done"
     # The posted reply quotes the computed change exactly, and no figure the tool did not return.
@@ -470,7 +476,7 @@ def test_scenario_a_finance_reads_stripe_reports_only_real_figures_and_is_findab
         f"{money(now['net'] - then['net'])} ({net_pct}%). {now['charge_count']} charges and "
         f"{now['refund_count']} refunds this period."
     )
-    assert (money(now["charges"]), charges_pct, net_pct) == ("1,800.00", 50.0, 47.3)
+    assert (money(now["charges"]), charges_pct, net_pct) == ("2,000.00", 66.7, 64.8)
     figures = re.findall(r"\d[\d,]*(?:\.\d+)?", reply["body"])
     assert set(figures) == {
         "30",

@@ -226,3 +226,38 @@ def test_stripe_app_balance_permission_explains_revenue():
     assert "revenue" in permissions["balance_read"]
     # Sources (charges with customer details) are never expanded, so not requested.
     assert "balance_transaction_source_read" not in permissions
+
+
+def test_negative_previous_window_has_no_percent():
+    start = NOW - 30 * DAY
+    rows = [
+        txn("txn_1", "charge", 5_000, 0, NOW - 10),
+        txn("txn_0", "refund", -10_000, 0, start - 10),  # previous window net is negative
+    ]
+    usd = run(Ledger(rows))["currencies"]["usd"]
+    assert usd["previous"]["net"] == -10_000
+    assert usd["change"] == {
+        "charges": {"amount": 5_000, "percent": None},
+        "net": {"amount": 15_000, "percent": None},
+    }
+
+
+def test_empty_page_that_claims_more_marks_the_window_incomplete():
+    class Stuck(Ledger):
+        def __call__(self, request):
+            super().__call__(request)
+            return httpx.Response(200, json={"object": "list", "data": [], "has_more": True})
+
+    ledger = Stuck([])
+    result = run(ledger)
+    assert len(ledger.queries) == 2  # one request per window, no endless paging
+    assert result["complete"] is False
+    assert result["note"] == (
+        "Only the first 2000 balance transactions of each window were counted."
+    )
+
+
+def test_coverage_names_what_is_left_out():
+    coverage = run(Ledger([]))["coverage"].lower()
+    assert "disputes" in coverage and "adjustments" in coverage
+    assert "not included in net" in coverage
