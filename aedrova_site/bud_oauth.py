@@ -53,7 +53,7 @@ PROVIDERS = {
     "figma": (
         "https://www.figma.com/oauth",
         "https://api.figma.com/v1/oauth/token",
-        "file_content:read",
+        "file_content:read,file_comments:read,file_comments:write",
     ),
     "notion": (
         "https://api.notion.com/v1/oauth/authorize",
@@ -67,9 +67,10 @@ PROVIDERS = {
     ),
 }
 WRITE_SCOPE = "aedrova:write"
-"""GitHub Apps and Notion grant write access through the app's own configuration, not a
-per-token scope. When the owner has enabled that access, a connection records this
-synthetic scope so the registry can tell write-capable grants from older read-only ones."""
+"""GitHub Apps, Notion, the Stripe App and the Vercel integration grant write access through
+the app's own configuration, not a per-token scope. When the owner has enabled that access,
+a connection records this synthetic scope so the registry can tell write-capable grants from
+older read-only ones."""
 
 
 def grantable_scopes(config, provider):
@@ -370,13 +371,14 @@ class BudOAuth:
                 scopes = set(scope.replace(",", " ").split() if isinstance(scope, str) else scope)
                 allowed = {
                     "tiktok": {"user.info.basic", "video.list"},
-                    "figma": {"file_content:read"},
+                    # Reading the design, plus posting and reading back Bud comments.
+                    "figma": {"file_content:read", "file_comments:read", "file_comments:write"},
                     "supabase": {"projects:read"},
                 }[provider]
                 if not scopes <= allowed:
                     raise Denied(
                         "This OAuth app requests excessive permissions. Ask the owner "
-                        "to configure read-only scopes."
+                        "to configure only the scopes Aedrova requests."
                     )
             if provider == "tiktok":
                 scopes = set(str(scope or "").replace(",", " ").split())
@@ -391,6 +393,9 @@ class BudOAuth:
                 if isinstance(scope, str)
                 else map(str, scope if isinstance(scope, list) else ())
             )
+            if provider == "figma" and scope is None:
+                # Figma's token response omits the scope; the consent covered what was requested.
+                granted = set(PROVIDERS["figma"][2].split(","))
             granted.discard(WRITE_SCOPE)  # only Aedrova's own configuration may grant it
             if WRITE_SCOPE in grantable_scopes(self.config, provider):
                 granted.add(WRITE_SCOPE)

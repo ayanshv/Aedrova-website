@@ -29,10 +29,12 @@ def no_marker(*texts):
         raise Denied("Tool input cannot contain an Aedrova marker.")
 
 
-def send(client, name, method, url, *, headers, body=None, missing=None):
-    """One provider request; returns the decoded JSON body or raises Denied."""
+def send(client, name, method, url, *, headers, body=None, form=None, missing=None):
+    """One provider request; returns the decoded JSON body or raises Denied.
+
+    ``body`` is sent as JSON, ``form`` as a URL-encoded form (Stripe)."""
     try:
-        with client.stream(method, url, headers=headers, json=body) as response:
+        with client.stream(method, url, headers=headers, json=body, data=form) as response:
             status = response.status_code
             if status == 429 or (
                 status == 403

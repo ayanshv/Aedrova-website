@@ -38,13 +38,19 @@ class Tool:
     run: Callable  # run(client, token, resource, input, key) -> dict
     verify: Callable | None  # verify(client, token, resource, result) -> bool
     find: Callable | None  # find(client, token, resource, key) -> dict | None
+    review: bool = False  # waits on provider app review: always blocked, never offered
 
 
 _TOOLS: dict[str, Tool] = {}
 
 # Providers whose write access comes from the app's configuration; their write tools are
 # offered only while the owner has enabled that access.
-WRITE_FLAGS = {"github": "github_bud_writes", "notion": "notion_bud_writes"}
+WRITE_FLAGS = {
+    "github": "github_bud_writes",
+    "notion": "notion_bud_writes",
+    "stripe": "stripe_bud_writes",
+    "vercel": "vercel_bud_writes",
+}
 
 
 def register(tool):
@@ -75,11 +81,16 @@ def offered(tool, config):
 
 
 def actions(row, config=None):
-    """ "none" without offered write tools, "reconnect" when their scopes were not granted."""
+    """ "none" without offered write tools, "reconnect" when their scopes were not granted.
+
+    Tools waiting on provider review are left out: reconnecting cannot unlock them."""
     writes = [
         t
         for t in _TOOLS.values()
-        if t.provider == row["provider"] and t.effect == "write" and offered(t, config)
+        if t.provider == row["provider"]
+        and t.effect == "write"
+        and not t.review
+        and offered(t, config)
     ]
     if not writes:
         return "none"
@@ -148,10 +159,17 @@ class Toolset:
         )
 
 
+def _bound(call, connections, row, context):
+    return call.bind(connections, row, context) if hasattr(call, "bind") else call
+
+
 def _bind(tool, connections, row, context, resources):
-    run = tool.run
-    if hasattr(run, "bind"):
-        run = run.bind(connections, row, context)
+    run = _bound(tool.run, connections, row, context)
+    tool = replace(
+        tool,
+        verify=_bound(tool.verify, connections, row, context),
+        find=_bound(tool.find, connections, row, context),
+    )
     if len(resources) < 2:
         return replace(tool, run=run)
     schema = {
@@ -180,6 +198,16 @@ def toolset(connections, dot, user, *, session=None, run_token=None):
     config = getattr(getattr(connections, "dots", None), "config", None)
     for tool in _TOOLS.values():
         if not offered(tool, config):
+            continue
+        if tool.review:
+            result.blocked.append(
+                {
+                    "name": tool.name,
+                    "provider": tool.provider,
+                    "reason": "pending review",
+                    "fix": "Publishing needs " + _name(tool.provider) + " app review (in progress)",
+                }
+            )
             continue
         candidates = [r for r in rows if r["provider"] == tool.provider]
         if not candidates:

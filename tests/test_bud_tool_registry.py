@@ -333,6 +333,7 @@ def test_validate_rejects_extra_and_wrong_types():
 
 def test_listing_reports_reconnect_for_missing_write_scopes(connections, isolated):
     service, dot, user = connections
+    registry._TOOLS.pop("figma.comment")  # measure only the test tool below
     connect_figma(service, dot)
     assert service.listing(dot, user)[0]["actions"] == "none"
     register(write_tool())

@@ -1,0 +1,338 @@
+"""Stripe coupon, draft invoice and refund actions on the connected account.
+
+The host is fixed and the account is the grant's: the Stripe App token can act only on the
+account that installed it. Every POST carries ``Idempotency-Key`` (the worker's key, or a
+per-item key derived from it), so a repeated call within Stripe's 24-hour window returns the
+original object instead of acting twice. Every object also carries ``metadata[aedrova_key]``;
+``find`` lists the newest objects and matches that metadata, because Stripe search is not
+available for coupons or refunds and lags behind writes for invoices. Amounts are integers in
+the currency's smallest unit. All three actions move or promise money, so all are
+consequential.
+"""
+
+import re
+
+from aedrova_site.bud_providers import validate_resource
+from aedrova_site.bud_tools.http import checked_key, send
+from aedrova_site.bud_tools.registry import Tool, register
+from aedrova_site.store import Denied
+
+API = "https://api.stripe.com/v1"
+WRITE = frozenset({"aedrova:write"})
+SCAN = 100
+AMOUNT = {
+    "type": "integer",
+    "minimum": 1,
+    "maximum": 10**10,
+    "description": "Amount in the currency's smallest unit, such as cents",
+}
+CURRENCY = {"type": "string", "maxLength": 3, "description": "Three-letter ISO code, like usd"}
+IDS = {
+    "customer": re.compile(r"cus_[A-Za-z0-9]{1,100}"),
+    "payment_intent": re.compile(r"pi_[A-Za-z0-9]{1,100}"),
+    "object": re.compile(r"[A-Za-z0-9_]{1,120}"),
+}
+
+
+def _headers(token, key=None):
+    headers = {"Authorization": "Bearer " + token}
+    if key:
+        headers["Idempotency-Key"] = key
+    return headers
+
+
+def _get(client, token, path):
+    row = send(
+        client,
+        "Stripe",
+        "GET",
+        API + path,
+        headers=_headers(token),
+        missing="Stripe could not find that item in the connected account.",
+    )
+    if not isinstance(row, dict):
+        raise Denied("Unsupported Stripe response.")
+    return row
+
+
+def _post(client, token, path, form, key):
+    row = send(client, "Stripe", "POST", API + path, headers=_headers(token, key), form=form)
+    if not isinstance(row, dict) or not IDS["object"].fullmatch(str(row.get("id", ""))):
+        raise Denied("Unsupported Stripe response.")
+    return row
+
+
+def _account(resource):
+    if validate_resource("stripe", resource) != resource:
+        raise Denied("Choose a supported tool and resource.")
+
+
+def _id(kind, value):
+    if not isinstance(value, str) or not IDS[kind].fullmatch(value):
+        raise Denied("Tool input " + kind + " is not a Stripe " + kind.replace("_", " ") + " id.")
+    return value
+
+
+def _currency(value):
+    if not isinstance(value, str) or not re.fullmatch(r"[a-z]{3}", value.lower()):
+        raise Denied("Tool input currency must be a three-letter code.")
+    return value.lower()
+
+
+def _marked(row, key):
+    metadata = row.get("metadata") if isinstance(row, dict) else None
+    return isinstance(metadata, dict) and metadata.get("aedrova_key") == key
+
+
+def _find(client, token, resource, key, path, result):
+    _account(resource)
+    checked_key(key)
+    rows = _get(client, token, path + "?limit=" + str(SCAN)).get("data")
+    for row in rows if isinstance(rows, list) else ():
+        if _marked(row, key) and IDS["object"].fullmatch(str(row.get("id", ""))):
+            return result(row, key)
+    return None
+
+
+# ---------------------------------------------------------------- create_coupon
+
+
+def _coupon_result(row, key):
+    return {
+        "id": str(row["id"]),
+        "percent_off": row.get("percent_off"),
+        "amount_off": row.get("amount_off"),
+        "currency": row.get("currency"),
+        "duration": row.get("duration"),
+        "key": key,
+    }
+
+
+def create_coupon(client, token, resource, input, key):
+    _account(resource)
+    checked_key(key)
+    percent, amount = input.get("percent_off"), input.get("amount_off")
+    if (percent is None) == (amount is None):
+        raise Denied("Give either percent_off or amount_off for the coupon.")
+    form = {"duration": input["duration"]}
+    if percent is not None:
+        form["percent_off"] = format(percent, "g")
+    else:
+        if "currency" not in input:
+            raise Denied("Give the currency for an amount_off coupon.")
+        form.update(amount_off=str(amount), currency=_currency(input["currency"]))
+    if input["duration"] == "repeating":
+        if "duration_in_months" not in input:
+            raise Denied("Give duration_in_months for a repeating coupon.")
+        form["duration_in_months"] = str(input["duration_in_months"])
+    if input.get("name"):
+        form["name"] = input["name"]
+    form["metadata[aedrova_key]"] = key
+    return _coupon_result(_post(client, token, "/coupons", form, key), key)
+
+
+def verify_coupon(client, token, resource, result):
+    row = _get(client, token, "/coupons/" + _id("object", result["id"]))
+    return (
+        _marked(row, result["key"])
+        and row.get("valid") is True
+        and row.get("duration") == result["duration"]
+        and row.get("percent_off") == result["percent_off"]
+        and row.get("amount_off") == result["amount_off"]
+    )
+
+
+def find_coupon(client, token, resource, key):
+    return _find(client, token, resource, key, "/coupons", _coupon_result)
+
+
+# ---------------------------------------------------------------- create_invoice_draft
+
+
+def _invoice_result(row, key):
+    return {
+        "id": str(row["id"]),
+        "customer": row.get("customer"),
+        "currency": row.get("currency"),
+        "total": row.get("subtotal"),
+        "status": row.get("status"),
+        "url": "https://dashboard.stripe.com/invoices/" + str(row["id"]),
+        "key": key,
+    }
+
+
+def create_invoice_draft(client, token, resource, input, key):
+    _account(resource)
+    checked_key(key)
+    customer = _id("customer", input["customer"])
+    currency = _currency(input["currency"])
+    if not input["items"]:
+        raise Denied("Add at least one invoice item.")
+    invoice = _post(
+        client,
+        token,
+        "/invoices",
+        {
+            "customer": customer,
+            "currency": currency,
+            "auto_advance": "false",  # stays a draft; nothing is sent or charged
+            "pending_invoice_items_behavior": "exclude",
+            "metadata[aedrova_key]": key,
+        },
+        key,
+    )
+    for index, item in enumerate(input["items"]):
+        _post(
+            client,
+            token,
+            "/invoiceitems",
+            {
+                "customer": customer,
+                "invoice": invoice["id"],
+                "currency": currency,
+                "amount": str(item["amount"]),
+                "description": item["description"],
+                "metadata[aedrova_key]": key,
+            },
+            key + ":item:" + str(index),
+        )
+    return {
+        **_invoice_result(invoice, key),
+        "customer": customer,
+        "currency": currency,
+        "total": sum(item["amount"] for item in input["items"]),
+        "status": "draft",
+    }
+
+
+def verify_invoice(client, token, resource, result):
+    row = _get(client, token, "/invoices/" + _id("object", result["id"]))
+    return (
+        _marked(row, result["key"])
+        and row.get("status") == "draft"
+        and row.get("customer") == result["customer"]
+        and row.get("subtotal") == result["total"]
+    )
+
+
+def find_invoice(client, token, resource, key):
+    return _find(client, token, resource, key, "/invoices", _invoice_result)
+
+
+# ---------------------------------------------------------------- refund
+
+
+def _refund_result(row, key):
+    return {
+        "id": str(row["id"]),
+        "payment_intent": row.get("payment_intent"),
+        "amount": row.get("amount"),
+        "currency": row.get("currency"),
+        "status": row.get("status"),
+        "key": key,
+    }
+
+
+def refund(client, token, resource, input, key):
+    _account(resource)
+    checked_key(key)
+    form = {"payment_intent": _id("payment_intent", input["payment_intent"])}
+    if "amount" in input:
+        form["amount"] = str(input["amount"])
+    if input.get("reason"):
+        form["reason"] = input["reason"]
+    form["metadata[aedrova_key]"] = key
+    return _refund_result(_post(client, token, "/refunds", form, key), key)
+
+
+def verify_refund(client, token, resource, result):
+    row = _get(client, token, "/refunds/" + _id("object", result["id"]))
+    return (
+        _marked(row, result["key"])
+        and row.get("payment_intent") == result["payment_intent"]
+        and row.get("amount") == result["amount"]
+        and row.get("status") in {"pending", "requires_action", "succeeded"}
+    )
+
+
+def find_refund(client, token, resource, key):
+    return _find(client, token, resource, key, "/refunds", _refund_result)
+
+
+def _tool(name, title, description, properties, required, run, verify, find):
+    return register(
+        Tool(
+            name="stripe." + name,
+            provider="stripe",
+            title=title,
+            description=description,
+            schema={"type": "object", "properties": properties, "required": required},
+            effect="write",
+            risk="consequential",
+            scopes=WRITE,
+            run=run,
+            verify=verify,
+            find=find,
+        )
+    )
+
+
+_tool(
+    "create_coupon",
+    "Create coupon",
+    "Create a Stripe coupon with either percent_off or amount_off plus currency.",
+    {
+        "percent_off": {"type": "number", "minimum": 0.01, "maximum": 100},
+        "amount_off": AMOUNT,
+        "currency": CURRENCY,
+        "duration": {"type": "string", "enum": ["once", "repeating", "forever"]},
+        "duration_in_months": {"type": "integer", "minimum": 1, "maximum": 36},
+        "name": {"type": "string", "maxLength": 40},
+    },
+    ["duration"],
+    create_coupon,
+    verify_coupon,
+    find_coupon,
+)
+_tool(
+    "create_invoice_draft",
+    "Draft invoice",
+    "Create a draft Stripe invoice for an existing customer. It is not sent or charged.",
+    {
+        "customer": {"type": "string", "maxLength": 104, "description": "cus_ customer id"},
+        "currency": CURRENCY,
+        "items": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "description": {"type": "string", "maxLength": 500},
+                    "amount": AMOUNT,
+                },
+                "required": ["description", "amount"],
+            },
+        },
+    },
+    ["customer", "currency", "items"],
+    create_invoice_draft,
+    verify_invoice,
+    find_invoice,
+)
+_tool(
+    "refund",
+    "Refund payment",
+    "Refund a Stripe payment in full, or partly when amount is given.",
+    {
+        "payment_intent": {"type": "string", "maxLength": 103, "description": "pi_ payment id"},
+        "amount": AMOUNT,
+        "reason": {
+            "type": "string",
+            "enum": ["duplicate", "fraudulent", "requested_by_customer"],
+        },
+    },
+    ["payment_intent"],
+    refund,
+    verify_refund,
+    find_refund,
+)
