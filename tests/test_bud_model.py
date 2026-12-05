@@ -424,3 +424,11 @@ def test_task_cost_limit_spans_closed_runs(ledger):
     with pytest.raises(Denied, match="spending limit"):
         model.respond(leased_again, "You are a Bud.", items, FUNCTIONS)
     assert len(recorder.requests) == 1
+
+
+def test_task_budget_default_and_bounds():
+    assert Config().bud_task_budget_microusd == 500_000
+    Config(bud_task_budget_microusd=5_000_000).validate()
+    for bad in (0, -1, 5_000_001):
+        with pytest.raises(ValueError, match="Bud task cost budget"):
+            Config(bud_task_budget_microusd=bad).validate()
