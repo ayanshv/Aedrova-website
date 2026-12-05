@@ -187,7 +187,7 @@ def verify_marked(client, token, resource, result):
     return _has_marker(client, token, result["id"], result["key"], [SCAN_REQUESTS])
 
 
-def find_marked(client, token, resource, key):
+def find_marked(client, token, resource, key, input=None):
     found = _call(
         client,
         token,

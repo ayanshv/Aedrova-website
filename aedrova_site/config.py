@@ -52,6 +52,7 @@ class Config:
     github_bud_writes: bool = False
     figma_bud_client_id: str = ""
     figma_bud_client_secret: str = field(default="", repr=False)
+    figma_bud_writes: bool = False
     tiktok_bud_client_id: str = ""
     tiktok_bud_client_secret: str = field(default="", repr=False)
     buffer_bud_client_id: str = ""

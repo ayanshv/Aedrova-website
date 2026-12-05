@@ -135,7 +135,7 @@ def verify_issue(client, token, resource, result):
     )
 
 
-def find_issue(client, token, resource, key):
+def find_issue(client, token, resource, key, input=None):
     rows = _call(
         client,
         token,
@@ -172,7 +172,7 @@ def verify_comment(client, token, resource, result):
     )
 
 
-def find_comment(client, token, resource, key):
+def find_comment(client, token, resource, key, input=None):
     rows = _call(
         client,
         token,

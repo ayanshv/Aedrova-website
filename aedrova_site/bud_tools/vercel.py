@@ -3,7 +3,7 @@
 The project is the grant's resource and the team comes from the stored grant, never the model:
 ``Teamed.bind`` reads it from the connection's envelope, as the Vercel reads do. The source
 deployment must belong to the project. The new deployment carries ``meta.aedrova_key``; Vercel
-has no idempotency key, so ``find`` lists the project's newest deployments and matches it.
+has no idempotency key, so ``find`` lists the project's newest 100 deployments and matches it.
 """
 
 import json
@@ -19,7 +19,7 @@ API = "https://api.vercel.com"
 WRITE = frozenset({"aedrova:write"})
 DEPLOYMENT = re.compile(r"dpl_[A-Za-z0-9]{1,100}")
 TEAM = re.compile(r"team_[A-Za-z0-9]{1,100}")
-SCAN = 20
+SCAN = 100  # Vercel's page limit for listing deployments
 
 
 def _url(path, team, **params):
@@ -99,7 +99,7 @@ def verify(client, token, resource, result, team=""):
     return row.get("projectId") == resource and _marked(row, result["key"])
 
 
-def find(client, token, resource, key, team=""):
+def find(client, token, resource, key, input=None, team=""):
     _project(resource, team)
     checked_key(key)
     rows = _call(
