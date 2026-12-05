@@ -317,3 +317,45 @@ def test_encrypted_content_is_not_credential_checked(tasks):
     blob = {"items": [{"type": "reasoning", "encrypted_content": "AKIA" + "ABCDEFGHIJKLMNOP"}]}
     tasks.save_conversation(task["id"], blob, worker_id="worker-a")
     assert tasks.conversation(task["id"]) == blob
+
+
+def test_lease_fails_a_task_that_kept_stopping(tasks):
+    task = new_task(tasks)
+    for _ in range(5):
+        assert tasks.lease("worker-a", seconds=10)["id"] == task["id"]
+        tasks.clock_ref.now += 11  # the worker died without releasing
+    assert tasks.get(task["id"])["attempts"] == 5
+    assert tasks.lease("worker-b") is None
+    stopped = tasks.get(task["id"])
+    assert stopped["state"] == "failed"
+    assert stopped["error"] == "This task kept stopping unexpectedly."
+    assert stopped["lease_owner"] is None
+
+
+def test_exhausted_task_is_not_failed_while_another_worker_holds_it(tasks):
+    task = new_task(tasks)
+    for _ in range(4):
+        tasks.lease("worker-a", seconds=10)
+        tasks.clock_ref.now += 11
+    tasks.lease("worker-a", seconds=60)  # fifth attempt, still running
+    assert tasks.lease("worker-b") is None
+    held = tasks.get(task["id"])
+    assert held["state"] == "assigned" and held["lease_owner"] == "worker-a"
+    tasks.renew(task["id"], "worker-a", 60)
+
+
+def test_approval_and_defer_reset_attempts(tasks):
+    task = new_task(tasks)
+    for _ in range(4):
+        tasks.lease("worker-a", seconds=10)
+        tasks.clock_ref.now += 11
+    tasks.lease("worker-a")
+    tasks.transition(task["id"], "running", worker_id="worker-a")
+    tasks.defer(task["id"], tasks.now(), worker_id="worker-a")
+    assert tasks.get(task["id"])["attempts"] == 0
+    for _ in range(4):
+        tasks.lease("worker-a", seconds=10)
+        tasks.clock_ref.now += 11
+    tasks.lease("worker-a")
+    tasks.request_approval(task["id"], 1, "Create page", worker_id="worker-a")
+    assert tasks.get(task["id"])["attempts"] == 0

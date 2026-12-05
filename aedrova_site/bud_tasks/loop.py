@@ -127,6 +127,10 @@ class Deps:
     max_steps: int = MAX_STEPS
 
 
+def _kind(error):
+    return type(error).__name__
+
+
 class _Stop(Exception):
     def __init__(self, state):
         super().__init__(state)
@@ -145,8 +149,8 @@ def run_task(task, deps, worker_id):
     except Denied as error:
         LOG.warning("Bud task %s stopped on a refusal outside the loop's checks", task["id"])
         return run.stop("failed", str(error))
-    except Exception:
-        LOG.exception("Bud task %s stopped on an unexpected error", task["id"])
+    except Exception as error:  # type name only: messages and tracebacks can carry task text
+        LOG.error("Bud task %s stopped on an unexpected error (%s)", task["id"], _kind(error))
         return run.stop("failed", SOMETHING_WRONG)
 
 
@@ -254,8 +258,8 @@ class _Run:
             return stop.state
         except LeaseLost:
             return "lease_lost"
-        except Exception:
-            LOG.exception("Bud task %s could not be marked %s", self.id, state)
+        except Exception as error:
+            LOG.error("Bud task %s could not be marked %s (%s)", self.id, state, _kind(error))
         try:
             return self.tasks.get(self.id)["state"]
         except Exception:
@@ -286,8 +290,8 @@ class _Run:
     def _close(self):
         try:
             self.deps.model.close(self.task)
-        except Exception:
-            LOG.exception("Bud task %s: could not close its AI session", self.id)
+        except Exception as error:
+            LOG.error("Bud task %s: could not close its AI session (%s)", self.id, _kind(error))
 
     def _authorized(self):
         try:

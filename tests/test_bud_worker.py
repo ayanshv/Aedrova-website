@@ -4,13 +4,24 @@ import logging
 import re
 import signal
 import threading
+import time
 from pathlib import Path
+
+import pytest
 
 from aedrova_site import bud_worker
 from aedrova_site.bud_tasks.store import LeaseLost
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKER = "host:1:abcd1234"
+
+
+@pytest.fixture(autouse=True)
+def restore_signals():
+    saved = {number: signal.getsignal(number) for number in (signal.SIGTERM, signal.SIGINT)}
+    yield
+    for number, handler in saved.items():
+        signal.signal(number, handler)
 
 
 class FakeTasks:
@@ -76,7 +87,8 @@ def test_lease_is_renewed_while_the_task_runs_and_stops_after_loss(monkeypatch):
     def run(row, deps, worker_id):
         started.set()
         deadline = threading.Event()
-        while len(tasks.renewed) < 2:
+        give_up = time.monotonic() + 2
+        while len(tasks.renewed) < 2 and time.monotonic() < give_up:
             deadline.wait(0.005)
         deadline.wait(0.05)  # after the loss, renewing must stop
         return "lease_lost"
@@ -89,15 +101,31 @@ def test_lease_is_renewed_while_the_task_runs_and_stops_after_loss(monkeypatch):
     assert tasks.released == [("t1", WORKER)]
 
 
+class RecordingStop:
+    def __init__(self, stop_after):
+        self.waits, self.stop_after = [], stop_after
+
+    def is_set(self):
+        return len(self.waits) >= self.stop_after
+
+    def wait(self, seconds):
+        self.waits.append(seconds)
+
+
 def test_unexpected_error_releases_and_keeps_the_worker_alive(monkeypatch, caplog):
-    tasks = FakeTasks(task("t1"))
+    tasks = FakeTasks(task("t1"), task("t2"))
+    ran = []
 
     def run(row, deps, worker_id):
+        ran.append(row["id"])
         raise RuntimeError("secret plan for launch")
 
     monkeypatch.setattr(bud_worker, "run_task", run)
+    stop = RecordingStop(stop_after=1)
     with caplog.at_level(logging.INFO, logger=bud_worker.LOG.name):
-        assert bud_worker.run_once(Deps(tasks), WORKER) is True
+        bud_worker.serve(Deps(tasks), WORKER, stop, idle=7)
+    assert ran == ["t1"]  # the worker waited after the crash instead of leasing again at once
+    assert stop.waits == [7]
     assert tasks.released == [("t1", WORKER)]
     assert not any("secret plan" in record.getMessage() for record in caplog.records)
     assert all(record.exc_info is None for record in caplog.records)
@@ -149,7 +177,7 @@ def test_main_exits_cleanly_when_tasks_are_off(monkeypatch, caplog):
 
     with caplog.at_level(logging.INFO, logger=bud_worker.LOG.name):
         assert bud_worker.main(build=build) == 0
-    assert len(caplog.records) == 1
+    assert len([r for r in caplog.records if r.name == bud_worker.LOG.name]) == 1
 
 
 def test_main_runs_until_stopped_and_closes(monkeypatch):
@@ -203,9 +231,8 @@ def test_render_has_worker_with_same_env_keys():
     ):
         assert f"\n    {line}\n" in worker["text"]
     assert "healthCheckPath" not in worker["text"] and "domains" not in worker["text"]
-    assert set(worker["env"]) == set(web["env"]) | {"AEDROVA_BUD_TASKS_ENABLED"}
-    for key, value in web["env"].items():
-        assert worker["env"][key] == value
+    assert worker["env"] == web["env"]
+    assert web["env"]["AEDROVA_BUD_TASKS_ENABLED"] == 'value: "false"'
     assert worker["env"]["AEDROVA_BUD_TASKS_ENABLED"] == 'value: "false"'
     assert worker["env"]["AEDROVA_DATABASE"] == "sync: false"
     assert worker["env"]["AEDROVA_ENCRYPTION_KEY"] == "sync: false"

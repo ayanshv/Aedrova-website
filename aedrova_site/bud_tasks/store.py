@@ -22,6 +22,8 @@ STATES = (
 )
 TERMINAL = ("completed", "failed", "cancelled")
 LEASABLE = ("assigned", "planning", "running")
+MAX_ATTEMPTS = 5  # leases in a row that ended without reaching an approval or a planned retry
+KEPT_STOPPING = "This task kept stopping unexpectedly."
 TRANSITIONS = {
     "assigned": {"planning", "running", "blocked", "failed", "cancelled"},
     "planning": {"running", "blocked", "completed", "failed", "cancelled"},
@@ -238,29 +240,44 @@ class TaskStore:
     def lease(self, worker_id, seconds=120):
         now = self.now()
         states = ", ".join(f"'{state}'" for state in LEASABLE)
-        candidates = (
-            f"SELECT id FROM bud_tasks WHERE state IN ({states}) "
-            "AND (lease_until IS NULL OR lease_until<:now) "
-            "AND (retry_after IS NULL OR retry_after<=:now) ORDER BY created, id"
-        )
-        claim = text(
-            "UPDATE bud_tasks SET lease_owner=:worker, lease_until=:until, "
-            f"attempts=attempts+1, updated=:now WHERE id=:id AND state IN ({states}) "
-            "AND (lease_until IS NULL OR lease_until<:now) "
+        free = (
+            f"state IN ({states}) AND (lease_until IS NULL OR lease_until<:now) "
             "AND (retry_after IS NULL OR retry_after<=:now)"
         )
-        params = {"worker": worker_id, "until": now + seconds, "now": now}
+        exhausted = f"SELECT id FROM bud_tasks WHERE {free} AND attempts>=:max ORDER BY id"
+        candidates = f"SELECT id FROM bud_tasks WHERE {free} AND attempts<:max ORDER BY created, id"
+        claim = text(
+            "UPDATE bud_tasks SET lease_owner=:worker, lease_until=:until, "
+            f"attempts=attempts+1, updated=:now WHERE id=:id AND {free} AND attempts<:max"
+        )
+        params = {"worker": worker_id, "until": now + seconds, "now": now, "max": MAX_ATTEMPTS}
         with self.store.tx() as db:
+            self._fail_exhausted(db, exhausted, now)
             if self.postgres:
                 ids = db.scalars(
-                    text(candidates + " LIMIT 1 FOR UPDATE SKIP LOCKED"), {"now": now}
+                    text(candidates + " LIMIT 1 FOR UPDATE SKIP LOCKED"),
+                    {"now": now, "max": MAX_ATTEMPTS},
                 ).all()
             else:
-                ids = db.scalars(text(candidates + " LIMIT 20"), {"now": now}).all()
+                ids = db.scalars(
+                    text(candidates + " LIMIT 20"), {"now": now, "max": MAX_ATTEMPTS}
+                ).all()
             for task_id in ids:
                 if db.execute(claim, {**params, "id": task_id}).rowcount == 1:
                     return self._get(db, task_id)
         return None
+
+    def _fail_exhausted(self, db, query, now):
+        """Fail unleased tasks whose earlier leases all ended without progress, e.g. crashes."""
+        suffix = " LIMIT 20 FOR UPDATE SKIP LOCKED" if self.postgres else " LIMIT 20"
+        for task_id in db.scalars(text(query + suffix), {"now": now, "max": MAX_ATTEMPTS}).all():
+            task = self._get(db, task_id, lock=True)
+            if (
+                task["state"] in LEASABLE
+                and (task["lease_until"] is None or task["lease_until"] < now)
+                and task["attempts"] >= MAX_ATTEMPTS
+            ):
+                self._move(db, task, "failed", error=KEPT_STOPPING)
 
     def renew(self, task_id, worker_id, seconds=120):
         now = self.now()
@@ -431,7 +448,7 @@ class TaskStore:
             db.execute(
                 text(
                     "UPDATE bud_tasks SET retry_after=:until, lease_owner=NULL, "
-                    "lease_until=NULL, updated=:now WHERE id=:id"
+                    "lease_until=NULL, attempts=0, updated=:now WHERE id=:id"
                 ),
                 {"id": task_id, "until": int(until), "now": self.now()},
             )
@@ -461,7 +478,7 @@ class TaskStore:
         with self.store.tx() as db:
             task = self._get(db, task_id, lock=True)
             self._fence(task, worker_id)
-            self._move(db, task, "awaiting_approval")
+            self._move(db, task, "awaiting_approval", attempts=0)
             db.execute(
                 text(
                     "INSERT INTO bud_approvals (id, task, step, preview, state, created) "
