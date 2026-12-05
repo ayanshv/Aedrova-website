@@ -10,9 +10,14 @@ or refunds and lags behind writes for invoices. A draft invoice also records the
 item count it should reach, so an invoice left half-built by a crash never verifies as done.
 Amounts are integers in the currency's smallest unit. All three actions move or promise
 money, so all are consequential.
+
+``revenue`` is a read: it totals balance transactions for a window ending now and for the
+window of equal length before it, so a Finance Bud can report a real revenue change. It needs
+only the ``balance_read`` permission, which also covers listing balance transactions.
 """
 
 import re
+import time
 from urllib.parse import urlencode
 
 from aedrova_site.bud_providers import validate_resource
@@ -24,6 +29,10 @@ API = "https://api.stripe.com/v1"
 WRITE = frozenset({"aedrova:write"})
 SCAN = 100
 PAGES = 10
+REVENUE_PAGES = 20  # per window, so at most 2000 balance transactions each
+DAY = 86400
+CHARGES = frozenset({"charge", "payment"})
+REFUNDS = frozenset({"refund", "payment_refund"})
 AMOUNT = {
     "type": "integer",
     "minimum": 1,
@@ -299,6 +308,129 @@ def find_refund(client, token, resource, key, input=None):
         raise Denied("Finding an earlier refund needs its payment.")
     params = {"payment_intent": _id("payment_intent", payment)}
     return _find(client, token, resource, key, "/refunds", _refund_result, params)
+
+
+# ---------------------------------------------------------------- revenue (read)
+
+
+def _now():
+    return int(time.time())
+
+
+def _empty():
+    return {
+        "charges": {"count": 0, "amount": 0},
+        "refunds": {"count": 0, "amount": 0},
+        "fees": 0,
+        "net": 0,
+    }
+
+
+def _whole(row, field):
+    value = row.get(field)
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise Denied("Unsupported Stripe response.")
+    return value
+
+
+def _window(client, token, start, end):
+    """Per-currency totals for [start, end); also the skipped count and whether it is whole."""
+    totals, skipped, after = {}, 0, None
+    for _ in range(REVENUE_PAGES):
+        query = {"created[gte]": start, "created[lt]": end, "limit": SCAN}
+        if after:
+            query["starting_after"] = after
+        page = _get(client, token, "/balance_transactions?" + urlencode(query))
+        rows = page.get("data") if isinstance(page.get("data"), list) else []
+        for row in rows:
+            if not isinstance(row, dict):
+                raise Denied("Unsupported Stripe response.")
+            kind = row.get("type")
+            if kind not in CHARGES and kind not in REFUNDS:
+                skipped += 1
+                continue
+            amount, fee, net = (_whole(row, f) for f in ("amount", "fee", "net"))
+            entry = totals.setdefault(_currency(row.get("currency")), _empty())
+            bucket = entry["charges" if kind in CHARGES else "refunds"]
+            bucket["count"] += 1
+            bucket["amount"] += abs(amount)
+            entry["fees"] += fee
+            entry["net"] += net
+        if page.get("has_more") is not True or not rows:
+            return totals, skipped, True
+        last = rows[-1]
+        after = _id("object", last.get("id") if isinstance(last, dict) else None)
+    return totals, skipped, False
+
+
+def _change(current, previous):
+    amount = current - previous
+    return {"amount": amount, "percent": round(amount * 100 / previous, 1) if previous else None}
+
+
+def revenue(client, token, resource, input, key=None):
+    _account(resource)
+    days = input.get("days", 30)
+    end = _now()
+    start, before = end - days * DAY, end - 2 * days * DAY
+    current, skipped, whole = _window(client, token, start, end)
+    previous, skipped_before, whole_before = _window(client, token, before, start)
+    currencies = {}
+    for code in sorted(set(current) | set(previous)):
+        now, then = current.get(code, _empty()), previous.get(code, _empty())
+        currencies[code] = {
+            "current": now,
+            "previous": then,
+            "change": {
+                "charges": _change(now["charges"]["amount"], then["charges"]["amount"]),
+                "net": _change(now["net"], then["net"]),
+            },
+        }
+    result = {
+        "days": days,
+        "window": {"start": start, "end": end},
+        "previous_window": {"start": before, "end": start},
+        "currencies": currencies,
+        "skipped": skipped + skipped_before,
+        "complete": whole and whole_before,
+        "coverage": "Charges and refunds from balance transactions; amounts in the currency's "
+        "smallest unit; payouts, transfers and other types are left out",
+    }
+    if not result["complete"]:
+        result["note"] = (
+            f"Only the first {REVENUE_PAGES * SCAN} balance transactions of each window were "
+            "counted."
+        )
+    return result
+
+
+register(
+    Tool(
+        name="stripe.revenue",
+        provider="stripe",
+        title="Revenue",
+        description="Total Stripe charges, refunds, fees and net for the last N days and the "
+        "N days before, per currency, with the change between them.",
+        schema={
+            "type": "object",
+            "properties": {
+                "days": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 90,
+                    "description": "Length of the window in days, ending now (default 30)",
+                }
+            },
+            "required": [],
+        },
+        effect="read",
+        risk="low",
+        scopes=frozenset(),
+        run=revenue,
+        verify=None,
+        find=None,
+    )
+)
 
 
 def _tool(name, title, description, properties, required, run, verify, find):

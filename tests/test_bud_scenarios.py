@@ -11,6 +11,7 @@ import json
 import re
 import time
 from unittest.mock import MagicMock
+from urllib.parse import parse_qs, urlencode, urlsplit
 from uuid import uuid4
 
 import httpx
@@ -25,6 +26,7 @@ from aedrova_site.bud_tasks.activity import Activity
 from aedrova_site.bud_tasks.authority import Authority
 from aedrova_site.bud_tasks.loop import UNTRUSTED, Deps
 from aedrova_site.bud_tasks.store import TaskStore
+from aedrova_site.bud_tools import stripe as stripe_tools
 from aedrova_site.config import Config
 from aedrova_site.dots import DotService
 from aedrova_site.store import Store
@@ -36,7 +38,35 @@ REPO = "acme/web"
 ROOT_PAGE = "7f3c2a10-5b4e-4c1d-9a8f-2e6d1b0c9a11"
 GH_TOKEN = "gh-scenario-fixture"
 NOTION_TOKEN = "ntn-scenario-fixture"
-AVAILABLE, PENDING = 482150, 61200  # Stripe minor units (cents)
+NOW = 1_800_000_000  # the Stripe tool's clock in scenario A
+DAY = 86400
+
+
+def txn(tid, kind, amount, fee, days_ago):
+    return {
+        "id": tid,
+        "object": "balance_transaction",
+        "type": kind,
+        "amount": amount,
+        "fee": fee,
+        "net": amount - fee,
+        "currency": "usd",
+        "created": NOW - int(days_ago * DAY),
+        "status": "available",
+    }
+
+
+TXNS = [  # amounts in cents; days ago
+    txn("txn_c1", "charge", 120_000, 3_510, 2),
+    txn("txn_c2", "charge", 45_000, 1_335, 9),
+    txn("txn_c3", "payment", 15_000, 465, 21),
+    txn("txn_r1", "refund", -12_000, 0, 12),
+    txn("txn_po", "payout", -100_000, 0, 5),  # not revenue
+    txn("txn_p1", "charge", 90_000, 2_640, 33),
+    txn("txn_p2", "charge", 30_000, 900, 47),
+    txn("txn_r0", "refund", -6_000, 0, 40),
+    txn("txn_old", "charge", 999_999, 0, 75),  # outside both windows
+]
 ISSUE_URL = re.compile(r"https://github\.com/acme/web/issues/\d+")
 LINK = re.compile(r"https://[^\s()]+")
 
@@ -80,19 +110,17 @@ class Providers:
 
     def stripe(self, method, path, request):
         assert request.headers["Authorization"] == "Bearer " + STRIPE_KEY
-        if (method, path) == ("GET", "/v1/account"):
-            return {"id": ACCOUNT, "object": "account", "country": "US", "default_currency": "usd"}
-        if (method, path) == ("GET", "/v1/balance"):
-            return {
-                "object": "balance",
-                "livemode": False,
-                "available": [
-                    {"amount": AVAILABLE, "currency": "usd", "source_types": {"card": AVAILABLE}}
-                ],
-                "pending": [
-                    {"amount": PENDING, "currency": "usd", "source_types": {"card": PENDING}}
-                ],
-            }
+        url = urlsplit(path)
+        if (method, url.path) == ("GET", "/v1/balance_transactions"):
+            query = {k: v[0] for k, v in parse_qs(url.query).items()}
+            assert set(query) == {"created[gte]", "created[lt]", "limit"}
+            low, high = int(query["created[gte]"]), int(query["created[lt]"])
+            rows = sorted(
+                (t for t in TXNS if low <= t["created"] < high),
+                key=lambda t: t["created"],
+                reverse=True,
+            )
+            return {"object": "list", "data": rows, "has_more": False, "url": url.path}
         raise AssertionError("Unexpected Stripe request " + method + " " + path)
 
     # GitHub ------------------------------------------------------------
@@ -346,27 +374,62 @@ def rows(env, kind, user=None):
 # ---------------------------------------------------------------- Scenario A
 
 
-def test_scenario_a_finance_reads_stripe_reports_only_real_figures_and_is_findable(env):
+def change_words(change):
+    amount, percent = change["amount"], change["percent"]
+    trend = "up" if amount >= 0 else "down"
+    share = f" ({abs(percent)}%)" if percent is not None else " (no earlier figure)"
+    return f"{trend} {money(abs(amount))}{share}"
+
+
+def expected_revenue():
+    """The scenario A totals computed straight from the fixture, independent of the tool."""
+
+    def totals(low, high):
+        rows = [t for t in TXNS if low <= t["created"] < high]
+        charges = [t for t in rows if t["type"] in {"charge", "payment"}]
+        refunds = [t for t in rows if t["type"] in {"refund", "payment_refund"}]
+        return {
+            "charges": sum(t["amount"] for t in charges),
+            "charge_count": len(charges),
+            "refund_count": len(refunds),
+            "net": sum(t["net"] for t in charges + refunds),
+        }
+
+    now = totals(NOW - 30 * DAY, NOW)
+    then = totals(NOW - 60 * DAY, NOW - 30 * DAY)
+    return now, then
+
+
+def test_scenario_a_finance_reads_stripe_reports_only_real_figures_and_is_findable(
+    env, monkeypatch
+):
+    monkeypatch.setattr(stripe_tools, "_now", lambda: NOW)
     ledger = env.bud("Ledger", "Finance · Watch revenue and refunds")
     env.connect(ledger, "stripe", ACCOUNT, STRIPE_KEY)
 
     def finance(seen):
         done = outputs(seen)
-        if "call_balance" not in called(seen):
-            assert "stripe__read_balance" in seen["functions"]
-            return call("stripe__read_balance", {}, call_id="call_balance")
-        balance = result_json(done["call_balance"])
-        if balance is None:
+        if "call_revenue" not in called(seen):
+            assert "stripe__revenue" in seen["functions"]
+            return call("stripe__revenue", {"days": 30}, call_id="call_revenue")
+        revenue = result_json(done["call_revenue"])
+        if revenue is None:
             return finish("I could not read Stripe, so I have no figures to report.")
-        records = balance["records"]
-        [available] = records["available"]
-        [pending] = records["pending"]
-        return finish(
-            f"Stripe balance ({available['currency'].upper()}): {money(available['amount'])} "
-            f"available and {money(pending['amount'])} pending. My Stripe access covers the "
-            "balance only, not charges over time, so I can't measure the revenue change for "
-            "the last 30 days. Connect revenue reporting to get that."
-        )
+        days = revenue["days"]
+        lines = []
+        for code, entry in revenue["currencies"].items():
+            now, then, change = entry["current"], entry["previous"], entry["change"]
+            lines.append(
+                f"Revenue, last {days} days ({code.upper()}): charges "
+                f"{money(now['charges']['amount'])} vs {money(then['charges']['amount'])} in "
+                f"the {days} days before, {change_words(change['charges'])}. Net after refunds "
+                f"and fees: {money(now['net'])} vs {money(then['net'])}, "
+                f"{change_words(change['net'])}. {now['charges']['count']} charges and "
+                f"{now['refunds']['count']} refunds this period."
+            )
+        if not revenue["complete"]:
+            lines.append(revenue["note"])
+        return finish("\n".join(lines))
 
     model = PolicyModel(finance)
     task = env.assign(
@@ -379,16 +442,49 @@ def test_scenario_a_finance_reads_stripe_reports_only_real_figures_and_is_findab
 
     done = env.tasks.get(task["id"])
     assert done["state"] == "completed" and done["lease_owner"] is None
-    # Stripe was read through the registry's bound read, and nothing was written anywhere.
-    assert env.providers.requests() == [("GET", "/v1/account"), ("GET", "/v1/balance")]
+    # Stripe was read through the registry: one list per window, nothing written anywhere.
+    windows = [(NOW - 30 * DAY, NOW), (NOW - 60 * DAY, NOW - 30 * DAY)]
+    assert env.providers.requests() == [
+        (
+            "GET",
+            "/v1/balance_transactions?"
+            + urlencode({"created[gte]": low, "created[lt]": high, "limit": 100}),
+        )
+        for low, high in windows
+    ]
+    assert all("Idempotency-Key" not in r.headers for r in env.providers.seen)
     [step] = env.tasks.steps(task["id"])
-    assert step["tool"] == "stripe.read_balance" and step["state"] == "done"
-    # The posted reply quotes only figures from the fake Stripe responses (and the request).
+    assert step["tool"] == "stripe.revenue" and step["state"] == "done"
+    # The posted reply quotes the computed change exactly, and no figure the tool did not return.
+    now, then = expected_revenue()
+    charges_pct = round((now["charges"] - then["charges"]) * 100 / then["charges"], 1)
+    net_pct = round((now["net"] - then["net"]) * 100 / then["net"], 1)
     [reply] = env.functions.replies
     assert reply["reply_to"] == task["reply_to"]
     assert reply["body"] == done["result"]["report"]
-    figures = set(re.findall(r"\d[\d,]*(?:\.\d+)?", reply["body"]))
-    assert figures == {money(AVAILABLE), money(PENDING), "30"}
+    assert reply["body"] == (
+        f"Revenue, last 30 days (USD): charges {money(now['charges'])} vs "
+        f"{money(then['charges'])} in the 30 days before, up "
+        f"{money(now['charges'] - then['charges'])} ({charges_pct}%). Net after refunds and "
+        f"fees: {money(now['net'])} vs {money(then['net'])}, up "
+        f"{money(now['net'] - then['net'])} ({net_pct}%). {now['charge_count']} charges and "
+        f"{now['refund_count']} refunds this period."
+    )
+    assert (money(now["charges"]), charges_pct, net_pct) == ("1,800.00", 50.0, 47.3)
+    figures = re.findall(r"\d[\d,]*(?:\.\d+)?", reply["body"])
+    assert set(figures) == {
+        "30",
+        money(now["charges"]),
+        money(then["charges"]),
+        money(now["charges"] - then["charges"]),
+        str(charges_pct),
+        money(now["net"]),
+        money(then["net"]),
+        money(now["net"] - then["net"]),
+        str(net_pct),
+        str(now["charge_count"]),
+        str(now["refund_count"]),
+    }
     assert STRIPE_KEY not in json.dumps(model.calls)
     # A task_completed row records the report for the rest of the workspace.
     [completed] = rows(env, "task_completed")
