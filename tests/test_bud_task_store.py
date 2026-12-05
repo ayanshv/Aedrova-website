@@ -201,3 +201,41 @@ def test_cancel_marks_pending_approvals_cancelled(tasks):
     assert tasks.pending_approval(task["id"]) is None
     with pytest.raises(ValueError):
         tasks.decide(approval["id"], task["assigned_by"], True)
+
+
+def test_create_keeps_the_question_it_answers(tasks):
+    question = str(uuid4())
+    workspace = str(uuid4())
+    task = tasks.create(
+        workspace,
+        str(uuid4()),
+        str(uuid4()),
+        "Summarize open issues",
+        title="Issue summary",
+        billing_workspace=workspace,
+        reply_to=question,
+    )
+    assert task["reply_to"] == question
+    assert tasks.get(task["id"])["reply_to"] == question
+    assert new_task(tasks)["reply_to"] is None
+
+
+def test_reply_to_column_is_added_to_an_existing_table(tmp_path):
+    from sqlalchemy import text
+
+    store = Store(f"sqlite:///{tmp_path / 'old.db'}", Fernet.generate_key().decode())
+    with store.tx() as db:
+        db.execute(
+            text(
+                "CREATE TABLE bud_tasks (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, "
+                "dot TEXT NOT NULL, assigned_by TEXT NOT NULL, parent_id TEXT, "
+                "title TEXT NOT NULL, request TEXT NOT NULL, state TEXT NOT NULL "
+                "DEFAULT 'assigned', plan TEXT, result TEXT, error TEXT, attempts INTEGER "
+                "NOT NULL DEFAULT 0, lease_owner TEXT, lease_until BIGINT, created BIGINT "
+                "NOT NULL, updated BIGINT NOT NULL, origin TEXT NOT NULL DEFAULT 'chat', "
+                "billing_workspace TEXT NOT NULL)"
+            )
+        )
+    tasks = TaskStore(store)
+    TaskStore(store)
+    assert new_task(tasks)["reply_to"] is None

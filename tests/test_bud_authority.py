@@ -20,10 +20,16 @@ class FakeFunctions:
             bud = None
         return {"role": self.roles.get((workspace, user)), "bud": bud}
 
-    def post_bud_task_reply(self, id, workspace, dot, user, body):
+    def post_bud_task_reply(self, id, workspace, dot, user, reply_to, body):
         if id in self.messages:
             return id
-        self.messages[id] = {"workspace": workspace, "dot": dot, "user": user, "body": body}
+        self.messages[id] = {
+            "workspace": workspace,
+            "dot": dot,
+            "user": user,
+            "reply_to": reply_to,
+            "body": body,
+        }
         return id
 
 
@@ -79,11 +85,13 @@ def test_can_approve_assigner_owner_admin_not_member(setup):
 
 def test_post_reply_is_idempotent(setup):
     authority, functions, workspace, user, dot = setup
+    question = str(uuid4())
     task = {
         "id": str(uuid4()),
         "workspace": workspace,
         "dot": dot,
         "assigned_by": user,
+        "reply_to": question,
         "result": {"report": "  Two pull requests need review.  "},
     }
     first = authority.post_reply(task)
@@ -95,6 +103,7 @@ def test_post_reply_is_idempotent(setup):
         "workspace": workspace,
         "dot": dot,
         "user": user,
+        "reply_to": question,
         "body": "Two pull requests need review.",
     }
     other = authority.post_reply({**task, "id": str(uuid4())})
@@ -103,7 +112,13 @@ def test_post_reply_is_idempotent(setup):
 
 def test_post_reply_takes_an_explicit_report_and_bounds_it(setup):
     authority, functions, workspace, user, dot = setup
-    task = {"id": str(uuid4()), "workspace": workspace, "dot": dot, "assigned_by": user}
+    task = {
+        "id": str(uuid4()),
+        "workspace": workspace,
+        "dot": dot,
+        "assigned_by": user,
+        "reply_to": str(uuid4()),
+    }
     reply = authority.post_reply(task, "x" * 9000)
     assert len(functions.messages[reply]["body"]) == 8000
     with pytest.raises(ValueError):
@@ -125,9 +140,11 @@ class PgError(Exception):
 @pytest.mark.parametrize(
     ("sqlstate", "message"),
     [
-        ("42501", "This Bud is no longer available."),
+        ("42501", "You are no longer a member of this workspace."),
+        ("P0002", "This Bud is no longer available."),
         ("22023", "This reply could not be posted. Remove any credentials and keep it shorter."),
-        ("55000", "There is no question waiting for this Bud's reply."),
+        ("55000", "The question for this reply is no longer available."),
+        ("23505", "This reply was already posted differently."),
     ],
 )
 def test_database_refusals_become_denials(sqlstate, message):
@@ -165,7 +182,7 @@ class RecordingStore:
 
 
 def test_postgres_calls_the_backend_functions_with_bound_parameters():
-    workspace, user, dot, task = (str(uuid4()) for _ in range(4))
+    workspace, user, dot, task, question = (str(uuid4()) for _ in range(5))
     store = RecordingStore({"role": "admin", "bud": {"id": dot, "workspace_id": workspace}})
     assert Authority(store).check(workspace, user, dot)["id"] == dot
     sql, params, write = store.calls[-1]
@@ -176,9 +193,26 @@ def test_postgres_calls_the_backend_functions_with_bound_parameters():
     assert params == {"workspace": workspace, "user": user, "dot": dot} and write is False
     store.answer = "ignored"
     Authority(store).post_reply(
-        {"id": task, "workspace": workspace, "dot": dot, "assigned_by": user}, "Done'; --"
+        {
+            "id": task,
+            "workspace": workspace,
+            "dot": dot,
+            "assigned_by": user,
+            "reply_to": question,
+        },
+        "Done'; --",
     )
     sql, params, write = store.calls[-1]
     assert sql.startswith("SELECT public.post_bud_task_reply(CAST(:id AS uuid), ")
-    assert sql.endswith("CAST(:user AS uuid), CAST(:body AS text))")
+    assert sql.endswith("CAST(:user AS uuid), CAST(:reply_to AS uuid), CAST(:body AS text))")
     assert params["body"] == "Done'; --" and params["user"] == user and write is True
+    assert params["reply_to"] == question
+
+
+def test_post_reply_refuses_a_task_without_a_question(setup):
+    authority, functions, workspace, user, dot = setup
+    task = {"id": str(uuid4()), "workspace": workspace, "dot": dot, "assigned_by": user}
+    for missing in (task, {**task, "reply_to": None}):
+        with pytest.raises(ValueError, match="no question"):
+            authority.post_reply(missing, "Done")
+    assert functions.messages == {}

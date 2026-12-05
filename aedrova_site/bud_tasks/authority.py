@@ -18,9 +18,11 @@ REPLY_LIMIT = 8000
 GONE = "This Bud is no longer available."
 NOT_MEMBER = "You are no longer a member of this workspace."
 REFUSALS = {
-    "42501": GONE,
+    "42501": NOT_MEMBER,
+    "P0002": GONE,
     "22023": "This reply could not be posted. Remove any credentials and keep it shorter.",
-    "55000": "There is no question waiting for this Bud's reply.",
+    "55000": "The question for this reply is no longer available.",
+    "23505": "This reply was already posted differently.",
 }
 
 
@@ -86,6 +88,8 @@ class Authority:
         body = str(report or "").strip()[:REPLY_LIMIT].strip()
         if not body:
             raise ValueError("A Bud task reply needs text.")
+        if not task.get("reply_to"):
+            raise ValueError("This task has no question to answer, so its reply was not posted.")
         return str(
             self._call(
                 "post_bud_task_reply",
@@ -94,6 +98,7 @@ class Authority:
                     "workspace": task["workspace"],
                     "dot": task["dot"],
                     "user": task["assigned_by"],
+                    "reply_to": task["reply_to"],
                     "body": body,
                 },
                 write=True,
