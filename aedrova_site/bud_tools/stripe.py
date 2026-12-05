@@ -356,16 +356,22 @@ def _window(client, token, start, end):
             bucket["amount"] += abs(amount)
             entry["fees"] += fee
             entry["net"] += net
-        if page.get("has_more") is not True or not rows:
+        if page.get("has_more") is not True:
             return totals, skipped, True
+        if not rows:  # more promised but nothing to page from: do not claim a whole window
+            return totals, skipped, False
         last = rows[-1]
         after = _id("object", last.get("id") if isinstance(last, dict) else None)
     return totals, skipped, False
 
 
 def _change(current, previous):
+    """Absolute change; a percent only against a positive base, where its sign is meaningful."""
     amount = current - previous
-    return {"amount": amount, "percent": round(amount * 100 / previous, 1) if previous else None}
+    return {
+        "amount": amount,
+        "percent": round(amount * 100 / previous, 1) if previous > 0 else None,
+    }
 
 
 def revenue(client, token, resource, input, key=None):
@@ -393,8 +399,9 @@ def revenue(client, token, resource, input, key=None):
         "currencies": currencies,
         "skipped": skipped + skipped_before,
         "complete": whole and whole_before,
-        "coverage": "Charges and refunds from balance transactions; amounts in the currency's "
-        "smallest unit; payouts, transfers and other types are left out",
+        "coverage": "Charges and refunds from balance transactions, in the currency's smallest "
+        "unit. Disputes, adjustments, payouts, transfers and other types are not included in "
+        "net; they are counted in skipped.",
     }
     if not result["complete"]:
         result["note"] = (
