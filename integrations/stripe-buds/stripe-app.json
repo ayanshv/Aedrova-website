@@ -12,7 +12,7 @@
     },
     {
       "permission": "balance_read",
-      "purpose": "Let your Finance Bud summarize your available and pending Stripe balance."
+      "purpose": "Let your Finance Bud summarize your Stripe balance and report revenue from your balance transactions."
     },
     {
       "permission": "coupon_write",
