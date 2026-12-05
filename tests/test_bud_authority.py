@@ -79,8 +79,11 @@ def test_can_approve_assigner_owner_admin_not_member(setup):
     assert authority.can_approve(workspace, admin, assigner) is True
     assert authority.can_approve(workspace, member, assigner) is False
     assert authority.can_approve(workspace, outsider, assigner) is False
+    assert authority.role(workspace, admin) == "admin"
+    assert authority.role(workspace, outsider) is None
     del functions.roles[(workspace, assigner)]
     assert authority.can_approve(workspace, assigner, assigner) is False
+    assert authority.can_approve(workspace, admin, assigner) is False
 
 
 def test_post_reply_is_idempotent(setup):

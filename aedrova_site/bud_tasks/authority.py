@@ -75,11 +75,16 @@ class Authority:
             raise Denied(GONE)
         return bud
 
-    def can_approve(self, workspace, user, assigned_by):
+    def role(self, workspace, user):
+        """The user's current workspace role, or None when they are not a member."""
         role = self._authority(workspace, user, None).get("role")
+        return role if role in MEMBER_ROLES else None
+
+    def can_approve(self, workspace, user, assigned_by):
+        role = self.role(workspace, user)
         if str(user) == str(assigned_by):
             return role in MEMBER_ROLES
-        return role in APPROVER_ROLES
+        return role in APPROVER_ROLES and self.role(workspace, assigned_by) is not None
 
     def post_reply(self, task, report=None):
         if report is None:
