@@ -588,12 +588,19 @@ def test_write_schemas_bound_every_model_input():
 
 
 def test_every_write_tool_scope_has_a_connect_path():
-    enabled = Config(github_bud_writes=True, notion_bud_writes=True)
+    enabled = Config(
+        github_bud_writes=True,
+        notion_bud_writes=True,
+        stripe_bud_writes=True,
+        vercel_bud_writes=True,
+    )
     for write in (t for t in tools() if t.effect == "write"):
-        assert write.scopes <= grantable_scopes(enabled, write.provider), write.name
+        grantable = write.scopes <= grantable_scopes(enabled, write.provider)
+        # Tools waiting on provider review must stay out of reach of every connection.
+        assert grantable is not write.review, write.name
     disabled = Config()
-    assert WRITE_SCOPE not in grantable_scopes(disabled, "github")
-    assert WRITE_SCOPE not in grantable_scopes(disabled, "notion")
+    for provider in ("github", "notion", "stripe", "vercel"):
+        assert WRITE_SCOPE not in grantable_scopes(disabled, provider)
 
 
 @pytest.mark.parametrize("enabled", [True, False])

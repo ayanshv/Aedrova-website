@@ -1,6 +1,15 @@
 """Bud tool registry. Importing this package registers every connector read and write."""
 
-from aedrova_site.bud_tools import github, notion, reads  # noqa: F401
+from aedrova_site.bud_tools import (  # noqa: F401
+    buffer,
+    figma,
+    github,
+    notion,
+    reads,
+    review,
+    stripe,
+    vercel,
+)
 from aedrova_site.bud_tools.registry import (
     Tool,
     Toolset,

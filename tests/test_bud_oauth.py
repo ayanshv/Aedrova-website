@@ -656,4 +656,5 @@ def test_granted_scopes_are_saved_on_the_connection(system):
     complete(system)
     [row] = oauth.connections.rows(dot, user)
     assert row["scopes"] == "file_content:read"
-    assert oauth.connections.listing(dot, user)[0]["actions"] == "none"
+    # A read-only Figma grant cannot comment, so the owner is offered a reconnect.
+    assert oauth.connections.listing(dot, user)[0]["actions"] == "reconnect"

@@ -58,11 +58,13 @@ class Config:
     stripe_bud_client_id: str = ""
     stripe_bud_client_secret: str = field(default="", repr=False)
     stripe_bud_authorize_url: str = "https://marketplace.stripe.com/oauth/v2/authorize"
+    stripe_bud_writes: bool = False
     instagram_bud_client_id: str = ""
     instagram_bud_client_secret: str = field(default="", repr=False)
     vercel_bud_client_id: str = ""
     vercel_bud_client_secret: str = field(default="", repr=False)
     vercel_bud_slug: str = ""
+    vercel_bud_writes: bool = False
     search_bud_key: str = field(default="", repr=False)
     search_bud_daily_limit: int = 100
     search_bud_workspace_daily_limit: int = 10
