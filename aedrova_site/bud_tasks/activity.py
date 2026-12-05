@@ -28,6 +28,11 @@ KINDS = (
     "monitor_update",
 )
 DAY = 86400
+ACTOR_KINDS = ("main", "bud", "person")
+STOPWORDS = frozenset(
+    "the and for with from that this last into over about what when where which who how "
+    "are was were has have had not but you your our all any can out off its".split()
+)
 
 SCHEMA = [
     """CREATE TABLE IF NOT EXISTS workspace_activity (
@@ -51,11 +56,22 @@ def _row(row):
     return item
 
 
+def search_words(query):
+    """Lowercase letter/digit words worth matching; short words and stopwords are dropped."""
+    words = re.findall(r"[^\W_]+", str(query or "").lower())
+    return list(dict.fromkeys(w for w in words if len(w) >= 3 and w not in STOPWORDS))
+
+
+def _require_user(user):
+    if not user or not str(user).strip():
+        raise ValueError("Reading activity needs the calling user.")
+
+
 def _check_visibility(visible_to):
     if visible_to == "workspace":
         return
     scope, _, ident = str(visible_to).partition(":")
-    if scope not in ("user", "channel") or not ident:
+    if scope not in ("user", "channel") or not ident.strip():
         raise ValueError(f"Unknown activity visibility: {visible_to}")
 
 
@@ -64,7 +80,7 @@ class Activity:
         self.store, self.clock = store, clock
         with store.tx() as db:
             if self.postgres:
-                db.execute(text("SELECT pg_advisory_xact_lock(73114012)"))
+                db.execute(text("SELECT pg_advisory_xact_lock(73114014)"))
             for statement in SCHEMA + (POSTGRES_SCHEMA if self.postgres else []):
                 db.execute(text(statement))
 
@@ -90,12 +106,14 @@ class Activity:
     ):
         if kind not in KINDS:
             raise ValueError(f"Unknown activity kind: {kind}")
+        if actor_kind not in ACTOR_KINDS:
+            raise ValueError(f"Unknown activity actor kind: {actor_kind}")
         _check_visibility(visible_to)
         summary = str(summary).strip()
         if not summary:
             raise ValueError("An activity entry needs a summary.")
-        details_text = json.dumps(details or {}, sort_keys=True, default=str)
-        refs_text = json.dumps([str(ref) for ref in refs])
+        details_text = json.dumps(details or {}, sort_keys=True, default=str, ensure_ascii=False)
+        refs_text = json.dumps([str(ref) for ref in refs], ensure_ascii=False)
         if credential_rules("\n".join((summary, details_text, refs_text)).encode()):
             raise Denied("Activity entries cannot contain credentials.")
         values = dict(
@@ -136,35 +154,44 @@ class Activity:
         return f"workspace=:w AND ({' OR '.join(allowed)})", params
 
     def search(self, workspace, user, query, *, days=30, limit=8, channels=()):
-        words = [word.lower() for word in re.findall(r"\w+", str(query or ""))]
+        """Entries matching any query word, ranked by how many words match, newest first."""
+        _require_user(user)
+        words = search_words(query)
         if not words:
             return []
         where, params = self._visible(workspace, user, channels)
         params["since"] = self.now() - int(days) * DAY
         params["limit"] = max(1, min(int(limit), 50))
         if self.postgres:
-            params["q"] = " ".join(words)
-            match = (
-                "to_tsvector('simple', summary || ' ' || details) @@ plainto_tsquery('simple', :q)"
+            params["q"] = " | ".join(words)
+            document = "to_tsvector('simple', summary || ' ' || details)"
+            sql = (
+                f"SELECT * FROM (SELECT *, ts_rank({document}, to_tsquery('simple', :q)) "
+                f"AS score FROM workspace_activity WHERE {where} AND created>=:since "
+                f"AND {document} @@ to_tsquery('simple', :q)) AS hits "
+                "ORDER BY score DESC, created DESC, id LIMIT :limit"
             )
         else:
-            clauses = []
+            cases = []
             for index, word in enumerate(words):
-                escaped = word.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-                params[f"q{index}"] = f"%{escaped}%"
-                clauses.append(
-                    f"(LOWER(summary) LIKE :q{index} ESCAPE '\\' "
-                    f"OR LOWER(details) LIKE :q{index} ESCAPE '\\')"
+                # search_words yields only letters and digits, so no LIKE escaping is needed.
+                params[f"q{index}"] = f"%{word}%"
+                cases.append(
+                    f"CASE WHEN LOWER(summary || ' ' || details) LIKE :q{index} THEN 1 ELSE 0 END"
                 )
-            match = " AND ".join(clauses)
-        sql = (
-            f"SELECT * FROM workspace_activity WHERE {where} AND created>=:since "
-            f"AND {match} ORDER BY created DESC, id LIMIT :limit"
-        )
+            sql = (
+                f"SELECT * FROM (SELECT *, ({' + '.join(cases)}) AS score "
+                f"FROM workspace_activity WHERE {where} AND created>=:since) AS hits "
+                "WHERE score>0 ORDER BY score DESC, created DESC, id LIMIT :limit"
+            )
         with self.store.tx(write=False) as db:
-            return [_row(row) for row in db.execute(text(sql), params).mappings()]
+            rows = [dict(row) for row in db.execute(text(sql), params).mappings()]
+        for row in rows:
+            row.pop("score", None)
+        return [_row(row) for row in rows]
 
     def recent(self, workspace, user, *, limit=20, channels=()):
+        _require_user(user)
         where, params = self._visible(workspace, user, channels)
         params["limit"] = max(1, min(int(limit), 200))
         sql = (
