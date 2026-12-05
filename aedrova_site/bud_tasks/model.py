@@ -1,4 +1,5 @@
-"""Bud model client: one billed run per task, an OpenAI/Azure switch and gateway-equal accounting.
+"""Bud model client: one billed run per active stretch of a task, an OpenAI/Azure switch and
+gateway-equal accounting.
 
 Every call reserves the worst case the managed-AI gateway would reserve (encoded request size
 plus 8 KiB as the input bound, and the full output limit) and settles the provider-reported
@@ -9,6 +10,8 @@ import hashlib
 import json
 import math
 import time
+from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FutureTimeout
 
 import httpx
 
@@ -18,6 +21,7 @@ from aedrova_site.store import Denied
 
 MAX_OUTPUT_TOKENS = 4000
 MAX_RESPONSE_BYTES = 16 * 1024 * 1024
+MAX_RUNS_PER_TASK = 50
 OPENAI_URL = "https://api.openai.com/v1/responses"
 UNAVAILABLE = "The AI service is unavailable right now."
 
@@ -41,43 +45,74 @@ class BudModel:
         headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
         return OPENAI_URL, headers, self.config.models["codex"]["id"]
 
-    def _run(self, task):
-        """One run per task (request key = task id), reused across turns."""
-        user, workspace = task["assigned_by"], task["workspace"]
-        run = self.store.run_for_request(user, workspace, task["id"])
-        if run is None:
-            try:
-                self.store.create_run(
-                    user,
-                    workspace,
-                    "codex",
-                    task["id"],
-                    billing_workspace=task.get("billing_workspace") or None,
-                )
-            except Denied:
-                # Another worker may have created it first; otherwise the denial stands.
-                if self.store.run_for_request(user, workspace, task["id"]) is None:
-                    raise
-            run = self.store.run_for_request(user, workspace, task["id"])
-        run["bud_id"] = task.get("dot") or ""
-        return run
+    def _runs(self, task):
+        """Yield (request key, run or None) for this task's run keys, oldest attempt first.
 
-    def respond(self, task, instructions, input_items, functions):
+        Keys are `task id:n` from 0 upward. Closed or expired runs are skipped (but still count
+        toward the task's cost cap); the first unused key is where a new run is opened.
+        """
+        user, workspace = task["assigned_by"], task["workspace"]
+        for attempt in range(MAX_RUNS_PER_TASK):
+            key = f"{task['id']}:{attempt}"
+            yield key, self.store.run_for_request(user, workspace, key)
+
+    @staticmethod
+    def _active(run):
+        return run["state"] == "active" and run["expires"] > int(time.time())
+
+    def _run(self, task):
+        """The task's active run, opening a new one when none is active."""
+        user, workspace = task["assigned_by"], task["workspace"]
+        previous = []
+        for key, run in self._runs(task):
+            if run is not None and not self._active(run):
+                previous.append(run["id"])
+                continue
+            if run is None:
+                try:
+                    self.store.create_run(
+                        user,
+                        workspace,
+                        "codex",
+                        key,
+                        billing_workspace=task.get("billing_workspace") or None,
+                    )
+                except Denied:
+                    # Another worker may have created it first; otherwise the denial stands.
+                    if self.store.run_for_request(user, workspace, key) is None:
+                        raise
+                run = self.store.run_for_request(user, workspace, key)
+                if not self._active(run):
+                    previous.append(run["id"])
+                    continue
+            run["bud_id"] = task.get("dot") or ""
+            return run, previous
+        raise Denied("This task opened too many AI sessions. Start a fresh task.")
+
+    def close(self, task):
+        """End the task's active run, if any, so it stops holding build and concurrency slots."""
+        for _, run in self._runs(task):
+            if run is None:
+                return
+            if self._active(run):
+                self.store.end_run(run["id"], task["assigned_by"])
+                return
+
+    def respond(self, task, instructions, input_items, functions, *, seq=None):
         if "codex" not in self.config.models:
             raise Denied("Bud AI is not configured yet. No model request was made.")
         model = self.config.models["codex"]
         url, headers, model_id = self._target()
-        run = self._run(task)
+        run, previous = self._run(task)
         self.store.rate_limit("inference:" + run["id"], limit=120)
-        if self.store.run_spend(run["id"]) >= self.config.bud_task_budget_microusd:
-            raise Denied("This task reached its AI spending limit. Start a smaller task.")
-
+        limits = self.store.run_limits(run)
+        output = max(1, min(MAX_OUTPUT_TOKENS, int(limits["output_tokens"])))
         body = {
             "model": model_id,
             "instructions": instructions,
             "input": list(input_items),
             "tools": list(functions),
-            "max_output_tokens": MAX_OUTPUT_TOKENS,
+            "max_output_tokens": output,
             "stream": False,
             "store": False,
             # Stateless calls must carry reasoning forward between tool turns.
@@ -85,51 +120,71 @@ class BudModel:
         }
         encoded = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
         input_bound = len(encoded) + 8192
-        limits = self.store.run_limits(run)
         if input_bound > min(model.get("max_input_tokens", 200_000), limits["input_tokens"]):
             raise Denied(
                 "This task's conversation is too long for the model. Start a smaller task."
             )
         amount = math.ceil(
-            (input_bound * model["input_rate"] + MAX_OUTPUT_TOKENS * model["output_rate"])
-            / 1_000_000
+            (input_bound * model["input_rate"] + output * model["output_rate"]) / 1_000_000
         )
-        rates = {**model, "id": model_id}
+        if (
+            self.store.run_spend([*previous, run["id"]]) + amount
+            > self.config.bud_task_budget_microusd
+        ):
+            raise Denied("This task reached its AI spending limit. Start a smaller task.")
+        if seq is None:
+            # Each call on the run gets a fresh fingerprint, so a retry after a failure is a
+            # new, honestly billed request rather than a refused replay.
+            seq = self.store.run_calls(run["id"])
+        fingerprint = b"bud:" + str(seq).encode() + b":" + encoded
         identifier, cached = self.store.reserve(
-            run, hashlib.sha256(b"bud:" + encoded).hexdigest(), amount, rates
+            run, hashlib.sha256(fingerprint).hexdigest(), amount, {**model, "id": model_id}
         )
         if cached is not None:
             try:
                 return _parse(json.loads(cached))
-            except (ValueError, RecursionError) as error:
+            except (ValueError, TypeError, RecursionError) as error:
                 raise Denied(UNAVAILABLE) from error
         return self._call(identifier, url, headers, encoded, model)
+
+    def _fetch(self, url, headers, encoded):
+        with httpx.Client(
+            timeout=httpx.Timeout(180, connect=15),
+            follow_redirects=False,
+            transport=self.transport,
+        ) as client:
+            with client.stream("POST", url, headers=headers, content=encoded) as response:
+                if response.status_code != 200:
+                    return response.status_code, b""
+                raw = bytearray()
+                for chunk in response.iter_bytes():
+                    raw.extend(chunk)
+                    if len(raw) > MAX_RESPONSE_BYTES:
+                        raise ValueError("Provider response too large.")
+                return 200, bytes(raw)
 
     def _call(self, identifier, url, headers, encoded, model):
         provider = self.config.bud_model_provider
         started = time.monotonic()
+        settled = False
         try:
-            with httpx.Client(
-                timeout=httpx.Timeout(180, connect=15),
-                follow_redirects=False,
-                transport=self.transport,
-            ) as client:
-                response = client.post(url, headers=headers, content=encoded)
-        except (httpx.ConnectError, httpx.ConnectTimeout) as error:
-            # Never reached the provider, so nothing was billed upstream.
-            self._fail(identifier, 0, provider)
-            raise Denied(UNAVAILABLE) from error
-        except httpx.HTTPError as error:
-            # The provider may have run the request: keep the full reservation, like the gateway.
-            self._fail(identifier, None, provider)
-            raise Denied(UNAVAILABLE) from error
-        if response.status_code != 200:
-            self._fail(identifier, 0, provider, status=response.status_code)
-            raise Denied(UNAVAILABLE)
-        raw = response.content
-        try:
-            if len(raw) > MAX_RESPONSE_BYTES:
-                raise ValueError("Provider response too large.")
+            # The whole call, including a slow body, must finish inside the provider deadline.
+            pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="bud-model")
+            try:
+                status, raw = pool.submit(self._fetch, url, headers, encoded).result(
+                    timeout=self.config.provider_deadline_seconds
+                )
+            except (httpx.ConnectError, httpx.ConnectTimeout) as error:
+                # Never reached the provider, so nothing was billed upstream.
+                self._fail(identifier, 0, provider)
+                settled = True
+                raise Denied(UNAVAILABLE) from error
+            finally:
+                pool.shutdown(wait=False, cancel_futures=True)
+            if status != 200:
+                self._fail(identifier, 0, provider, status=status)
+                settled = True
+                raise Denied(UNAVAILABLE)
             payload = json.loads(raw)
             if not isinstance(payload, dict):
                 raise ValueError("Invalid provider response.")
@@ -138,30 +193,42 @@ class BudModel:
                 raise ValueError("Invalid provider usage.")
             complete = not payload.get("error") and payload.get("status") == "completed"
             result = _parse(payload) if complete else None
-        except (ValueError, RecursionError) as error:
-            self._fail(identifier, None, provider)
+            self.store.settle(
+                identifier,
+                cost(usage, model) if complete else None,
+                raw if complete else None,
+                usage,
+            )
+            settled = True
+            emit(
+                "bud_ai_settled",
+                provider=provider,
+                complete=complete,
+                input_tokens=usage.get("input_tokens")
+                if type(usage.get("input_tokens")) is int
+                else None,
+                output_tokens=usage.get("output_tokens")
+                if type(usage.get("output_tokens")) is int
+                else None,
+                duration_ms=round((time.monotonic() - started) * 1000, 2),
+            )
+            if result is None:
+                raise Denied(UNAVAILABLE)
+            return result
+        except Denied:
+            raise
+        except (
+            FutureTimeout,
+            httpx.HTTPError,
+            ValueError,
+            TypeError,
+            RecursionError,
+        ) as error:
+            # Sent and uncertain: the provider may have billed, so keep the full reservation.
             raise Denied(UNAVAILABLE) from error
-        self.store.settle(
-            identifier,
-            cost(usage, model) if complete else None,
-            raw if complete else None,
-            usage,
-        )
-        emit(
-            "bud_ai_settled",
-            provider=provider,
-            complete=complete,
-            input_tokens=usage.get("input_tokens")
-            if type(usage.get("input_tokens")) is int
-            else None,
-            output_tokens=usage.get("output_tokens")
-            if type(usage.get("output_tokens")) is int
-            else None,
-            duration_ms=round((time.monotonic() - started) * 1000, 2),
-        )
-        if result is None:
-            raise Denied(UNAVAILABLE)
-        return result
+        finally:
+            if not settled:
+                self._fail(identifier, None, provider)
 
     def _fail(self, identifier, actual, provider, **fields):
         self.store.settle(identifier, actual)
@@ -175,7 +242,10 @@ def _parse(payload):
     text = []
     for item in output:
         if item.get("type") == "message":
-            for part in item.get("content") or []:
+            content = item.get("content") or []
+            if not isinstance(content, list):
+                raise ValueError("Invalid message content.")
+            for part in content:
                 if isinstance(part, dict) and part.get("type") == "output_text":
                     text.append(str(part.get("text", "")))
         elif item.get("type") == "function_call":

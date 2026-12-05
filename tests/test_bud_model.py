@@ -2,6 +2,7 @@
 
 import json
 import math
+import time
 
 import httpx
 import pytest
@@ -109,6 +110,11 @@ def inference_rows(store):
         ]
 
 
+def free_output(store):
+    """The Free plan caps output below the client's 4000-token ceiling."""
+    return min(4000, store.usage_policy["free"]["output_tokens"])
+
+
 def run_count(store):
     with store.engine.connect() as db:
         return db.execute(text("SELECT count(*) FROM runs")).scalar()
@@ -133,7 +139,7 @@ def test_openai_request_shape_and_settles_cost(ledger):
         "instructions": "You are a Bud.",
         "input": items,
         "tools": FUNCTIONS,
-        "max_output_tokens": 4000,
+        "max_output_tokens": free_output(ledger),
         "stream": False,
         "store": False,
         "include": ["reasoning.encrypted_content"],
@@ -145,7 +151,10 @@ def test_openai_request_shape_and_settles_cost(ledger):
     rows = inference_rows(ledger)
     assert len(rows) == 1
     reserved = math.ceil(
-        ((len(request.content) + 8192) * MODEL["input_rate"] + 4000 * MODEL["output_rate"])
+        (
+            (len(request.content) + 8192) * MODEL["input_rate"]
+            + free_output(ledger) * MODEL["output_rate"]
+        )
         / 1_000_000
     )
     assert rows[0]["amount"] == reserved
@@ -178,7 +187,7 @@ def test_azure_switch_uses_endpoint_key_and_deployment(ledger):
     assert "authorization" not in request.headers
     body = json.loads(request.content)
     assert body["model"] == "bud-gpt"
-    assert body["max_output_tokens"] == 4000 and body["store"] is False
+    assert body["max_output_tokens"] == free_output(ledger) and body["store"] is False
     assert inference_rows(ledger)[0]["actual"] == cost(USAGE, MODEL)
 
 
@@ -195,15 +204,25 @@ def test_budget_denied_propagates_without_call(ledger):
     assert recorder.requests == []
 
 
-def test_task_cost_limit_stops_before_call(ledger):
+def test_task_cost_limit_counts_the_new_reservation(ledger):
     recorder = Recorder()
     model = BudModel(
         config(bud_task_budget_microusd=1000), ledger, transport=httpx.MockTransport(recorder)
     )
     items = [{"role": "user", "content": "Hi"}]
-    model.respond(task(), "You are a Bud.", items, FUNCTIONS)
     with pytest.raises(Denied, match="spending limit"):
-        model.respond(task(), "You are a Bud.", items + [{"role": "user", "content": "x"}], [])
+        model.respond(task(), "You are a Bud.", items, FUNCTIONS)
+    assert recorder.requests == []
+
+    model.config.bud_task_budget_microusd = 10_000_000
+    model.respond(task(), "You are a Bud.", items, FUNCTIONS)
+    first = inference_rows(ledger)[0]
+    # Spent so far plus the next worst case must fit; the next request is slightly larger.
+    model.config.bud_task_budget_microusd = first["actual"] + first["amount"]
+    with pytest.raises(Denied, match="spending limit"):
+        model.respond(
+            task(), "You are a Bud.", items + [{"role": "user", "content": "x"}], FUNCTIONS
+        )
     assert len(recorder.requests) == 1
 
 
@@ -267,3 +286,141 @@ def test_bud_config_reads_environment(monkeypatch):
     assert loaded.bud_task_max_steps == 12
     assert loaded.bud_task_budget_microusd == 150000
     assert loaded.bud_tasks_enabled is False
+
+
+def state_of(store, run_id):
+    with store.engine.connect() as db:
+        return db.execute(text("SELECT state FROM runs WHERE id=:id"), {"id": run_id}).scalar()
+
+
+def test_close_ends_the_run_and_next_turn_opens_a_new_one(ledger):
+    model = BudModel(config(), ledger, transport=httpx.MockTransport(Recorder()))
+    items = [{"role": "user", "content": "Hi"}]
+    model.respond(task(), "You are a Bud.", items, FUNCTIONS)
+    first = inference_rows(ledger)[0]["run_id"]
+
+    model.close(task())
+    assert state_of(ledger, first) == "closed"
+    model.close(task())  # Closing again is harmless.
+
+    model.respond(task(), "You are a Bud.", items, FUNCTIONS)
+    rows = inference_rows(ledger)
+    assert run_count(ledger) == 2 and rows[1]["run_id"] != first
+
+
+def test_expired_run_is_not_reused(ledger):
+    model = BudModel(config(), ledger, transport=httpx.MockTransport(Recorder()))
+    items = [{"role": "user", "content": "Hi"}]
+    model.respond(task(), "You are a Bud.", items, FUNCTIONS)
+    with ledger.engine.begin() as db:
+        db.execute(text("UPDATE runs SET expires=1"))
+
+    model.respond(task(), "You are a Bud.", items, FUNCTIONS)
+    rows = inference_rows(ledger)
+    assert run_count(ledger) == 2 and rows[0]["run_id"] != rows[1]["run_id"]
+
+
+def test_retry_after_failed_call_succeeds(ledger):
+    failing = Recorder(status=503, body={"error": {"message": "busy"}})
+    model = BudModel(config(), ledger, transport=httpx.MockTransport(failing))
+    items = [{"role": "user", "content": "Hi"}]
+    with pytest.raises(Denied, match="unavailable"):
+        model.respond(task(), "You are a Bud.", items, FUNCTIONS)
+
+    model.transport = httpx.MockTransport(Recorder())
+    result = model.respond(task(), "You are a Bud.", items, FUNCTIONS)
+    assert result["text"] == "Looking into it."
+
+
+def test_same_sequence_replays_the_stored_response(ledger):
+    recorder = Recorder()
+    model = BudModel(config(), ledger, transport=httpx.MockTransport(recorder))
+    items = [{"role": "user", "content": "Hi"}]
+    first = model.respond(task(), "You are a Bud.", items, FUNCTIONS, seq=3)
+    again = model.respond(task(), "You are a Bud.", items, FUNCTIONS, seq=3)
+    assert again == first
+    assert len(recorder.requests) == 1
+    assert len(inference_rows(ledger)) == 1
+
+
+def test_parser_error_leaves_no_pending_reservation(ledger):
+    broken = {**RESPONSE, "output": [{"type": "message", "content": 5}]}
+    model = BudModel(config(), ledger, transport=httpx.MockTransport(Recorder(body=broken)))
+    with pytest.raises(Denied, match="unavailable"):
+        model.respond(task(), "You are a Bud.", [{"role": "user", "content": "Hi"}], FUNCTIONS)
+    row = inference_rows(ledger)[0]
+    assert row["state"] != "pending" and row["actual"] == row["amount"]
+
+
+def test_overall_deadline_charges_reservation_and_denies(ledger):
+    def slow(request):
+        time.sleep(1.5)
+        return httpx.Response(200, json=RESPONSE)
+
+    model = BudModel(config(), ledger, transport=httpx.MockTransport(slow))
+    model.config.provider_deadline_seconds = 0.2
+    started = time.monotonic()
+    with pytest.raises(Denied, match="unavailable"):
+        model.respond(task(), "You are a Bud.", [{"role": "user", "content": "Hi"}], FUNCTIONS)
+    assert time.monotonic() - started < 1.2
+    row = inference_rows(ledger)[0]
+    assert row["state"] != "pending" and row["actual"] == row["amount"]
+
+
+def test_output_limit_is_clamped_to_the_plan(ledger, monkeypatch):
+    recorder = Recorder()
+    monkeypatch.setattr(
+        ledger,
+        "run_limits",
+        lambda run: {"input_tokens": 200_000, "output_tokens": 1000, "tools": 64},
+    )
+    model = BudModel(config(), ledger, transport=httpx.MockTransport(recorder))
+    model.respond(task(), "You are a Bud.", [{"role": "user", "content": "Hi"}], FUNCTIONS)
+    request = recorder.requests[0]
+    assert json.loads(request.content)["max_output_tokens"] == 1000
+    expected = math.ceil(
+        ((len(request.content) + 8192) * MODEL["input_rate"] + 1000 * MODEL["output_rate"])
+        / 1_000_000
+    )
+    assert inference_rows(ledger)[0]["amount"] == expected
+
+
+@pytest.mark.parametrize(
+    "transport",
+    [
+        lambda request: httpx.Response(200, json={**RESPONSE, "status": "incomplete"}),
+        lambda request: httpx.Response(200, content=b"{not json"),
+        lambda request: (_ for _ in ()).throw(httpx.ReadTimeout("slow", request=request)),
+    ],
+    ids=["incomplete", "bad-json", "read-timeout"],
+)
+def test_uncertain_results_charge_the_full_reservation(ledger, transport):
+    model = BudModel(config(), ledger, transport=httpx.MockTransport(transport))
+    with pytest.raises(Denied) as error:
+        model.respond(task(), "You are a Bud.", [{"role": "user", "content": "Hi"}], FUNCTIONS)
+    assert str(error.value) == "The AI service is unavailable right now."
+    row = inference_rows(ledger)[0]
+    assert row["state"] == "uncertain" and row["actual"] == row["amount"]
+
+
+def test_create_run_denial_propagates_without_call(ledger):
+    recorder = Recorder()
+    model = BudModel(config(), ledger, transport=httpx.MockTransport(recorder))
+    unfunded = {**task(), "workspace": "no-plan", "billing_workspace": "no-plan"}
+    with pytest.raises(Denied, match="plan"):
+        model.respond(unfunded, "You are a Bud.", [{"role": "user", "content": "Hi"}], FUNCTIONS)
+    assert recorder.requests == []
+
+
+def test_task_cost_limit_spans_closed_runs(ledger):
+    recorder = Recorder()
+    model = BudModel(config(), ledger, transport=httpx.MockTransport(recorder))
+    items = [{"role": "user", "content": "Hi"}]
+    model.respond(task(), "You are a Bud.", items, FUNCTIONS)
+    first = inference_rows(ledger)[0]
+    model.close(task())
+    leased_again = {**task(), "attempts": 5}
+    model.config.bud_task_budget_microusd = first["actual"] + first["amount"] - 1
+    with pytest.raises(Denied, match="spending limit"):
+        model.respond(leased_again, "You are a Bud.", items, FUNCTIONS)
+    assert len(recorder.requests) == 1
