@@ -69,10 +69,31 @@ def input_hash(value):
     return hashlib.sha256(payload.encode()).hexdigest()
 
 
+TASK_COLUMNS = (
+    "id, workspace, dot, assigned_by, parent_id, title, request, state, plan, result, error, "
+    "attempts, lease_owner, lease_until, created, updated, origin, billing_workspace, "
+    "reply_to, retry_after"
+)  # never the conversation, which only conversation() reads
+OPAQUE = "encrypted_content"
+
+
+def _checkable(value):
+    """The value without provider-encrypted reasoning blobs.
+
+    ``encrypted_content`` is opaque base64 the model provider encrypted for itself; it holds
+    nothing readable and can match credential patterns by chance, so it is not checked."""
+    if isinstance(value, dict):
+        return {k: _checkable(v) for k, v in value.items() if k != OPAQUE}
+    if isinstance(value, list):
+        return [_checkable(v) for v in value]
+    return value
+
+
 def _json(value):
     """JSON text for a stored value; credentials are refused, never stored."""
     encoded = json.dumps(value, sort_keys=True, default=str, ensure_ascii=False)
-    if credential_rules(encoded.encode()):
+    checked = json.dumps(_checkable(value), sort_keys=True, default=str, ensure_ascii=False)
+    if credential_rules(checked.encode()):
         raise Denied("Task data cannot contain credentials.")
     return encoded
 
@@ -81,8 +102,6 @@ def _task(row):
     if row is None:
         return None
     task = dict(row)
-    # The model conversation is worker state, read through conversation(), never shown.
-    task.pop("conversation", None)
     for key in ("plan", "result"):
         if task[key] is not None:
             task[key] = json.loads(task[key])
@@ -110,6 +129,8 @@ class TaskStore:
                 db.execute(text("ALTER TABLE bud_tasks ADD COLUMN reply_to TEXT"))
             if "conversation" not in columns:
                 db.execute(text("ALTER TABLE bud_tasks ADD COLUMN conversation TEXT"))
+            if "retry_after" not in columns:
+                db.execute(text("ALTER TABLE bud_tasks ADD COLUMN retry_after BIGINT"))
             steps = {column["name"] for column in inspect(db).get_columns("bud_task_steps")}
             if "input" not in steps:
                 db.execute(text("ALTER TABLE bud_task_steps ADD COLUMN input TEXT"))
@@ -126,7 +147,10 @@ class TaskStore:
     def _get(self, db, task_id, *, lock=False):
         suffix = " FOR UPDATE" if lock and self.postgres else ""
         row = (
-            db.execute(text("SELECT * FROM bud_tasks WHERE id=:id" + suffix), {"id": task_id})
+            db.execute(
+                text(f"SELECT {TASK_COLUMNS} FROM bud_tasks WHERE id=:id" + suffix),
+                {"id": task_id},
+            )
             .mappings()
             .first()
         )
@@ -198,7 +222,7 @@ class TaskStore:
             return self._get(db, task_id)
 
     def listing(self, workspace, user, *, dot=None, limit=50):
-        query = "SELECT * FROM bud_tasks WHERE workspace=:w AND assigned_by=:u"
+        query = f"SELECT {TASK_COLUMNS} FROM bud_tasks WHERE workspace=:w AND assigned_by=:u"
         params = {"w": workspace, "u": user, "limit": max(1, min(int(limit), 200))}
         if dot is not None:
             query += " AND dot=:dot"
@@ -212,12 +236,14 @@ class TaskStore:
         states = ", ".join(f"'{state}'" for state in LEASABLE)
         candidates = (
             f"SELECT id FROM bud_tasks WHERE state IN ({states}) "
-            "AND (lease_until IS NULL OR lease_until<:now) ORDER BY created, id"
+            "AND (lease_until IS NULL OR lease_until<:now) "
+            "AND (retry_after IS NULL OR retry_after<=:now) ORDER BY created, id"
         )
         claim = text(
             "UPDATE bud_tasks SET lease_owner=:worker, lease_until=:until, "
             f"attempts=attempts+1, updated=:now WHERE id=:id AND state IN ({states}) "
-            "AND (lease_until IS NULL OR lease_until<:now)"
+            "AND (lease_until IS NULL OR lease_until<:now) "
+            "AND (retry_after IS NULL OR retry_after<=:now)"
         )
         params = {"worker": worker_id, "until": now + seconds, "now": now}
         with self.store.tx() as db:
@@ -391,6 +417,19 @@ class TaskStore:
             db.execute(
                 text("UPDATE bud_tasks SET conversation=:c, updated=:now WHERE id=:id"),
                 {"id": task_id, "c": stored, "now": self.now()},
+            )
+
+    def defer(self, task_id, until, *, worker_id=None):
+        """Release the task without changing its state; no worker leases it before ``until``."""
+        with self.store.tx() as db:
+            task = self._get(db, task_id, lock=True)
+            self._fence(task, worker_id)
+            db.execute(
+                text(
+                    "UPDATE bud_tasks SET retry_after=:until, lease_owner=NULL, "
+                    "lease_until=NULL, updated=:now WHERE id=:id"
+                ),
+                {"id": task_id, "until": int(until), "now": self.now()},
             )
 
     def approval(self, approval_id):
