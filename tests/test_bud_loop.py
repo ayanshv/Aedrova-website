@@ -819,3 +819,45 @@ def test_write_with_unknown_outcome_is_unconfirmed_never_retried(env):
             assert step["state"] == "failed" and step["summary"] == loop.NOT_CONFIRMED
             assert outputs[0]["output"] == loop.UNCONFIRMED
             assert "Retry" not in outputs[0]["output"]
+
+
+def test_unpostable_reply_ends_the_task_instead_of_asking_the_model_again(env):
+    from aedrova_site.bud_tasks.authority import REFUSALS
+
+    real = env.functions.post_bud_task_reply
+
+    def refuse_once(code):
+        refusals = [Denied(REFUSALS[code])]
+
+        def post(**kwargs):
+            if refusals:
+                raise refusals.pop()
+            return real(**kwargs)
+
+        return post
+
+    for code, state in (("23505", "completed"), ("55000", "failed")):
+        env.functions.post_bud_task_reply = refuse_once(code)
+        model = ScriptedModel(finish("All done."))  # asking again would raise
+        task = env.task()
+        assert run_task(task, env.deps(model), WORKER) == state
+        assert len(model.calls) == 1
+        stored = env.tasks.get(task["id"])
+        if state == "completed":
+            assert stored["result"] == {"report": "All done."}
+            [entry] = [
+                r
+                for r in env.activity.recent(env.workspace, env.user)
+                if r["kind"] == "task_completed" and r["task"] == task["id"]
+            ]
+            assert entry["details"]["note"] == loop.ALREADY_ANSWERED
+        else:
+            assert stored["error"] == REFUSALS["55000"]
+
+    # Bad input is the model's to fix: it is told and may finish again.
+    env.functions.post_bud_task_reply = refuse_once("22023")
+    model = ScriptedModel(finish("A" * 50), finish("Shorter."))
+    task = env.task()
+    assert run_task(task, env.deps(model), WORKER) == "completed"
+    assert len(model.calls) == 2
+    assert env.tasks.get(task["id"])["result"] == {"report": "Shorter."}

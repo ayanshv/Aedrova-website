@@ -17,12 +17,14 @@ APPROVER_ROLES = ("owner", "admin")
 REPLY_LIMIT = 8000
 GONE = "This Bud is no longer available."
 NOT_MEMBER = "You are no longer a member of this workspace."
+QUESTION_GONE = "The question for this reply is no longer available."
+ALREADY_POSTED = "This reply was already posted differently."
 REFUSALS = {
     "42501": NOT_MEMBER,
     "P0002": GONE,
     "22023": "This reply could not be posted. Remove any credentials and keep it shorter.",
-    "55000": "The question for this reply is no longer available.",
-    "23505": "This reply was already posted differently.",
+    "55000": QUESTION_GONE,
+    "23505": ALREADY_POSTED,
 }
 
 
