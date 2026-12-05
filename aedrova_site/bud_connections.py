@@ -10,19 +10,20 @@ from pydantic import BaseModel, Field, SecretStr
 from sqlalchemy import inspect, text
 
 from aedrova_site.bud_providers import CATALOG, ReadProvider, descriptor, validate_resource
+from aedrova_site.bud_tools import actions
 from aedrova_site.store import Denied
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS bud_connections (
  id TEXT PRIMARY KEY, dot TEXT NOT NULL, workspace TEXT NOT NULL, user_id TEXT NOT NULL,
  provider TEXT NOT NULL, resource TEXT NOT NULL, dot_version INTEGER NOT NULL,
  secret TEXT NOT NULL, expires BIGINT NOT NULL, synced BIGINT NOT NULL DEFAULT 0,
- status TEXT NOT NULL DEFAULT 'Connected',
+ status TEXT NOT NULL DEFAULT 'Connected', scopes TEXT NOT NULL DEFAULT '',
  UNIQUE(dot,user_id,provider,resource))"""
 
 
 class BudConnections:
     def __init__(self, dots, *, transport=None):
-        self.dots, self.store = dots, dots.store
+        self.dots, self.store, self.transport = dots, dots.store, transport
         from aedrova_site.research import Research
 
         self.research = Research(dots.config, self.store, dots.identity, transport=transport)
@@ -35,14 +36,17 @@ class BudConnections:
             if self.store.engine.dialect.name == "postgresql":
                 db.execute(text("SELECT pg_advisory_xact_lock(73114012)"))
             db.execute(text(SCHEMA))
-            if "status" not in {
-                column["name"] for column in inspect(db).get_columns("bud_connections")
-            }:
+            columns = {column["name"] for column in inspect(db).get_columns("bud_connections")}
+            if "status" not in columns:
                 db.execute(
                     text(
                         "ALTER TABLE bud_connections ADD COLUMN status "
                         "TEXT NOT NULL DEFAULT 'Connected'"
                     )
+                )
+            if "scopes" not in columns:
+                db.execute(
+                    text("ALTER TABLE bud_connections ADD COLUMN scopes TEXT NOT NULL DEFAULT ''")
                 )
             db.execute(
                 text(
@@ -61,11 +65,13 @@ class BudConnections:
             if key != "github":
                 provider.close()
 
-    def rows(self, dot, user):
+    def rows(self, dot, user, *, prune=True):
+        """prune=False keeps expired grants so callers can explain why a tool is blocked."""
         with self.store.tx() as db:
-            db.execute(
-                text("DELETE FROM bud_connections WHERE expires<:t"), {"t": int(time.time())}
-            )
+            if prune:
+                db.execute(
+                    text("DELETE FROM bud_connections WHERE expires<:t"), {"t": int(time.time())}
+                )
             rows = (
                 db.execute(
                     text(
@@ -90,6 +96,7 @@ class BudConnections:
                 if r["dot_version"] == dot["version"]
                 else "Needs authorization",
                 "tools": CATALOG[r["provider"]][4],
+                "actions": actions(r),
                 "version": r["id"],
             }
             for r in self.rows(dot, user)
@@ -161,9 +168,10 @@ class BudConnections:
             db.execute(
                 text(
                     "INSERT INTO bud_connections(id,dot,workspace,user_id,provider,resource,"
-                    "dot_version,secret,expires) VALUES(:id,:d,:w,:u,:p,:r,:v,:s,:e) "
+                    "dot_version,secret,expires,scopes) VALUES(:id,:d,:w,:u,:p,:r,:v,:s,:e,:sc) "
                     "ON CONFLICT(dot,user_id,provider,resource) DO UPDATE SET "
-                    "id=:id,dot_version=:v,secret=:s,expires=:e,synced=0,status='Connected'"
+                    "id=:id,dot_version=:v,secret=:s,expires=:e,synced=0,status='Connected',"
+                    "scopes=:sc"
                 ),
                 {
                     "id": connection_id,
@@ -177,6 +185,9 @@ class BudConnections:
                         (json.dumps(oauth) if oauth else credential).encode()
                     ).decode(),
                     "e": int(time.time()) + hours * 3600,
+                    "sc": " ".join(
+                        sorted(set(oauth.get("scopes") or ())) if isinstance(oauth, dict) else ()
+                    ),
                 },
             )
         self.dots.audit(dot, user, "connector_authorized:" + provider)

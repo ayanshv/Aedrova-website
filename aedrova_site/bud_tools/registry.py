@@ -1,0 +1,172 @@
+"""Which connected-app tools a Bud can really use, and why the rest are blocked."""
+
+import time
+from collections.abc import Callable
+from dataclasses import dataclass, field
+
+import httpx
+
+from aedrova_site.bud_providers import CATALOG
+from aedrova_site.store import Denied
+
+
+@dataclass(frozen=True)
+class Tool:
+    name: str  # "notion.create_page"
+    provider: str
+    title: str
+    description: str
+    schema: dict  # JSON schema for input
+    effect: str  # "read" | "write"
+    risk: str  # "low" | "consequential"
+    scopes: frozenset[str]
+    run: Callable  # run(client, token, resource, input, key) -> dict
+    verify: Callable | None  # verify(client, token, resource, result) -> bool
+    find: Callable | None  # find(client, token, resource, key) -> dict | None
+
+
+_TOOLS: dict[str, Tool] = {}
+
+
+def register(tool):
+    if tool.effect not in {"read", "write"} or tool.risk not in {"low", "consequential"}:
+        raise ValueError("Unsupported tool effect or risk: " + tool.name)
+    if tool.provider not in CATALOG or not tool.name.startswith(tool.provider + "."):
+        raise ValueError("Tool name must start with its provider: " + tool.name)
+    _TOOLS[tool.name] = tool
+    return tool
+
+
+def tools():
+    return list(_TOOLS.values())
+
+
+def function_name(name):
+    return name.replace(".", "__")
+
+
+def scopes(row):
+    return frozenset((row.get("scopes") or "").split())
+
+
+def actions(row):
+    """ "none" without write tools, "reconnect" when a write tool's scopes were not granted."""
+    writes = [t for t in _TOOLS.values() if t.provider == row["provider"] and t.effect == "write"]
+    if not writes:
+        return "none"
+    return "reconnect" if any(not t.scopes <= scopes(row) for t in writes) else "ready"
+
+
+def _name(provider):
+    return CATALOG[provider][0]
+
+
+def _state(tool, row, dot, now):
+    """Return None when usable, else (reason, fix)."""
+    name = _name(tool.provider)
+    if row["expires"] <= now:
+        return "expired", "Reconnect " + name + " in this Bud's apps"
+    if row["dot_version"] != dot["version"] or row["status"] not in {"Connected", "Error"}:
+        return "needs authorization", "Reconnect " + name + " in this Bud's apps"
+    if not tool.scopes <= scopes(row):
+        return "missing permission", "Reconnect " + name + " to allow actions"
+    return None
+
+
+@dataclass
+class Toolset:
+    connections: object
+    available: list = field(default_factory=list)
+    blocked: list = field(default_factory=list)
+
+    def functions(self):
+        return [
+            {
+                "type": "function",
+                "name": function_name(tool.name),
+                "description": tool.description,
+                "parameters": tool.schema,
+            }
+            for tool, _ in self.available
+        ]
+
+    def resolve(self, name):
+        for tool, row in self.available:
+            if function_name(tool.name) == name:
+                return tool, row
+        raise Denied("This Bud cannot use the selected tool.")
+
+    def client(self):
+        """A fresh HTTP client for one tool call, using the connections' transport."""
+        return httpx.Client(
+            timeout=httpx.Timeout(12, connect=5),
+            follow_redirects=False,
+            trust_env=False,
+            transport=getattr(self.connections, "transport", None),
+        )
+
+
+def toolset(connections, dot, user):
+    """Split every registered tool into available (with its grant row) or blocked."""
+    now = int(time.time())
+    rows = sorted(connections.rows(dot, user, prune=False), key=lambda r: r["resource"])
+    result = Toolset(connections)
+    for tool in _TOOLS.values():
+        candidates = [r for r in rows if r["provider"] == tool.provider]
+        if not candidates:
+            result.blocked.append(
+                {
+                    "name": tool.name,
+                    "provider": tool.provider,
+                    "reason": "not connected",
+                    "fix": "Connect " + _name(tool.provider) + " in this Bud's apps",
+                }
+            )
+            continue
+        states = [(_state(tool, row, dot, now), row) for row in candidates]
+        usable = next((row for state, row in states if state is None), None)
+        if usable is not None:
+            result.available.append((tool, usable))
+            continue
+        reason, fix = states[0][0]
+        result.blocked.append(
+            {"name": tool.name, "provider": tool.provider, "reason": reason, "fix": fix}
+        )
+    return result
+
+
+_TYPES = {
+    "string": lambda v: isinstance(v, str),
+    "integer": lambda v: isinstance(v, int) and not isinstance(v, bool),
+    "number": lambda v: isinstance(v, (int, float)) and not isinstance(v, bool),
+    "boolean": lambda v: isinstance(v, bool),
+    "object": lambda v: isinstance(v, dict),
+    "array": lambda v: isinstance(v, list),
+}
+
+
+def _check(schema, value, path):
+    kind = schema.get("type")
+    if kind and not _TYPES[kind](value):
+        raise Denied("Tool input " + path + " must be " + kind + ".")
+    if "enum" in schema and value not in schema["enum"]:
+        raise Denied("Tool input " + path + " is not an allowed value.")
+    if "maxLength" in schema and isinstance(value, str) and len(value) > schema["maxLength"]:
+        raise Denied("Tool input " + path + " is too long.")
+    if "maximum" in schema and _TYPES["number"](value) and value > schema["maximum"]:
+        raise Denied("Tool input " + path + " is too large.")
+    if kind == "object":
+        properties = schema.get("properties", {})
+        for key in schema.get("required", []):
+            if key not in value:
+                raise Denied("Tool input is missing " + key + ".")
+        for key, item in value.items():
+            if key not in properties:
+                raise Denied("Tool input has an unexpected field " + str(key) + ".")
+            _check(properties[key], item, key)
+
+
+def validate(tool, input):
+    """Check model-supplied input against the tool's schema; raise Denied on mismatch."""
+    _check({"type": "object", **tool.schema}, input, "input")
+    return dict(input)

@@ -634,3 +634,26 @@ def test_supabase_revoked_refresh_not_found_requires_reauthorization(system):
     ))
     with pytest.raises(Denied, match="^Needs authorization$"):
         oauth.token("supabase", refresh="revoked-refresh-private")
+
+
+def test_granted_scopes_are_saved_on_the_connection(system):
+    oauth, dot, user, _ = system
+    oauth.client.close()
+    oauth.client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                200,
+                json={
+                    "access_token": "oauth-access-private",
+                    "refresh_token": "oauth-refresh-private",
+                    "token_type": "bearer",
+                    "expires_in": 3600,
+                    "scope": "file_content:read",
+                },
+            )
+        )
+    )
+    complete(system)
+    [row] = oauth.connections.rows(dot, user)
+    assert row["scopes"] == "file_content:read"
+    assert oauth.connections.listing(dot, user)[0]["actions"] == "none"
