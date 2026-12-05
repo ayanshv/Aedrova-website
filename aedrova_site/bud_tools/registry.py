@@ -1,8 +1,23 @@
-"""Which connected-app tools a Bud can really use, and why the rest are blocked."""
+"""Which connected-app tools a Bud can really use, and why the rest are blocked.
+
+One calling path for every tool, read or write:
+
+    ts = toolset(connections, dot, user, session=..., run_token=...)
+    tool, row = ts.resolve(function_name, arguments)  # picks the grant for "resource"
+    clean = validate(tool, arguments)
+    grant, token, _ = connections.access(row)  # the only place a token is decrypted
+    with ts.client() as client:
+        result = tool.run(client, token, grant["resource"], clean, key)
+
+The tools in a Toolset are bound copies: reads already carry the connections service and
+grant they need, and the "resource" choice (present only when one provider has several
+usable grants) is removed from the input before ``run`` sees it. Rows keep only the
+encrypted secret; tokens exist only for the duration of a call.
+"""
 
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import httpx
 
@@ -80,21 +95,34 @@ class Toolset:
     blocked: list = field(default_factory=list)
 
     def functions(self):
-        return [
-            {
-                "type": "function",
-                "name": function_name(tool.name),
-                "description": tool.description,
-                "parameters": tool.schema,
-            }
-            for tool, _ in self.available
-        ]
+        seen, result = set(), []
+        for tool, _ in self.available:
+            name = function_name(tool.name)
+            if name in seen:
+                continue
+            seen.add(name)
+            result.append(
+                {
+                    "type": "function",
+                    "name": name,
+                    "description": tool.description,
+                    "parameters": tool.schema,
+                }
+            )
+        return result
 
-    def resolve(self, name):
-        for tool, row in self.available:
-            if function_name(tool.name) == name:
+    def resolve(self, name, input=None):
+        """Return (tool, grant row) for a function call; Denied for anything not offered."""
+        matches = [(tool, row) for tool, row in self.available if function_name(tool.name) == name]
+        if not matches:
+            raise Denied("This Bud cannot use the selected tool.")
+        if len(matches) == 1:
+            return matches[0]
+        chosen = input.get("resource") if isinstance(input, dict) else None
+        for tool, row in matches:
+            if row["resource"] == chosen:
                 return tool, row
-        raise Denied("This Bud cannot use the selected tool.")
+        raise Denied("Choose one of this Bud's connected resources.")
 
     def client(self):
         """A fresh HTTP client for one tool call, using the connections' transport."""
@@ -106,10 +134,34 @@ class Toolset:
         )
 
 
-def toolset(connections, dot, user):
-    """Split every registered tool into available (with its grant row) or blocked."""
+def _bind(tool, connections, row, context, resources):
+    run = tool.run
+    if hasattr(run, "bind"):
+        run = run.bind(connections, row, context)
+    if len(resources) < 2:
+        return replace(tool, run=run)
+    schema = {
+        **tool.schema,
+        "properties": {
+            **tool.schema.get("properties", {}),
+            "resource": {"type": "string", "enum": resources},
+        },
+        "required": [*tool.schema.get("required", []), "resource"],
+    }
+
+    def chosen(client, token, resource, input, key):
+        return run(
+            client, token, resource, {k: v for k, v in input.items() if k != "resource"}, key
+        )
+
+    return replace(tool, schema=schema, run=chosen)
+
+
+def toolset(connections, dot, user, *, session=None, run_token=None):
+    """Split every registered tool into available (bound to its grant) or blocked."""
     now = int(time.time())
     rows = sorted(connections.rows(dot, user, prune=False), key=lambda r: r["resource"])
+    context = {"session": session, "run_token": run_token}
     result = Toolset(connections)
     for tool in _TOOLS.values():
         candidates = [r for r in rows if r["provider"] == tool.provider]
@@ -124,9 +176,11 @@ def toolset(connections, dot, user):
             )
             continue
         states = [(_state(tool, row, dot, now), row) for row in candidates]
-        usable = next((row for state, row in states if state is None), None)
-        if usable is not None:
-            result.available.append((tool, usable))
+        usable = [row for state, row in states if state is None]
+        if usable:
+            resources = [row["resource"] for row in usable]
+            for row in usable:
+                result.available.append((_bind(tool, connections, row, context, resources), row))
             continue
         reason, fix = states[0][0]
         result.blocked.append(

@@ -21,6 +21,14 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS bud_connections (
  UNIQUE(dot,user_id,provider,resource))"""
 
 
+def granted_scopes(oauth):
+    """Sorted scopes from an OAuth envelope; a string may be space or comma separated."""
+    value = oauth.get("scopes") if isinstance(oauth, dict) else None
+    if isinstance(value, str):
+        value = value.replace(",", " ").split()
+    return sorted({str(item) for item in value or () if str(item).strip()})
+
+
 class BudConnections:
     def __init__(self, dots, *, transport=None):
         self.dots, self.store, self.transport = dots, dots.store, transport
@@ -185,9 +193,7 @@ class BudConnections:
                         (json.dumps(oauth) if oauth else credential).encode()
                     ).decode(),
                     "e": int(time.time()) + hours * 3600,
-                    "sc": " ".join(
-                        sorted(set(oauth.get("scopes") or ())) if isinstance(oauth, dict) else ()
-                    ),
+                    "sc": " ".join(granted_scopes(oauth)),
                 },
             )
         self.dots.audit(dot, user, "connector_authorized:" + provider)
