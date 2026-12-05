@@ -1,0 +1,136 @@
+from uuid import uuid4
+
+import pytest
+from cryptography.fernet import Fernet
+
+from aedrova_site.bud_tasks.store import STATES, TaskStore
+from aedrova_site.store import Denied, Store
+
+
+class Clock:
+    def __init__(self, now=1_800_000_000.0):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture
+def tasks(tmp_path):
+    store = Store(f"sqlite:///{tmp_path / 'tasks.db'}", Fernet.generate_key().decode())
+    clock = Clock()
+    task_store = TaskStore(store, clock=clock)
+    task_store.clock_ref = clock
+    return task_store
+
+
+def new_task(tasks, assigned_by=None, workspace=None, dot=None):
+    workspace = workspace or str(uuid4())
+    return tasks.create(
+        workspace,
+        dot or str(uuid4()),
+        assigned_by or str(uuid4()),
+        "Summarize open issues",
+        title="Issue summary",
+        billing_workspace=workspace,
+    )
+
+
+def test_create_starts_assigned_and_lists_for_assigner(tasks):
+    workspace, user, other = str(uuid4()), str(uuid4()), str(uuid4())
+    task = new_task(tasks, assigned_by=user, workspace=workspace)
+    assert task["state"] == "assigned"
+    assert task["origin"] == "chat"
+    assert task["title"] == "Issue summary"
+    assert task["billing_workspace"] == workspace
+    assert tasks.get(task["id"])["request"] == "Summarize open issues"
+    new_task(tasks, assigned_by=other, workspace=workspace)
+    listed = tasks.listing(workspace, user)
+    assert [row["id"] for row in listed] == [task["id"]]
+    assert tasks.listing(workspace, user, dot=str(uuid4())) == []
+    assert [r["id"] for r in tasks.listing(workspace, user, dot=task["dot"])] == [task["id"]]
+    assert "assigned" in STATES and "cancelled" in STATES
+
+
+def test_illegal_transition_rejected(tasks):
+    task = new_task(tasks)
+    tasks.transition(task["id"], "running")
+    tasks.transition(task["id"], "completed", result={"summary": "Done"})
+    done = tasks.get(task["id"])
+    assert done["state"] == "completed"
+    assert done["result"] == {"summary": "Done"}
+    with pytest.raises(ValueError):
+        tasks.transition(task["id"], "running")
+    with pytest.raises(ValueError):
+        tasks.transition(task["id"], "not-a-state")
+
+
+def test_lease_is_exclusive_and_expires(tasks):
+    task = new_task(tasks)
+    leased = tasks.lease("worker-a", seconds=120)
+    assert leased["id"] == task["id"]
+    assert leased["attempts"] == 1
+    assert tasks.lease("worker-b", seconds=120) is None
+    tasks.renew(task["id"], "worker-a", seconds=120)
+    with pytest.raises(ValueError):
+        tasks.renew(task["id"], "worker-b")
+    tasks.clock_ref.now += 121
+    again = tasks.lease("worker-b", seconds=120)
+    assert again["id"] == task["id"]
+    assert again["attempts"] == 2
+    tasks.release(task["id"], "worker-b")
+    assert tasks.lease("worker-c")["id"] == task["id"]
+
+
+def test_lease_skips_unleasable_states(tasks):
+    task = new_task(tasks)
+    tasks.transition(task["id"], "running")
+    tasks.request_approval(task["id"], 1, "Close issue #4")
+    assert tasks.lease("worker-a") is None
+
+
+def test_step_idempotency_key_is_stable(tasks):
+    task = new_task(tasks)
+    first = tasks.start_step(task["id"], "github.issues.close", {"number": 4})
+    assert first["idempotency_key"] == f"{task['id']}:1"
+    assert first["state"] == "started"
+    assert first["input_hash"] == tasks.start_step(task["id"], "x", {"number": 4})["input_hash"]
+    tasks.finish_step(first["id"], "done", external_ref="issue/4", summary="Closed #4")
+    second = tasks.steps(task["id"])[1]
+    assert second["idempotency_key"] == f"{task['id']}:2"
+    assert tasks.open_step(task["id"])["id"] == second["id"]
+    tasks.finish_step(second["id"], "failed")
+    assert tasks.open_step(task["id"]) is None
+    assert tasks.steps(task["id"])[0]["external_ref"] == "issue/4"
+    with pytest.raises(ValueError):
+        tasks.finish_step(first["id"], "done")
+
+
+def test_approval_round_trip(tasks):
+    task = new_task(tasks)
+    tasks.transition(task["id"], "running")
+    approval = tasks.request_approval(task["id"], 1, "Refund $20 to the customer")
+    assert approval["state"] == "pending"
+    assert tasks.get(task["id"])["state"] == "awaiting_approval"
+    assert tasks.pending_approval(task["id"])["id"] == approval["id"]
+    decider = str(uuid4())
+    tasks.decide(approval["id"], decider, True)
+    assert tasks.get(task["id"])["state"] == "running"
+    assert tasks.pending_approval(task["id"]) is None
+    with pytest.raises(ValueError):
+        tasks.decide(approval["id"], decider, True)
+    rejected = tasks.request_approval(task["id"], 2, "Publish the post")
+    tasks.decide(rejected["id"], decider, False)
+    assert tasks.get(task["id"])["state"] == "running"
+
+
+def test_cancel_only_by_assigner_or_admin_flag(tasks):
+    user = str(uuid4())
+    task = new_task(tasks, assigned_by=user)
+    with pytest.raises(Denied):
+        tasks.cancel(task["id"], str(uuid4()))
+    tasks.cancel(task["id"], user)
+    assert tasks.get(task["id"])["state"] == "cancelled"
+    other = new_task(tasks)
+    tasks.cancel(other["id"], str(uuid4()), is_admin=True)
+    assert tasks.get(other["id"])["state"] == "cancelled"
