@@ -930,16 +930,31 @@ class Store:
             )
         return dict(row) if row else None
 
-    def run_spend(self, run_id):
-        """Settled charges plus pending reservations for one run, in micro-USD."""
+    def run_spend(self, run_ids):
+        """Settled charges plus pending reservations across runs, in micro-USD."""
+        run_ids = list(run_ids)
+        if not run_ids:
+            return 0
+        names = {f"r{i}": run_id for i, run_id in enumerate(run_ids)}
         with self.tx(write=False) as db:
             return int(
                 db.execute(
                     text(
                         "SELECT COALESCE(SUM(CASE WHEN state='pending' THEN amount "
-                        "ELSE COALESCE(actual, amount) END),0) FROM inference WHERE run_id=:id"
+                        "ELSE COALESCE(actual, amount) END),0) FROM inference WHERE run_id IN ("
+                        + ",".join(":" + name for name in names)
+                        + ")"
                     ),
-                    {"id": run_id},
+                    names,
+                ).scalar()
+            )
+
+    def run_calls(self, run_id):
+        """How many model requests this run has reserved, whatever their outcome."""
+        with self.tx(write=False) as db:
+            return int(
+                db.execute(
+                    text("SELECT count(*) FROM inference WHERE run_id=:id"), {"id": run_id}
                 ).scalar()
             )
 
