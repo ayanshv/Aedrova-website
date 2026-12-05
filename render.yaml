@@ -54,6 +54,8 @@ services:
         value: "false"
       - key: AEDROVA_STRIPE_TEST_MODE
         value: "false"
+      - key: AEDROVA_BUD_TASKS_ENABLED
+        value: "false"
   - type: worker
     name: aedrova-bud-worker
     runtime: docker

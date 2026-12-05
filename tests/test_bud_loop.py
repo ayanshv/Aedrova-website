@@ -525,9 +525,24 @@ def test_unexpected_error_fails_with_plain_message(env, caplog):
     task = env.task()
     assert run_task(task, env.deps(model), WORKER) == "failed"
     assert env.tasks.get(task["id"])["error"] == "Something went wrong while running this task."
-    assert any("internal detail" in (r.exc_text or "") for r in caplog.records) or any(
-        r.exc_info for r in caplog.records
-    )
+    lines = [r for r in caplog.records if r.name == loop.LOG.name]
+    assert any(task["id"] in r.getMessage() and "RuntimeError" in r.getMessage() for r in lines)
+    assert all("internal detail" not in r.getMessage() for r in caplog.records)
+    assert all(r.exc_info is None and not r.exc_text for r in caplog.records)
+
+
+def test_unexpected_close_error_logs_only_the_type(env, caplog):
+    class Model(ScriptedModel):
+        def close(self, task):
+            raise RuntimeError("close detail with secret")
+
+    def broken():
+        raise RuntimeError("internal detail")
+
+    task = env.task()
+    assert run_task(task, env.deps(Model(broken)), WORKER) == "failed"
+    assert all("detail" not in r.getMessage() for r in caplog.records)
+    assert all(r.exc_info is None and not r.exc_text for r in caplog.records)
 
 
 def test_bad_tool_input_goes_back_to_the_model(env):

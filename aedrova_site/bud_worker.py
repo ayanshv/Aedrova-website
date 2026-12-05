@@ -84,7 +84,10 @@ def _renew(deps, task_id, worker, done, every):
 
 
 def run_once(deps, worker, *, renew_every=RENEW_EVERY):
-    """Lease and run at most one task. Returns False when there was nothing to do."""
+    """Lease and run at most one task. Returns False when there was nothing to do.
+
+    An unexpected error from the loop is re-raised after the lease is released.
+    """
     task = deps.tasks.lease(worker, seconds=LEASE_SECONDS)
     if task is None:
         return False
@@ -94,11 +97,11 @@ def run_once(deps, worker, *, renew_every=RENEW_EVERY):
         target=_renew, args=(deps, task_id, worker, done, renew_every), daemon=True
     )
     renewer.start()
-    state = "error"
     try:
         state = run_task(task, deps, worker)
-    except Exception as error:  # run_task handles its own errors; this keeps the worker alive
-        LOG.error("Bud task %s: stopped by %s", task_id, type(error).__name__)
+    except Exception as error:  # run_task handles its own errors; serve() backs off on this
+        LOG.error("Bud task %s: error (%s)", task_id, type(error).__name__)
+        raise
     finally:
         done.set()
         renewer.join()
@@ -115,8 +118,8 @@ def serve(deps, worker, stop, *, idle=IDLE_SECONDS):
     while not stop.is_set():
         try:
             busy = run_once(deps, worker)
-        except Exception as error:  # leasing failed, for example during a database outage
-            LOG.warning("Bud worker could not lease a task (%s)", type(error).__name__)
+        except Exception as error:  # a database outage or a crashed task: back off, then retry
+            LOG.warning("Bud worker paused after an error (%s)", type(error).__name__)
             busy = False
         if not busy:
             stop.wait(idle)
