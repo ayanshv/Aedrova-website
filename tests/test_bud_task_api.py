@@ -17,7 +17,6 @@ HIDDEN = (
     "lease_owner",
     "lease_until",
     "billing_workspace",
-    "reply_to",
     "retry_after",
     "attempts",
 )
@@ -137,6 +136,53 @@ def test_create_and_read_own_task(env):
     assert cancelled.status_code == 200 and cancelled.json()["task"]["state"] == "cancelled"
     again = call(e, "POST", f"/api/buds/tasks/{untitled['id']}/cancel", e.owner)
     assert again.status_code == 409 and again.json()["error"]
+
+
+def test_one_task_per_question_until_it_ends_without_an_answer(env):
+    e = env
+    question = str(uuid4())
+    first = assign(e, question=question)
+    assert first.status_code == 200
+    task = first.json()["task"]
+    assert task["reply_to"] == question
+    again = assign(e, question=question, request="Summarize the open pull requests again")
+    assert again.status_code == 200 and again.json()["task"]["id"] == task["id"]
+    assert [t["id"] for t in e.tasks.listing(e.workspace, e.owner)] == [task["id"]]
+    assigned = [r for r in e.activity.recent(e.workspace, e.owner) if r["kind"] == "task_assigned"]
+    assert len(assigned) == 1
+    # Another person asking about the same message id, or another question, gets its own task.
+    other = assign(e, question=str(uuid4())).json()["task"]
+    assert other["id"] != task["id"]
+
+    # A task waiting for approval is still the one for this question.
+    worker = "w1"
+    while (leased := e.tasks.lease(worker)) and leased["id"] != task["id"]:
+        worker += "+"
+    e.tasks.transition(task["id"], "running", worker_id=worker)
+    e.tasks.request_approval(task["id"], 1, "Open a pull request", worker_id=worker)
+    assert assign(e, question=question).json()["task"]["id"] == task["id"]
+
+    # Failed, cancelled or blocked: the question may be asked again as a new task.
+    for end in ("cancelled", "failed", "blocked"):
+        current = assign(e, question=question).json()["task"]
+        if end == "cancelled":
+            assert current["id"] == task["id"]
+            e.tasks.cancel(current["id"], e.owner)
+        else:
+            assert current["state"] == "assigned"
+            e.tasks.transition(current["id"], end, error="Stopped")
+        fresh = assign(e, question=question).json()["task"]
+        assert fresh["id"] != current["id"] and fresh["state"] == "assigned"
+        e.tasks.cancel(fresh["id"], e.owner)
+
+    # A completed task already answered the question: it is returned, never repeated.
+    done = assign(e, question=question).json()["task"]
+    e.tasks.transition(done["id"], "planning")
+    e.tasks.transition(done["id"], "completed", result={"report": "Done."})
+    repeat = assign(e, question=question)
+    assert repeat.status_code == 200
+    assert repeat.json()["task"]["id"] == done["id"]
+    assert repeat.json()["task"]["state"] == "completed"
 
 
 def test_create_validates_input_and_membership(env):
