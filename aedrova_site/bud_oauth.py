@@ -376,6 +376,13 @@ class BudOAuth:
                 "access": access,
                 "refresh": refresh_token,
                 "token_expires": int(time.time()) + seconds,
+                "scopes": sorted(
+                    set(
+                        scope.replace(",", " ").split()
+                        if isinstance(scope, str)
+                        else map(str, scope if isinstance(scope, list) else ())
+                    )
+                ),
             }
         except Denied:
             raise
