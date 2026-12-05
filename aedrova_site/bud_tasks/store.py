@@ -34,6 +34,11 @@ TRANSITIONS = {
 ORIGINS = ("chat", "monitor", "handoff", "delegation")
 STEP_STATES = ("started", "done", "failed")
 
+
+class LeaseLost(Exception):
+    """The calling worker no longer holds the task lease; it must stop work on the task."""
+
+
 SCHEMA = [
     """CREATE TABLE IF NOT EXISTS bud_tasks (
         id TEXT PRIMARY KEY, workspace TEXT NOT NULL, dot TEXT NOT NULL,
@@ -100,6 +105,12 @@ class TaskStore:
             raise LookupError("That task no longer exists.")
         return _task(row)
 
+    def _fence(self, task, worker_id):
+        if worker_id is None:
+            return
+        if task["lease_owner"] != worker_id or (task["lease_until"] or 0) < self.now():
+            raise LeaseLost("This worker no longer holds the task lease.")
+
     def _move(self, db, task, state, **fields):
         if state not in STATES:
             raise ValueError(f"Unknown task state: {state}")
@@ -107,7 +118,7 @@ class TaskStore:
             raise ValueError(f"A task cannot move from {task['state']} to {state}.")
         values = {"id": task["id"], "state": state, "updated": self.now(), **fields}
         assignments = ", ".join(f"{key}=:{key}" for key in values if key != "id")
-        if state in TERMINAL:
+        if state not in LEASABLE:
             assignments += ", lease_owner=NULL, lease_until=NULL"
         db.execute(text(f"UPDATE bud_tasks SET {assignments} WHERE id=:id"), values)
 
@@ -201,7 +212,7 @@ class TaskStore:
                 {"id": task_id, "worker": worker_id, "until": now + seconds, "now": now},
             ).rowcount
         if changed != 1:
-            raise ValueError("This worker no longer holds the task lease.")
+            raise LeaseLost("This worker no longer holds the task lease.")
 
     def release(self, task_id, worker_id):
         with self.store.tx() as db:
@@ -213,19 +224,24 @@ class TaskStore:
                 {"id": task_id, "worker": worker_id, "now": self.now()},
             )
 
-    def transition(self, task_id, state, *, result=None, error=None):
+    def transition(self, task_id, state, *, result=None, error=None, worker_id=None):
         fields = {}
         if result is not None:
             fields["result"] = json.dumps(result)
         if error is not None:
             fields["error"] = str(error)
         with self.store.tx() as db:
-            self._move(db, self._get(db, task_id, lock=True), state, **fields)
+            task = self._get(db, task_id, lock=True)
+            self._fence(task, worker_id)
+            self._move(db, task, state, **fields)
 
-    def start_step(self, task_id, tool, input):
+    def start_step(self, task_id, tool, input, *, worker_id=None):
         now = self.now()
         with self.store.tx() as db:
-            self._get(db, task_id, lock=True)
+            task = self._get(db, task_id, lock=True)
+            self._fence(task, worker_id)
+            if task["state"] not in LEASABLE:
+                raise ValueError(f"A {task['state']} task cannot start a step.")
             seq = (
                 db.scalar(
                     text("SELECT MAX(seq) FROM bud_task_steps WHERE task=:task"),
@@ -260,10 +276,15 @@ class TaskStore:
         )
         return dict(row) if row else None
 
-    def finish_step(self, step_id, state, *, external_ref=None, summary=""):
+    def finish_step(self, step_id, state, *, external_ref=None, summary="", worker_id=None):
         if state not in ("done", "failed"):
             raise ValueError(f"A step can only finish as done or failed, not {state}.")
         with self.store.tx() as db:
+            if worker_id is not None:
+                step = self._step(db, step_id)
+                if step is None:
+                    raise LookupError("That step no longer exists.")
+                self._fence(self._get(db, step["task"], lock=True), worker_id)
             changed = db.execute(
                 text(
                     "UPDATE bud_task_steps SET state=:state, external_ref=:ref, "
@@ -316,10 +337,12 @@ class TaskStore:
             raise LookupError("That approval no longer exists.")
         return dict(row)
 
-    def request_approval(self, task_id, step_seq, preview):
+    def request_approval(self, task_id, step_seq, preview, *, worker_id=None):
         approval_id = str(uuid4())
         with self.store.tx() as db:
-            self._move(db, self._get(db, task_id, lock=True), "awaiting_approval")
+            task = self._get(db, task_id, lock=True)
+            self._fence(task, worker_id)
+            self._move(db, task, "awaiting_approval")
             db.execute(
                 text(
                     "INSERT INTO bud_approvals (id, task, step, preview, state, created) "
@@ -337,10 +360,11 @@ class TaskStore:
 
     def decide(self, approval_id, user, approve: bool):
         with self.store.tx() as db:
+            # Lock order is task, then approval, the same as cancel, so they cannot deadlock.
+            task = self._get(db, self._approval(db, approval_id)["task"], lock=True)
             approval = self._approval(db, approval_id, lock=True)
             if approval["state"] != "pending":
                 raise ValueError("This approval was already decided.")
-            task = self._get(db, approval["task"], lock=True)
             db.execute(
                 text(
                     "UPDATE bud_approvals SET state=:state, decided_by=:user, decided=:now "
