@@ -5,7 +5,7 @@ import json
 import time
 from uuid import uuid4
 
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 
 from aedrova_site.store import Denied
 
@@ -86,6 +86,9 @@ class TaskStore:
                 db.execute(text("SELECT pg_advisory_xact_lock(73114011)"))
             for statement in SCHEMA:
                 db.execute(text(statement))
+            columns = {column["name"] for column in inspect(db).get_columns("bud_tasks")}
+            if "reply_to" not in columns:
+                db.execute(text("ALTER TABLE bud_tasks ADD COLUMN reply_to TEXT"))
 
     @property
     def postgres(self):
@@ -133,6 +136,7 @@ class TaskStore:
         origin="chat",
         parent_id=None,
         billing_workspace,
+        reply_to=None,
     ):
         if origin not in ORIGINS:
             raise ValueError(f"Unknown task origin: {origin}")
@@ -147,6 +151,7 @@ class TaskStore:
             request=request,
             origin=origin,
             billing_workspace=billing_workspace,
+            reply_to=reply_to,
             created=now,
             updated=now,
         )
@@ -154,9 +159,9 @@ class TaskStore:
             db.execute(
                 text(
                     "INSERT INTO bud_tasks (id, workspace, dot, assigned_by, parent_id, title, "
-                    "request, origin, billing_workspace, created, updated) VALUES (:id, "
-                    ":workspace, :dot, :assigned_by, :parent_id, :title, :request, :origin, "
-                    ":billing_workspace, :created, :updated)"
+                    "request, origin, billing_workspace, reply_to, created, updated) VALUES "
+                    "(:id, :workspace, :dot, :assigned_by, :parent_id, :title, :request, "
+                    ":origin, :billing_workspace, :reply_to, :created, :updated)"
                 ),
                 values,
             )
