@@ -54,3 +54,46 @@ services:
         value: "false"
       - key: AEDROVA_STRIPE_TEST_MODE
         value: "false"
+  - type: worker
+    name: aedrova-bud-worker
+    runtime: docker
+    branch: main
+    plan: starter
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    dockerCommand: python -m aedrova_site.bud_worker
+    autoDeployTrigger: checksPass
+    maxShutdownDelaySeconds: 300
+    envVars:
+      - key: AEDROVA_ORIGIN
+        value: https://aedrova.com
+      - key: AEDROVA_WAITLIST_ONLY
+        value: "true"
+      - key: AEDROVA_PRODUCTION
+        value: "true"
+      - key: AEDROVA_APPLE_LOGIN_ENABLED
+        value: "true"
+      - key: AEDROVA_SUPABASE_DATABASE
+        value: "true"
+      - key: AEDROVA_DB_POOL_SIZE
+        value: "2"
+      - key: AEDROVA_DB_MAX_OVERFLOW
+        value: "1"
+      - key: AEDROVA_DATABASE
+        sync: false
+      - key: AEDROVA_ENCRYPTION_KEY
+        sync: false
+      - key: AEDROVA_CHECKOUT_ENABLED
+        value: "false"
+      - key: AEDROVA_GATEWAY_ENABLED
+        value: "false"
+      - key: AEDROVA_MEETINGS_ENABLED
+        value: "false"
+      - key: AEDROVA_RELEASE_READY
+        value: "false"
+      - key: AEDROVA_LEGAL_READY
+        value: "false"
+      - key: AEDROVA_STRIPE_TEST_MODE
+        value: "false"
+      - key: AEDROVA_BUD_TASKS_ENABLED
+        value: "false"
