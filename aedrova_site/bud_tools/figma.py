@@ -65,7 +65,7 @@ def verify(client, token, resource, result):
     )
 
 
-def find(client, token, resource, key):
+def find(client, token, resource, key, input=None):
     for row in _comments(client, token, resource):
         if _marked(row.get("message"), key):
             return _result(row, resource, key)

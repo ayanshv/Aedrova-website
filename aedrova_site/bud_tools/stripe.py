@@ -4,13 +4,16 @@ The host is fixed and the account is the grant's: the Stripe App token can act o
 account that installed it. Every POST carries ``Idempotency-Key`` (the worker's key, or a
 per-item key derived from it), so a repeated call within Stripe's 24-hour window returns the
 original object instead of acting twice. Every object also carries ``metadata[aedrova_key]``;
-``find`` lists the newest objects and matches that metadata, because Stripe search is not
-available for coupons or refunds and lags behind writes for invoices. Amounts are integers in
-the currency's smallest unit. All three actions move or promise money, so all are
-consequential.
+``find`` pages through a narrow list (one payment's refunds, one customer's invoices, the
+newest coupons) and matches that metadata, because Stripe search is not available for coupons
+or refunds and lags behind writes for invoices. A draft invoice also records the total and
+item count it should reach, so an invoice left half-built by a crash never verifies as done.
+Amounts are integers in the currency's smallest unit. All three actions move or promise
+money, so all are consequential.
 """
 
 import re
+from urllib.parse import urlencode
 
 from aedrova_site.bud_providers import validate_resource
 from aedrova_site.bud_tools.http import checked_key, send
@@ -20,6 +23,7 @@ from aedrova_site.store import Denied
 API = "https://api.stripe.com/v1"
 WRITE = frozenset({"aedrova:write"})
 SCAN = 100
+PAGES = 10
 AMOUNT = {
     "type": "integer",
     "minimum": 1,
@@ -84,13 +88,21 @@ def _marked(row, key):
     return isinstance(metadata, dict) and metadata.get("aedrova_key") == key
 
 
-def _find(client, token, resource, key, path, result):
+def _find(client, token, resource, key, path, result, params=None):
+    """Page through a list, newest first, for the object carrying this key."""
     _account(resource)
     checked_key(key)
-    rows = _get(client, token, path + "?limit=" + str(SCAN)).get("data")
-    for row in rows if isinstance(rows, list) else ():
-        if _marked(row, key) and IDS["object"].fullmatch(str(row.get("id", ""))):
-            return result(row, key)
+    after = None
+    for _ in range(PAGES):
+        query = {**(params or {}), "limit": SCAN, **({"starting_after": after} if after else {})}
+        page = _get(client, token, path + "?" + urlencode(query))
+        rows = page.get("data") if isinstance(page.get("data"), list) else []
+        for row in rows:
+            if _marked(row, key) and IDS["object"].fullmatch(str(row.get("id", ""))):
+                return result(row, key)
+        if page.get("has_more") is not True or not rows:
+            return None
+        after = _id("object", rows[-1].get("id") if isinstance(rows[-1], dict) else None)
     return None
 
 
@@ -142,11 +154,19 @@ def verify_coupon(client, token, resource, result):
     )
 
 
-def find_coupon(client, token, resource, key):
+def find_coupon(client, token, resource, key, input=None):
     return _find(client, token, resource, key, "/coupons", _coupon_result)
 
 
 # ---------------------------------------------------------------- create_invoice_draft
+
+
+def _expected(row, field):
+    """The total or item count recorded on the invoice when it was created."""
+    value = (row.get("metadata") or {}).get("aedrova_" + field)
+    if not isinstance(value, str) or not value.isdigit():
+        raise Denied("Unsupported Stripe response.")
+    return int(value)
 
 
 def _invoice_result(row, key):
@@ -154,7 +174,8 @@ def _invoice_result(row, key):
         "id": str(row["id"]),
         "customer": row.get("customer"),
         "currency": row.get("currency"),
-        "total": row.get("subtotal"),
+        "total": _expected(row, "total"),
+        "items": _expected(row, "items"),
         "status": row.get("status"),
         "url": "https://dashboard.stripe.com/invoices/" + str(row["id"]),
         "key": key,
@@ -168,6 +189,7 @@ def create_invoice_draft(client, token, resource, input, key):
     currency = _currency(input["currency"])
     if not input["items"]:
         raise Denied("Add at least one invoice item.")
+    total = sum(item["amount"] for item in input["items"])
     invoice = _post(
         client,
         token,
@@ -178,6 +200,8 @@ def create_invoice_draft(client, token, resource, input, key):
             "auto_advance": "false",  # stays a draft; nothing is sent or charged
             "pending_invoice_items_behavior": "exclude",
             "metadata[aedrova_key]": key,
+            "metadata[aedrova_total]": str(total),
+            "metadata[aedrova_items]": str(len(input["items"])),
         },
         key,
     )
@@ -200,23 +224,36 @@ def create_invoice_draft(client, token, resource, input, key):
         **_invoice_result(invoice, key),
         "customer": customer,
         "currency": currency,
-        "total": sum(item["amount"] for item in input["items"]),
+        "total": total,
+        "items": len(input["items"]),
         "status": "draft",
     }
 
 
 def verify_invoice(client, token, resource, result):
-    row = _get(client, token, "/invoices/" + _id("object", result["id"]))
-    return (
+    """Done only when every item landed: the subtotal and line count match the record."""
+    path = "/invoices/" + _id("object", result["id"])
+    row = _get(client, token, path)
+    if not (
         _marked(row, result["key"])
         and row.get("status") == "draft"
         and row.get("customer") == result["customer"]
         and row.get("subtotal") == result["total"]
+        and _expected(row, "total") == result["total"]
+        and _expected(row, "items") == result["items"]
+    ):
+        return False
+    lines = _get(client, token, path + "/lines?limit=" + str(SCAN))
+    data = lines.get("data")
+    return (
+        lines.get("has_more") is False and isinstance(data, list) and len(data) == result["items"]
     )
 
 
-def find_invoice(client, token, resource, key):
-    return _find(client, token, resource, key, "/invoices", _invoice_result)
+def find_invoice(client, token, resource, key, input=None):
+    customer = (input or {}).get("customer")
+    params = {"customer": _id("customer", customer)} if customer else None
+    return _find(client, token, resource, key, "/invoices", _invoice_result, params)
 
 
 # ---------------------------------------------------------------- refund
@@ -255,8 +292,13 @@ def verify_refund(client, token, resource, result):
     )
 
 
-def find_refund(client, token, resource, key):
-    return _find(client, token, resource, key, "/refunds", _refund_result)
+def find_refund(client, token, resource, key, input=None):
+    """Search only the refunds of the payment being refunded."""
+    payment = (input or {}).get("payment_intent")
+    if not payment:
+        raise Denied("Finding an earlier refund needs its payment.")
+    params = {"payment_intent": _id("payment_intent", payment)}
+    return _find(client, token, resource, key, "/refunds", _refund_result, params)
 
 
 def _tool(name, title, description, properties, required, run, verify, find):

@@ -593,6 +593,7 @@ def test_every_write_tool_scope_has_a_connect_path():
         notion_bud_writes=True,
         stripe_bud_writes=True,
         vercel_bud_writes=True,
+        figma_bud_writes=True,
     )
     for write in (t for t in tools() if t.effect == "write"):
         grantable = write.scopes <= grantable_scopes(enabled, write.provider)

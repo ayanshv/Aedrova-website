@@ -38,8 +38,16 @@ def connections(system):
 
 @pytest.fixture
 def isolated(monkeypatch):
-    """Register test-only tools without leaking them into the module registry."""
-    monkeypatch.setattr(registry, "_TOOLS", dict(registry._TOOLS))
+    """Register test-only tools without leaking them into the module registry.
+
+    Test write tools use Figma as an ungated stand-in provider, so Figma's real comment tool
+    and its write flag are set aside here."""
+    monkeypatch.setattr(
+        registry, "_TOOLS", {k: v for k, v in registry._TOOLS.items() if k != "figma.comment"}
+    )
+    monkeypatch.setattr(
+        registry, "WRITE_FLAGS", {k: v for k, v in registry.WRITE_FLAGS.items() if k != "figma"}
+    )
 
 
 def connect_figma(service, dot, resource="fileKey123"):
@@ -333,7 +341,6 @@ def test_validate_rejects_extra_and_wrong_types():
 
 def test_listing_reports_reconnect_for_missing_write_scopes(connections, isolated):
     service, dot, user = connections
-    registry._TOOLS.pop("figma.comment")  # measure only the test tool below
     connect_figma(service, dot)
     assert service.listing(dot, user)[0]["actions"] == "none"
     register(write_tool())

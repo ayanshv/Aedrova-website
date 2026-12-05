@@ -18,13 +18,13 @@ from sqlalchemy import text
 
 from aedrova_site.bud_discovery import PICKERS, resources
 from aedrova_site.bud_providers import validate_resource
-from aedrova_site.bud_tools.registry import WRITE_FLAGS
+from aedrova_site.bud_tools.scopes import REQUESTED, WRITE_SCOPE, grantable_scopes, requested
 from aedrova_site.connection_confirmation import TEMPLATES, confirmation
 from aedrova_site.social.providers import BufferAdapter
 from aedrova_site.store import Denied
 
 PROVIDERS = {
-    "buffer": (BufferAdapter.AUTHORIZE, BufferAdapter.TOKEN, BufferAdapter.SCOPES),
+    "buffer": (BufferAdapter.AUTHORIZE, BufferAdapter.TOKEN, REQUESTED["buffer"]),
     "stripe": (
         "https://marketplace.stripe.com/oauth/v2/authorize",
         "https://api.stripe.com/v1/oauth/token",
@@ -33,7 +33,7 @@ PROVIDERS = {
     "instagram": (
         "https://www.instagram.com/oauth/authorize",
         "https://api.instagram.com/oauth/access_token",
-        "instagram_business_basic",
+        REQUESTED["instagram"],
     ),
     "vercel": (
         "https://vercel.com/integrations/",
@@ -43,17 +43,17 @@ PROVIDERS = {
     "tiktok": (
         "https://www.tiktok.com/v2/auth/authorize/",
         "https://open.tiktokapis.com/v2/oauth/token/",
-        "user.info.basic,video.list",
+        REQUESTED["tiktok"],
     ),
     "github": (
         "https://github.com/login/oauth/authorize",
         "https://github.com/login/oauth/access_token",
-        "offline_access",
+        REQUESTED["github"],
     ),
     "figma": (
         "https://www.figma.com/oauth",
         "https://api.figma.com/v1/oauth/token",
-        "file_content:read,file_comments:read,file_comments:write",
+        REQUESTED["figma"],  # plus comment scopes while Figma writes are on
     ),
     "notion": (
         "https://api.notion.com/v1/oauth/authorize",
@@ -66,22 +66,6 @@ PROVIDERS = {
         "",
     ),
 }
-WRITE_SCOPE = "aedrova:write"
-"""GitHub Apps, Notion, the Stripe App and the Vercel integration grant write access through
-the app's own configuration, not a per-token scope. When the owner has enabled that access,
-a connection records this synthetic scope so the registry can tell write-capable grants from
-older read-only ones."""
-
-
-def grantable_scopes(config, provider):
-    """Every scope a new connection for this provider can store under this configuration."""
-    requested = PROVIDERS.get(provider, ("", "", ""))[2]
-    result = set(requested.replace(",", " ").split())
-    if provider in WRITE_FLAGS and getattr(config, WRITE_FLAGS[provider]):
-        result.add(WRITE_SCOPE)
-    return frozenset(result)
-
-
 SCHEMA = """CREATE TABLE IF NOT EXISTS bud_oauth (
  id TEXT PRIMARY KEY, payload TEXT NOT NULL, expires BIGINT NOT NULL,
  status TEXT NOT NULL DEFAULT 'pending', connection_id TEXT NOT NULL DEFAULT '')"""
@@ -244,7 +228,8 @@ class BudOAuth:
             return BufferAdapter.connect_provider(
                 self.credentials(provider)[0], self.redirect(provider), state, payload["verifier"]
             ), payload
-        target, _, scope = PROVIDERS[provider]
+        target, _, _ = PROVIDERS[provider]
+        scope = requested(self.config, provider)
         params = dict(
             client_id=self.credentials(provider)[0],
             redirect_uri=self.redirect(provider),
@@ -395,7 +380,7 @@ class BudOAuth:
             )
             if provider == "figma" and scope is None:
                 # Figma's token response omits the scope; the consent covered what was requested.
-                granted = set(PROVIDERS["figma"][2].split(","))
+                granted = set(requested(self.config, "figma").split(","))
             granted.discard(WRITE_SCOPE)  # only Aedrova's own configuration may grant it
             if WRITE_SCOPE in grantable_scopes(self.config, provider):
                 granted.add(WRITE_SCOPE)

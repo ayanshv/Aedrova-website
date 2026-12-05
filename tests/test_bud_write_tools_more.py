@@ -24,6 +24,10 @@ PROJECT = "prj_123abc"
 TEAM = "team_123abc"
 
 
+def lines(count):
+    return {"data": [{"id": "il_" + str(i)} for i in range(count)], "has_more": False}
+
+
 def form(request):
     return {k: v[0] for k, v in parse_qs(request.content.decode()).items()}
 
@@ -81,7 +85,7 @@ def test_stripe_sends_idempotency_key_and_metadata():
         "customer": "cus_123",
         "currency": "usd",
         "subtotal": 3500,
-        "metadata": {"aedrova_key": KEY},
+        "metadata": {"aedrova_key": KEY, "aedrova_total": "3500", "aedrova_items": "2"},
     }
     draft = tool("stripe.create_invoice_draft")
     recorder = Recorder(
@@ -89,7 +93,11 @@ def test_stripe_sends_idempotency_key_and_metadata():
             ("POST", "/v1/invoices"): invoice,
             ("POST", "/v1/invoiceitems"): {"id": "ii_1", "invoice": "in_1"},
             ("GET", "/v1/invoices/in_1"): invoice,
-            ("GET", "/v1/invoices?limit=100"): {"data": [invoice], "has_more": False},
+            ("GET", "/v1/invoices/in_1/lines?limit=100"): lines(2),
+            ("GET", "/v1/invoices?customer=cus_123&limit=100"): {
+                "data": [invoice],
+                "has_more": False,
+            },
         }
     )
     clean = validate(
@@ -106,7 +114,7 @@ def test_stripe_sends_idempotency_key_and_metadata():
     with recorder.client() as client:
         result = draft.run(client, "stripe-token", ACCOUNT, clean, KEY)
         assert draft.verify(client, "stripe-token", ACCOUNT, result) is True
-        assert draft.find(client, "stripe-token", ACCOUNT, KEY)["id"] == "in_1"
+        assert draft.find(client, "stripe-token", ACCOUNT, KEY, clean)["id"] == "in_1"
     posts = [r for r in recorder.seen if r.method == "POST"]
     assert [p.headers["Idempotency-Key"] for p in posts] == [KEY, KEY + ":item:0", KEY + ":item:1"]
     assert form(posts[0]) == {
@@ -115,6 +123,8 @@ def test_stripe_sends_idempotency_key_and_metadata():
         "auto_advance": "false",
         "pending_invoice_items_behavior": "exclude",
         "metadata[aedrova_key]": KEY,
+        "metadata[aedrova_total]": "3500",
+        "metadata[aedrova_items]": "2",
     }
     assert form(posts[1]) == {
         "customer": "cus_123",
@@ -140,13 +150,17 @@ def test_stripe_sends_idempotency_key_and_metadata():
         {
             ("POST", "/v1/refunds"): refund,
             ("GET", "/v1/refunds/re_1"): refund,
-            ("GET", "/v1/refunds?limit=100"): {"data": [refund], "has_more": False},
+            ("GET", "/v1/refunds?payment_intent=pi_123&limit=100"): {
+                "data": [refund],
+                "has_more": False,
+            },
         }
     )
     with recorder.client() as client:
-        result = back.run(client, "t", ACCOUNT, validate(back, {"payment_intent": "pi_123"}), KEY)
+        clean = validate(back, {"payment_intent": "pi_123"})
+        result = back.run(client, "t", ACCOUNT, clean, KEY)
         assert back.verify(client, "t", ACCOUNT, result) is True
-        assert back.find(client, "t", ACCOUNT, KEY)["id"] == "re_1"
+        assert back.find(client, "t", ACCOUNT, KEY, clean)["id"] == "re_1"
     assert recorder.seen[0].headers["Idempotency-Key"] == KEY
     assert form(recorder.seen[0]) == {"payment_intent": "pi_123", "metadata[aedrova_key]": KEY}
 
@@ -373,7 +387,7 @@ def test_vercel_redeploy_stays_in_the_project_and_team():
             ),
             ("POST", "/v13/deployments?forceNew=1&teamId=" + TEAM): new,
             ("GET", "/v13/deployments/dpl_new?teamId=" + TEAM): new,
-            ("GET", "/v6/deployments?projectId=" + PROJECT + "&limit=20&teamId=" + TEAM): {
+            ("GET", "/v6/deployments?projectId=" + PROJECT + "&limit=100&teamId=" + TEAM): {
                 "deployments": [deployment("dpl_x", meta={}), new]
             },
         }
@@ -456,7 +470,7 @@ def test_instagram_publish_blocked_pending_review(provider, resource, name, scop
 
 
 def test_every_new_write_scope_is_bounded_and_grantable():
-    enabled = Config(stripe_bud_writes=True, vercel_bud_writes=True)
+    enabled = Config(stripe_bud_writes=True, vercel_bud_writes=True, figma_bud_writes=True)
     for write in (t for t in tools() if t.provider in {"buffer", "figma", "stripe", "vercel"}):
         if write.effect == "write":
             assert write.scopes <= grantable_scopes(enabled, write.provider), write.name
@@ -550,7 +564,13 @@ def test_figma_connect_stores_comment_scopes(oauth_system, returned, stored):  #
         return httpx.Response(200, json=answer)
 
     oauth, _, _ = configured(oauth_system, "figma", handler)
+    oauth.config.figma_bud_writes = True
     assert set(oauth.token("figma", code="code", verifier="v" * 43)["scopes"]) == stored
+    oauth.config.figma_bud_writes = False
+    if returned is None:
+        assert oauth.token("figma", code="code", verifier="v" * 43)["scopes"] == [
+            "file_content:read"
+        ]
 
 
 def test_figma_still_refuses_scopes_beyond_comments(oauth_system):  # noqa: F811
@@ -580,3 +600,185 @@ def test_stripe_app_manifest_requests_write_permissions():
     permissions = {p["permission"]: p["purpose"] for p in manifest["permissions"]}
     assert {"coupon_write", "invoice_write", "refund_write"} <= set(permissions)
     assert all(permissions[p] for p in ("coupon_write", "invoice_write", "refund_write"))
+
+
+# ---------------------------------------------------------------- review fixes
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_figma_comments_follow_the_write_flag(oauth_system, enabled):  # noqa: F811
+    from urllib.parse import urlparse
+
+    from test_bud_oauth import started
+
+    oauth, _, _, _ = oauth_system
+    oauth.config.figma_bud_writes = enabled
+    _, _, target = started(oauth_system, "figma", FILE)
+    requested = "file_content:read,file_comments:read,file_comments:write"
+    assert parse_qs(urlparse(target).query)["scope"] == [
+        requested if enabled else "file_content:read"
+    ]
+    assert WRITE_SCOPE not in grantable_scopes(Config(figma_bud_writes=True), "figma")
+
+    config = Config(figma_bud_writes=enabled)
+    existing = FakeConnections("figma", FILE, "file_content:read", config)
+    result = toolset(existing, {"version": 1}, "u")
+    listed = {t.name for t, _ in result.available} | {b["name"] for b in result.blocked}
+    assert ("figma.comment" in listed) is enabled
+    assert actions(existing.row, config) == ("reconnect" if enabled else "none")
+    if enabled:
+        granted = FakeConnections("figma", FILE, requested.replace(",", " "), config)
+        assert "figma.comment" in {
+            t.name for t, _ in toolset(granted, {"version": 1}, "u").available
+        }
+        assert actions(granted.row, config) == "ready"
+
+
+def test_invoice_with_missing_items_is_not_reported_done():
+    draft = tool("stripe.create_invoice_draft")
+    invoice = {
+        "id": "in_1",
+        "status": "draft",
+        "customer": "cus_123",
+        "currency": "usd",
+        "subtotal": 3000,
+        "metadata": {"aedrova_key": KEY, "aedrova_total": "3500", "aedrova_items": "2"},
+    }
+    clean = {
+        "customer": "cus_123",
+        "currency": "usd",
+        "items": [
+            {"description": "Design", "amount": 3000},
+            {"description": "Hosting", "amount": 500},
+        ],
+    }
+    calls = []
+
+    def items(request):
+        calls.append(request)
+        if len(calls) == 2:
+            return httpx.Response(500, json={})
+        return httpx.Response(200, json={"id": "ii_1", "invoice": "in_1"})
+
+    class Crash(Recorder):
+        def __call__(self, request):
+            if request.url.path == "/v1/invoiceitems":
+                self.seen.append(request)
+                return items(request)
+            return super().__call__(request)
+
+    crash = Crash(
+        {
+            ("POST", "/v1/invoices"): invoice,
+            ("GET", "/v1/invoices?customer=cus_123&limit=100"): {
+                "data": [invoice],
+                "has_more": False,
+            },
+            ("GET", "/v1/invoices/in_1"): invoice,
+            ("GET", "/v1/invoices/in_1/lines?limit=100"): lines(1),
+        }
+    )
+    with crash.client() as client:
+        with pytest.raises(Denied):
+            draft.run(client, "t", ACCOUNT, clean, KEY)
+        found = draft.find(client, "t", ACCOUNT, KEY, clean)
+        assert found["total"] == 3500 and found["items"] == 2
+        assert draft.verify(client, "t", ACCOUNT, found) is False
+
+
+def test_refund_find_is_scoped_to_the_payment_and_pages():
+    back = tool("stripe.refund")
+    mine = {
+        "id": "re_2",
+        "payment_intent": "pi_123",
+        "amount": 500,
+        "currency": "usd",
+        "status": "succeeded",
+        "metadata": {"aedrova_key": KEY},
+    }
+    recorder = Recorder(
+        {
+            ("GET", "/v1/refunds?payment_intent=pi_123&limit=100"): {
+                "data": [{**mine, "id": "re_1", "metadata": {}}],
+                "has_more": True,
+            },
+            ("GET", "/v1/refunds?payment_intent=pi_123&limit=100&starting_after=re_1"): {
+                "data": [mine],
+                "has_more": False,
+            },
+        }
+    )
+    with recorder.client() as client:
+        assert back.find(client, "t", ACCOUNT, KEY, {"payment_intent": "pi_123"})["id"] == "re_2"
+        with pytest.raises(Denied):
+            back.find(client, "t", ACCOUNT, KEY)
+
+
+def test_stripe_branches_and_find_misses():
+    back = tool("stripe.refund")
+    partial = {
+        "id": "re_1",
+        "payment_intent": "pi_123",
+        "amount": 500,
+        "currency": "usd",
+        "status": "pending",
+        "metadata": {"aedrova_key": KEY},
+    }
+    recorder = Recorder(
+        {
+            ("POST", "/v1/refunds"): partial,
+            ("GET", "/v1/refunds/re_1"): partial,
+            ("GET", "/v1/refunds?payment_intent=pi_9&limit=100"): {
+                "data": [{**partial, "metadata": {}}],
+                "has_more": False,
+            },
+        }
+    )
+    clean = validate(back, {"payment_intent": "pi_123", "amount": 500})
+    with recorder.client() as client:
+        result = back.run(client, "t", ACCOUNT, clean, KEY)
+        assert back.verify(client, "t", ACCOUNT, result) is True
+        assert back.find(client, "t", ACCOUNT, KEY, {"payment_intent": "pi_9"}) is None
+    assert form(recorder.seen[0]) == {
+        "payment_intent": "pi_123",
+        "amount": "500",
+        "metadata[aedrova_key]": KEY,
+    }
+
+    create = tool("stripe.create_coupon")
+    fixed = coupon(percent_off=None, amount_off=500, currency="usd", duration="repeating")
+    recorder = Recorder(
+        {
+            ("POST", "/v1/coupons"): fixed,
+            ("GET", "/v1/coupons/co_1"): fixed,
+            ("GET", "/v1/coupons?limit=100"): {"data": [coupon(metadata={})], "has_more": False},
+        }
+    )
+    clean = validate(
+        create,
+        {"amount_off": 500, "currency": "USD", "duration": "repeating", "duration_in_months": 3},
+    )
+    with recorder.client() as client:
+        result = create.run(client, "t", ACCOUNT, clean, KEY)
+        assert create.verify(client, "t", ACCOUNT, result) is True
+        assert create.find(client, "t", ACCOUNT, KEY, clean) is None
+    assert form(recorder.seen[0]) == {
+        "duration": "repeating",
+        "duration_in_months": "3",
+        "amount_off": "500",
+        "currency": "usd",
+        "metadata[aedrova_key]": KEY,
+    }
+
+
+def test_vercel_find_miss_returns_none():
+    redeploy = tool("vercel.redeploy")
+    recorder = Recorder(
+        {
+            ("GET", "/v6/deployments?projectId=" + PROJECT + "&limit=100"): {
+                "deployments": [deployment("dpl_x", meta={"aedrova_key": "task-9:1"})]
+            }
+        }
+    )
+    with recorder.client() as client:
+        assert redeploy.find(client, "t", PROJECT, KEY, {"deployment_id": "dpl_old"}) is None

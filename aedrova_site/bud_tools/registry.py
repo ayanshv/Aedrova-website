@@ -8,7 +8,11 @@ One calling path for every tool, read or write:
     grant, token, _ = connections.access(row)  # the only place a token is decrypted
     with ts.client() as client:
         result = tool.run(client, token, grant["resource"], clean, key)
+        # on resume, before running again:
+        earlier = tool.find(client, token, grant["resource"], key, clean)
 
+``find`` receives the same validated input as ``run`` (``input`` defaults to None for finds
+that need only the key) so it can search narrowly, for example one payment's refunds.
 The tools in a Toolset are bound copies: reads already carry the connections service and
 grant they need, and the "resource" choice (present only when one provider has several
 usable grants) is removed from the input before ``run`` sees it. Rows keep only the
@@ -37,7 +41,7 @@ class Tool:
     scopes: frozenset[str]
     run: Callable  # run(client, token, resource, input, key) -> dict
     verify: Callable | None  # verify(client, token, resource, result) -> bool
-    find: Callable | None  # find(client, token, resource, key) -> dict | None
+    find: Callable | None  # find(client, token, resource, key, input=None) -> dict | None
     review: bool = False  # waits on provider app review: always blocked, never offered
 
 
@@ -46,6 +50,7 @@ _TOOLS: dict[str, Tool] = {}
 # Providers whose write access comes from the app's configuration; their write tools are
 # offered only while the owner has enabled that access.
 WRITE_FLAGS = {
+    "figma": "figma_bud_writes",
     "github": "github_bud_writes",
     "notion": "notion_bud_writes",
     "stripe": "stripe_bud_writes",
@@ -182,11 +187,22 @@ def _bind(tool, connections, row, context, resources):
     }
 
     def chosen(client, token, resource, input, key):
-        return run(
-            client, token, resource, {k: v for k, v in input.items() if k != "resource"}, key
-        )
+        return run(client, token, resource, _without_resource(input), key)
 
+    find = tool.find
+    if find is not None:
+
+        def located(client, token, resource, key, input=None):
+            return find(client, token, resource, key, _without_resource(input))
+
+        tool = replace(tool, find=located)
     return replace(tool, schema=schema, run=chosen)
+
+
+def _without_resource(input):
+    if not isinstance(input, dict):
+        return input
+    return {k: v for k, v in input.items() if k != "resource"}
 
 
 def toolset(connections, dot, user, *, session=None, run_token=None):
