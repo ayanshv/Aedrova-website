@@ -42,6 +42,10 @@ class Tool:
 
 _TOOLS: dict[str, Tool] = {}
 
+# Providers whose write access comes from the app's configuration; their write tools are
+# offered only while the owner has enabled that access.
+WRITE_FLAGS = {"github": "github_bud_writes", "notion": "notion_bud_writes"}
+
 
 def register(tool):
     if tool.effect not in {"read", "write"} or tool.risk not in {"low", "consequential"}:
@@ -64,9 +68,19 @@ def scopes(row):
     return frozenset((row.get("scopes") or "").split())
 
 
-def actions(row):
-    """ "none" without write tools, "reconnect" when a write tool's scopes were not granted."""
-    writes = [t for t in _TOOLS.values() if t.provider == row["provider"] and t.effect == "write"]
+def offered(tool, config):
+    """False for a write tool whose provider's write access is switched off."""
+    flag = WRITE_FLAGS.get(tool.provider)
+    return not (tool.effect == "write" and flag and not getattr(config, flag, False))
+
+
+def actions(row, config=None):
+    """ "none" without offered write tools, "reconnect" when their scopes were not granted."""
+    writes = [
+        t
+        for t in _TOOLS.values()
+        if t.provider == row["provider"] and t.effect == "write" and offered(t, config)
+    ]
     if not writes:
         return "none"
     return "reconnect" if any(not t.scopes <= scopes(row) for t in writes) else "ready"
@@ -163,7 +177,10 @@ def toolset(connections, dot, user, *, session=None, run_token=None):
     rows = sorted(connections.rows(dot, user, prune=False), key=lambda r: r["resource"])
     context = {"session": session, "run_token": run_token}
     result = Toolset(connections)
+    config = getattr(getattr(connections, "dots", None), "config", None)
     for tool in _TOOLS.values():
+        if not offered(tool, config):
+            continue
         candidates = [r for r in rows if r["provider"] == tool.provider]
         if not candidates:
             result.blocked.append(

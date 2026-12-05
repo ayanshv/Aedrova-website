@@ -377,6 +377,7 @@ def test_github_create_issue_marker_and_verify():
     assert create.scopes == frozenset({"aedrova:write"})
     recorder = Recorder(
         {
+            ("GET", "/repos/owner/repo/labels/bug"): {"name": "bug"},
             ("POST", "/repos/owner/repo/issues"): httpx.Response(201, json=issue()),
             ("GET", "/repos/owner/repo/issues/7"): issue(),
         }
@@ -385,7 +386,7 @@ def test_github_create_issue_marker_and_verify():
     with recorder.client() as client:
         result = create.run(client, "gh-token", REPO, clean, KEY)
         assert create.verify(client, "gh-token", REPO, result) is True
-    post = recorder.seen[0]
+    post = recorder.seen[1]
     assert post.url.host == "api.github.com"
     assert post.headers["Authorization"] == "Bearer gh-token"
     assert post.headers["X-GitHub-Api-Version"] == "2022-11-28"
@@ -395,9 +396,13 @@ def test_github_create_issue_marker_and_verify():
         "url": "https://github.com/owner/repo/issues/7",
         "title": "Bug",
         "key": KEY,
+        "labels": ["bug"],
     }
     edited = Recorder({("GET", "/repos/owner/repo/issues/7"): issue(body_text="Steps")})
     with edited.client() as client:
+        assert create.verify(client, "gh-token", REPO, result) is False
+    unlabelled = Recorder({("GET", "/repos/owner/repo/issues/7"): issue(labels=[])})
+    with unlabelled.client() as client:
         assert create.verify(client, "gh-token", REPO, result) is False
 
 
@@ -447,6 +452,7 @@ def test_github_comment_marker_find_and_verify():
         result = comment.run(client, "t", REPO, {"issue": 7, "body": "Looks good"}, KEY)
         assert comment.verify(client, "t", REPO, result) is True
         assert comment.find(client, "t", REPO, KEY) == result
+        assert comment.verify(client, "t", REPO, {**result, "issue": 8}) is False
     assert body(recorder.seen[0]) == {"body": "Looks good\n\n" + GH_MARKER}
     assert result == {"id": 55, "issue": 7, "url": made["html_url"], "key": KEY}
 
@@ -456,6 +462,8 @@ def test_github_label_verifies_labels_present():
     assert label.risk == "low" and label.find is None
     recorder = Recorder(
         {
+            ("GET", "/repos/owner/repo/labels/bug"): {"name": "bug"},
+            ("GET", "/repos/owner/repo/labels/needs%20design"): httpx.Response(404, json={}),
             ("POST", "/repos/owner/repo/issues/7/labels"): [{"name": "bug"}],
             ("GET", "/repos/owner/repo/issues/7"): issue(),
         }
@@ -464,7 +472,11 @@ def test_github_label_verifies_labels_present():
         result = label.run(client, "t", REPO, {"issue": 7, "labels": ["bug"]}, KEY)
         assert label.verify(client, "t", REPO, result) is True
         assert label.verify(client, "t", REPO, {**result, "labels": ["urgent"]}) is False
-    assert body(recorder.seen[0]) == {"labels": ["bug"]}
+        assert body(recorder.seen[1]) == {"labels": ["bug"]}
+        before = len(recorder.seen)
+        with pytest.raises(Denied, match="no label named needs design"):
+            label.run(client, "t", REPO, {"issue": 7, "labels": ["bug", "needs design"]}, KEY)
+        assert all(r.method == "GET" for r in recorder.seen[before:])
 
 
 def test_github_close_is_consequential():
@@ -592,3 +604,126 @@ def test_write_scope_is_stored_only_when_writes_are_enabled(oauth_system, enable
     assert (WRITE_SCOPE in token["scopes"]) is enabled
     refreshed = oauth.token("notion", refresh="oauth-refresh-private")
     assert (WRITE_SCOPE in refreshed["scopes"]) is enabled
+
+
+# ---------------------------------------------------------------- review fixes
+
+
+def test_notion_find_skips_rows_without_a_valid_id():
+    create = tool("notion.create_page")
+    recorder = Recorder(
+        {
+            ("POST", "/v1/search"): {
+                "results": [title_page("not-a-uuid", "Broken"), title_page(NEW, "Launch")],
+                "has_more": False,
+            },
+            ("GET", "/v1/blocks/" + NEW + "/children?page_size=100"): children(marker_block()),
+        }
+    )
+    with recorder.client() as client:
+        assert create.find(client, "t", PAGE, KEY)["id"] == NEW
+
+
+def test_notion_heading_needs_hashes_then_a_space():
+    from aedrova_site.bud_tools.notion import blocks
+
+    kinds = [b["type"] for b in blocks("#tag\n# One\n###### Six\n####### Seven\n#")]
+    assert kinds == ["paragraph", "heading_1", "heading_3", "paragraph", "paragraph"]
+
+
+class FakeConnections:
+    """Just enough of BudConnections for toolset(): rows, config and transport."""
+
+    def __init__(self, provider, resource, scopes, config):
+        self.dots = type("Dots", (), {"config": config})()
+        self.transport = None
+        self.row = {
+            "id": "c1",
+            "provider": provider,
+            "resource": resource,
+            "scopes": scopes,
+            "expires": 2**40,
+            "dot_version": 1,
+            "status": "Connected",
+        }
+
+    def rows(self, dot, user, prune=True):
+        return [self.row]
+
+
+@pytest.mark.parametrize("provider,resource", [("github", REPO), ("notion", PAGE)])
+def test_write_tools_follow_the_provider_write_flag(provider, resource):
+    from aedrova_site.bud_tools.registry import actions, toolset
+
+    dot = {"version": 1}
+    flag = provider + "_bud_writes"
+    writes = {t.name for t in tools() if t.provider == provider and t.effect == "write"}
+
+    off = FakeConnections(provider, resource, "", Config())
+    result = toolset(off, dot, "u")
+    listed = {t.name for t, _ in result.available} | {b["name"] for b in result.blocked}
+    assert not writes & listed
+    assert actions(off.row, off.dots.config) == "none"
+
+    on = FakeConnections(provider, resource, "", Config(**{flag: True}))
+    result = toolset(on, dot, "u")
+    blocked = {b["name"]: b for b in result.blocked}
+    assert writes <= set(blocked)
+    name = "GitHub" if provider == "github" else "Notion"
+    assert all(blocked[w]["fix"] == "Reconnect " + name + " to allow actions" for w in writes)
+    assert actions(on.row, on.dots.config) == "reconnect"
+
+    on.row["scopes"] = "aedrova:write"
+    result = toolset(on, dot, "u")
+    assert writes <= {t.name for t, _ in result.available}
+    assert actions(on.row, on.dots.config) == "ready"
+
+
+@pytest.mark.parametrize(
+    "schema,good,bad",
+    [
+        ({"type": "integer", "minimum": 1, "maximum": 9}, 1, 0),
+        ({"type": "array", "items": {"type": "string"}, "maxItems": 5}, ["a"], ["a", 2]),
+        ({"type": "array", "items": {"type": "string"}, "maxItems": 2}, ["a", "b"], ["a"] * 3),
+        (
+            {"type": "object", "maxProperties": 5, "additionalProperties": {"type": "string"}},
+            {"a": "x"},
+            {"a": 1},
+        ),
+        (
+            {
+                "type": "object",
+                "maxProperties": 5,
+                "propertyNames": {"maxLength": 3},
+                "additionalProperties": {"type": "string"},
+            },
+            {"abc": "x"},
+            {"abcd": "x"},
+        ),
+        (
+            {"type": "object", "maxProperties": 1, "additionalProperties": {"type": "string"}},
+            {"a": "x"},
+            {"a": "x", "b": "y"},
+        ),
+    ],
+    ids=["minimum", "items", "maxItems", "additionalProperties", "propertyNames", "maxProperties"],
+)
+def test_validate_enforces_each_schema_rule(schema, good, bad):
+    from aedrova_site.bud_tools.registry import Tool
+
+    probe = Tool(
+        name="github.probe",
+        provider="github",
+        title="Probe",
+        description="",
+        schema={"type": "object", "properties": {"v": schema}, "required": ["v"]},
+        effect="read",
+        risk="low",
+        scopes=frozenset(),
+        run=None,
+        verify=None,
+        find=None,
+    )
+    assert validate(probe, {"v": good}) == {"v": good}
+    with pytest.raises(Denied):
+        validate(probe, {"v": bad})

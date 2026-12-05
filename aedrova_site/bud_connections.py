@@ -104,7 +104,7 @@ class BudConnections:
                 if r["dot_version"] == dot["version"]
                 else "Needs authorization",
                 "tools": CATALOG[r["provider"]][4],
-                "actions": actions(r),
+                "actions": actions(r, self.dots.config),
                 "version": r["id"],
             }
             for r in self.rows(dot, user)
