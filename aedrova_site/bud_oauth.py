@@ -65,6 +65,22 @@ PROVIDERS = {
         "",
     ),
 }
+WRITE_SCOPE = "aedrova:write"
+"""GitHub Apps and Notion grant write access through the app's own configuration, not a
+per-token scope. When the owner has enabled that access, a connection records this
+synthetic scope so the registry can tell write-capable grants from older read-only ones."""
+WRITE_FLAGS = {"github": "github_bud_writes", "notion": "notion_bud_writes"}
+
+
+def grantable_scopes(config, provider):
+    """Every scope a new connection for this provider can store under this configuration."""
+    requested = PROVIDERS.get(provider, ("", "", ""))[2]
+    result = set(requested.replace(",", " ").split())
+    if provider in WRITE_FLAGS and getattr(config, WRITE_FLAGS[provider]):
+        result.add(WRITE_SCOPE)
+    return frozenset(result)
+
+
 SCHEMA = """CREATE TABLE IF NOT EXISTS bud_oauth (
  id TEXT PRIMARY KEY, payload TEXT NOT NULL, expires BIGINT NOT NULL,
  status TEXT NOT NULL DEFAULT 'pending', connection_id TEXT NOT NULL DEFAULT '')"""
@@ -370,19 +386,21 @@ class BudOAuth:
             seconds = result.get("expires_in", 28800 if provider == "github" else 3600)
             if type(seconds) is not int or not 1 <= seconds <= 31536000:
                 raise Denied("Unsupported authorization expiry.")
+            granted = set(
+                scope.replace(",", " ").split()
+                if isinstance(scope, str)
+                else map(str, scope if isinstance(scope, list) else ())
+            )
+            granted.discard(WRITE_SCOPE)  # only Aedrova's own configuration may grant it
+            if WRITE_SCOPE in grantable_scopes(self.config, provider):
+                granted.add(WRITE_SCOPE)
             return {
                 "actor": str(result.get("open_id", "")) if provider == "tiktok" else "",
                 "kind": "oauth",
                 "access": access,
                 "refresh": refresh_token,
                 "token_expires": int(time.time()) + seconds,
-                "scopes": sorted(
-                    set(
-                        scope.replace(",", " ").split()
-                        if isinstance(scope, str)
-                        else map(str, scope if isinstance(scope, list) else ())
-                    )
-                ),
+                "scopes": sorted(granted),
             }
         except Denied:
             raise

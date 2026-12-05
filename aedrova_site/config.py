@@ -42,6 +42,7 @@ class Config:
     github_dot_client_id: str = ""
     github_dot_client_secret: str = field(default="", repr=False)
     github_dot_webhook_secret: str = field(default="", repr=False)
+    github_bud_writes: bool = False
     figma_bud_client_id: str = ""
     figma_bud_client_secret: str = field(default="", repr=False)
     tiktok_bud_client_id: str = ""
@@ -51,6 +52,7 @@ class Config:
     social_publishing_enabled: bool = False
     notion_bud_client_id: str = ""
     notion_bud_client_secret: str = field(default="", repr=False)
+    notion_bud_writes: bool = False
     supabase_bud_client_id: str = ""
     supabase_bud_client_secret: str = field(default="", repr=False)
     stripe_bud_client_id: str = ""

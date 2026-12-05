@@ -209,15 +209,29 @@ def _check(schema, value, path):
         raise Denied("Tool input " + path + " is too long.")
     if "maximum" in schema and _TYPES["number"](value) and value > schema["maximum"]:
         raise Denied("Tool input " + path + " is too large.")
+    if "minimum" in schema and _TYPES["number"](value) and value < schema["minimum"]:
+        raise Denied("Tool input " + path + " is too small.")
+    if kind == "array":
+        if "maxItems" in schema and len(value) > schema["maxItems"]:
+            raise Denied("Tool input " + path + " has too many items.")
+        for item in value:
+            _check(schema.get("items", {}), item, path)
     if kind == "object":
         properties = schema.get("properties", {})
+        extra = schema.get("additionalProperties")
+        if "maxProperties" in schema and len(value) > schema["maxProperties"]:
+            raise Denied("Tool input " + path + " has too many fields.")
         for key in schema.get("required", []):
             if key not in value:
                 raise Denied("Tool input is missing " + key + ".")
         for key, item in value.items():
-            if key not in properties:
+            if key in properties:
+                _check(properties[key], item, key)
+            elif isinstance(extra, dict):
+                _check({"type": "string", **schema.get("propertyNames", {})}, key, path)
+                _check(extra, item, path + "." + key)
+            else:
                 raise Denied("Tool input has an unexpected field " + str(key) + ".")
-            _check(properties[key], item, key)
 
 
 def validate(tool, input):
