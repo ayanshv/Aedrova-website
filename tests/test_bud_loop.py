@@ -777,3 +777,45 @@ def test_encrypted_reasoning_does_not_trip_the_credential_check(env):
     response["output_items"].insert(0, reasoning)
     model = ScriptedModel(response)
     assert run_task(env.task(), env.deps(model), WORKER) == "completed"
+
+
+def test_write_with_unknown_outcome_is_unconfirmed_never_retried(env):
+    from aedrova_site.bud_tools.http import Uncertain
+
+    for find in ("misses", None, "finds"):
+        counter = Counter()
+        tool = write_tool(counter)
+
+        def sent_then_lost(client, token, resource, input, key, counter=counter, find=find):
+            counter.runs.append(dict(input))
+            if find == "finds":
+                counter.written[key] = {"id": "p1", "url": "https://example.test/p", "key": key}
+            raise Uncertain("Notion did not answer clearly, so the result is unknown.")
+
+        env.toolset.available[:] = [
+            (
+                Tool(
+                    **{
+                        **tool.__dict__,
+                        "run": sent_then_lost,
+                        "find": counter.find if find else None,
+                    }
+                ),
+                ROW,
+            )
+        ]
+        model = ScriptedModel(
+            call("notion__create_page", {"title": "Refund policy"}), finish("Report.")
+        )
+        task = env.task()
+        assert run_task(task, env.deps(model), WORKER) == "completed"
+        [step] = env.tasks.steps(task["id"])
+        outputs = [i for i in model.calls[1]["input"] if i.get("type") == "function_call_output"]
+        assert len(counter.runs) == 1
+        if find == "finds":
+            assert step["state"] == "done"
+            assert outputs[0]["output"].startswith("Done and confirmed")
+        else:
+            assert step["state"] == "failed" and step["summary"] == loop.NOT_CONFIRMED
+            assert outputs[0]["output"] == loop.UNCONFIRMED
+            assert "Retry" not in outputs[0]["output"]

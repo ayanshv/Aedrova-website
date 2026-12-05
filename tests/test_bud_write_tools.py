@@ -735,3 +735,36 @@ def test_validate_enforces_each_schema_rule(schema, good, bad):
     assert validate(probe, {"v": good}) == {"v": good}
     with pytest.raises(Denied):
         validate(probe, {"v": bad})
+
+
+def test_write_with_an_unknown_outcome_is_uncertain_not_a_plain_failure():
+    from aedrova_site.bud_tools.http import Uncertain, send
+
+    url = "https://api.notion.com/v1/pages"
+
+    def outcome(handler, method):
+        with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+            with pytest.raises(Denied) as raised:
+                send(
+                    client, "Notion", method, url, headers={}, body={} if method != "GET" else None
+                )
+        return raised.value
+
+    def server_error(request):
+        return httpx.Response(502)
+
+    def dropped(request):
+        raise httpx.ReadTimeout("no answer", request=request)
+
+    def refused(request):
+        raise httpx.ConnectError("refused", request=request)
+
+    for handler in (server_error, dropped):
+        error = outcome(handler, "POST")
+        assert isinstance(error, Uncertain) and "Retry" not in str(error)
+        assert isinstance(outcome(handler, "PATCH"), Uncertain)
+        assert not isinstance(outcome(handler, "GET"), Uncertain)
+    # Never sent: an ordinary failure that is safe to report and retry.
+    error = outcome(refused, "POST")
+    assert not isinstance(error, Uncertain)
+    assert str(error) == "Notion is temporarily unavailable. Retry shortly."

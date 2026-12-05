@@ -1,7 +1,11 @@
 """Bounded provider requests and idempotency markers shared by write tools.
 
 Hosts are fixed by each tool module; the model never supplies a URL. A 401 or 403 means the
-grant cannot act, so the user is told to reconnect; a rate limit is reported as such.
+grant cannot act, so the user is told to reconnect; a rate limit is reported as such. When a
+change request was sent but no clear answer came back (a dropped connection, a timeout or a 5xx),
+the change may have been made: that raises ``Uncertain`` so it is never reported as a plain
+failure that invites a retry. A request that never left (no connection) stays an ordinary
+``Denied``.
 """
 
 import json
@@ -14,6 +18,13 @@ from aedrova_site.store import Denied
 LIMIT = 512 * 1024
 KEY = re.compile(r"[A-Za-z0-9_:.-]{1,120}")
 MARKER = re.compile(r"aedrova:[A-Za-z0-9_:.-]")
+READS = frozenset({"GET", "HEAD", "OPTIONS"})
+# Raised before any byte of the request reached the provider.
+NOT_SENT = (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout, httpx.UnsupportedProtocol)
+
+
+class Uncertain(Denied):
+    """A change request was sent but its outcome is unknown; it may have been made."""
 
 
 def checked_key(key):
@@ -50,6 +61,8 @@ def send(client, name, method, url, *, headers, body=None, form=None, missing=No
                 raise Denied(missing or name + " could not find that item.")
             if status in {400, 409, 422}:
                 raise Denied(name + " rejected the change. Check the values and try again.")
+            if status >= 500 and method.upper() not in READS:
+                raise Uncertain(name + " did not answer clearly, so the result is unknown.")
             response.raise_for_status()
             payload = bytearray()
             for block in response.iter_bytes():
@@ -62,5 +75,9 @@ def send(client, name, method, url, *, headers, body=None, form=None, missing=No
             return result
     except Denied:
         raise
+    except NOT_SENT:
+        raise Denied(name + " is temporarily unavailable. Retry shortly.") from None
     except (httpx.HTTPError, ValueError):
+        if method.upper() not in READS:
+            raise Uncertain(name + " did not answer clearly, so the result is unknown.") from None
         raise Denied(name + " is temporarily unavailable. Retry shortly.") from None
