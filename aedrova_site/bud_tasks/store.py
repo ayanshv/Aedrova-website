@@ -221,9 +221,13 @@ class TaskStore:
         with self.store.tx(write=False) as db:
             return self._get(db, task_id)
 
-    def listing(self, workspace, user, *, dot=None, limit=50):
-        query = f"SELECT {TASK_COLUMNS} FROM bud_tasks WHERE workspace=:w AND assigned_by=:u"
-        params = {"w": workspace, "u": user, "limit": max(1, min(int(limit), 200))}
+    def listing(self, workspace, user, *, dot=None, limit=50, everyone=False):
+        """The user's tasks in a workspace, or every task there when ``everyone`` (admins)."""
+        query = f"SELECT {TASK_COLUMNS} FROM bud_tasks WHERE workspace=:w"
+        params = {"w": workspace, "limit": max(1, min(int(limit), 200))}
+        if not everyone:
+            query += " AND assigned_by=:u"
+            params["u"] = user
         if dot is not None:
             query += " AND dot=:dot"
             params["dot"] = dot

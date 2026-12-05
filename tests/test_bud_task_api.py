@@ -1,0 +1,336 @@
+"""Bud task, approval and activity API over SQLite with a fake identity and authority."""
+
+import json
+from uuid import uuid4
+
+import pytest
+from fastapi.testclient import TestClient
+from test_bud_authority import FakeFunctions
+
+from aedrova_site.app import create_app
+from aedrova_site.bud_tasks.authority import Authority
+from aedrova_site.config import Config
+from aedrova_site.store import Denied
+
+HIDDEN = (
+    "conversation",
+    "lease_owner",
+    "lease_until",
+    "billing_workspace",
+    "reply_to",
+    "retry_after",
+    "attempts",
+)
+
+
+class Env:
+    pass
+
+
+@pytest.fixture
+def env(tmp_path):
+    app = create_app(Config(database=f"sqlite:///{tmp_path / 'tasks.db'}"))
+    app.state.config.bud_tasks_enabled = True
+    e = Env()
+    e.app, e.workspace, e.dot = app, str(uuid4()), str(uuid4())
+    e.owner, e.member, e.admin, e.outsider = (str(uuid4()) for _ in range(4))
+    e.functions = FakeFunctions()
+    for user, role in ((e.owner, "member"), (e.member, "member"), (e.admin, "admin")):
+        e.functions.roles[(e.workspace, user)] = role
+    e.functions.buds[e.dot] = {"id": e.dot, "workspace_id": e.workspace, "name": "Builder"}
+    app.state.bud_tasks.authority = Authority(app.state.store, functions=e.functions)
+    identity = app.state.identity
+    e.channel_calls = []
+
+    def user(token):
+        return {"id": token}
+
+    def require(token, workspace, **_kwargs):
+        if (workspace, token) not in e.functions.roles:
+            raise Denied("You no longer have access to this workspace.")
+        return {"id": token}
+
+    def billing_context(token, workspace):
+        require(token, workspace)
+        return {"workspace": workspace, "billing_workspace": "bill-" + workspace, "user_id": token}
+
+    def request(path, token, **_kwargs):
+        e.channel_calls.append(path)
+        return [{"id": "c-readable"}] if path.startswith("/rest/v1/channels?") else []
+
+    identity.user, identity.require = user, require
+    identity.billing_context, identity.request = billing_context, request
+    e.tasks = app.state.bud_tasks.tasks
+    e.activity = app.state.bud_tasks.activity
+    with TestClient(app) as client:
+        e.client = client
+        yield e
+    app.state.store.engine.dispose()
+
+
+def call(e, method, path, user, **kwargs):
+    return e.client.request(method, path, headers={"authorization": "Bearer " + user}, **kwargs)
+
+
+def assign(e, user=None, **extra):
+    body = {
+        "workspace": e.workspace,
+        "dot": e.dot,
+        "request": "Summarize the open pull requests",
+        "question": str(uuid4()),
+        **extra,
+    }
+    return call(e, "POST", "/api/buds/tasks", user or e.owner, json=body)
+
+
+def test_create_and_read_own_task(env):
+    e = env
+    created = assign(e, title="PR summary")
+    assert created.status_code == 200, created.text
+    task = created.json()["task"]
+    assert task["state"] == "assigned" and task["title"] == "PR summary"
+    assert task["assigned_by"] == e.owner and task["dot"] == e.dot
+    assert not set(HIDDEN) & set(task)
+    stored = e.tasks.get(task["id"])
+    assert stored["billing_workspace"] == "bill-" + e.workspace
+    assert stored["origin"] == "chat" and stored["reply_to"]
+    rows = e.activity.recent(e.workspace, e.owner)
+    assert [(r["kind"], r["task"], r["visible_to"]) for r in rows] == [
+        ("task_assigned", task["id"], "user:" + e.owner)
+    ]
+    assert e.activity.recent(e.workspace, e.member) == []
+
+    e.tasks.lease("worker")
+    step = e.tasks.start_step(task["id"], "github.pulls", {"repo": "a/b", "note": "private"})
+    e.tasks.finish_step(
+        step["id"],
+        "done",
+        external_ref="https://github.com/a/b/pull/1",
+        summary="Read 3 pull requests",
+    )
+    listing = call(e, "GET", "/api/buds/tasks", e.owner, params={"workspace": e.workspace})
+    assert [t["id"] for t in listing.json()["items"]] == [task["id"]]
+    other_dot = call(
+        e,
+        "GET",
+        "/api/buds/tasks",
+        e.owner,
+        params={"workspace": e.workspace, "dot": str(uuid4())},
+    )
+    assert other_dot.json()["items"] == []
+    detail = call(e, "GET", f"/api/buds/tasks/{task['id']}", e.owner).json()
+    assert detail["task"]["id"] == task["id"] and detail["approval"] is None
+    assert detail["steps"] == [
+        {
+            "seq": 1,
+            "tool": "github.pulls",
+            "state": "done",
+            "summary": "Read 3 pull requests",
+            "external_ref": "https://github.com/a/b/pull/1",
+        }
+    ]
+    assert "private" not in json.dumps(detail) and not set(HIDDEN) & set(detail["task"])
+
+    untitled = assign(e, request="Check the deploy\nthen report back").json()["task"]
+    assert untitled["title"] == "Check the deploy"
+    cancelled = call(e, "POST", f"/api/buds/tasks/{untitled['id']}/cancel", e.owner)
+    assert cancelled.status_code == 200 and cancelled.json()["task"]["state"] == "cancelled"
+    again = call(e, "POST", f"/api/buds/tasks/{untitled['id']}/cancel", e.owner)
+    assert again.status_code == 409 and again.json()["error"]
+
+
+def test_create_validates_input_and_membership(env):
+    e = env
+    assert assign(e, request="").status_code == 422
+    assert assign(e, request="x" * 4001).status_code == 422
+    assert assign(e, extra_field=1).status_code == 422
+    body = {"workspace": e.workspace, "dot": e.dot, "request": "Hello"}
+    assert call(e, "POST", "/api/buds/tasks", e.owner, json=body).status_code == 422
+    assert assign(e, dot=str(uuid4())).status_code == 403
+    assert assign(e, user=e.outsider).status_code == 403
+    assert assign(e, request="key sk-proj-" + "A" * 48).status_code in (403, 422)
+    assert e.tasks.listing(e.workspace, e.owner) == []
+
+
+def test_other_member_cannot_read_private_task(env):
+    e = env
+    task = assign(e).json()["task"]
+    for method, path in (
+        ("GET", f"/api/buds/tasks/{task['id']}"),
+        ("POST", f"/api/buds/tasks/{task['id']}/cancel"),
+    ):
+        result = call(e, method, path, e.member)
+        assert result.status_code == 404, (path, result.text)
+    listing = call(e, "GET", "/api/buds/tasks", e.member, params={"workspace": e.workspace})
+    assert listing.json()["items"] == []
+    outsider = call(e, "GET", f"/api/buds/tasks/{task['id']}", e.outsider)
+    assert outsider.status_code in (403, 404)
+    assert call(e, "GET", f"/api/buds/tasks/{uuid4()}", e.owner).status_code == 404
+    assert e.tasks.get(task["id"])["state"] == "assigned"
+
+
+def test_admin_sees_workspace_tasks(env):
+    e = env
+    first = assign(e).json()["task"]
+    second = assign(e, user=e.member).json()["task"]
+    listing = call(e, "GET", "/api/buds/tasks", e.admin, params={"workspace": e.workspace})
+    assert {t["id"] for t in listing.json()["items"]} == {first["id"], second["id"]}
+    assert call(e, "GET", f"/api/buds/tasks/{first['id']}", e.admin).status_code == 200
+    cancelled = call(e, "POST", f"/api/buds/tasks/{first['id']}/cancel", e.admin)
+    assert cancelled.status_code == 200
+    assert e.tasks.get(first["id"])["state"] == "cancelled"
+    other = str(uuid4())
+    e.functions.roles[(other, e.admin)] = "admin"
+    elsewhere = call(e, "GET", "/api/buds/tasks", e.admin, params={"workspace": other})
+    assert elsewhere.json()["items"] == []
+
+
+def awaiting(e, user=None):
+    task = assign(e, user=user).json()["task"]
+    worker = "worker-" + task["id"]
+    while (leased := e.tasks.lease(worker)) and leased["id"] != task["id"]:
+        worker += "+"
+    e.tasks.transition(task["id"], "running", worker_id=worker)
+    return task, e.tasks.request_approval(task["id"], 1, "Open a pull request", worker_id=worker)
+
+
+def test_approve_by_admin_ok_by_member_denied(env):
+    e = env
+    task, approval = awaiting(e)
+    detail = call(e, "GET", f"/api/buds/tasks/{task['id']}", e.owner).json()
+    assert detail["task"]["state"] == "awaiting_approval"
+    assert detail["approval"] == {
+        "id": approval["id"],
+        "step": 1,
+        "preview": "Open a pull request",
+        "state": "pending",
+        "created": approval["created"],
+    }
+    path = f"/api/buds/approvals/{approval['id']}"
+    denied = call(e, "POST", path, e.member, json={"approve": True})
+    assert denied.status_code == 403
+    assert call(e, "POST", path, e.outsider, json={"approve": True}).status_code == 403
+    assert call(e, "POST", path, e.admin, json={"approve": "yes"}).status_code == 422
+    assert e.tasks.approval(approval["id"])["state"] == "pending"
+    approved = call(e, "POST", path, e.admin, json={"approve": True})
+    assert approved.status_code == 200, approved.text
+    assert approved.json()["task"]["state"] == "running"
+    assert e.tasks.approval(approval["id"])["decided_by"] == e.admin
+    assert call(e, "POST", path, e.admin, json={"approve": True}).status_code == 409
+    missing = call(e, "POST", f"/api/buds/approvals/{uuid4()}", e.admin, json={"approve": True})
+    assert missing.status_code == 404
+
+    _, own = awaiting(e)
+    rejected = call(e, "POST", f"/api/buds/approvals/{own['id']}", e.owner, json={"approve": False})
+    assert rejected.status_code == 200
+    assert e.tasks.approval(own["id"])["state"] == "rejected"
+
+    _, stale = awaiting(e)
+    del e.functions.roles[(e.workspace, e.owner)]
+    gone = call(e, "POST", f"/api/buds/approvals/{stale['id']}", e.admin, json={"approve": True})
+    assert gone.status_code == 403
+
+
+def test_disabled_flag_hides_endpoints(env):
+    e = env
+    task = assign(e).json()["task"]
+    e.app.state.config.bud_tasks_enabled = False
+    assert call(e, "GET", "/api/buds/features", e.owner).json() == {"tasks": False}
+    assert e.client.get("/api/buds/features").status_code == 403
+    missing = e.client.get("/api/does-not-exist")
+    requests = [
+        (
+            "POST",
+            "/api/buds/tasks",
+            {
+                "json": {
+                    "workspace": e.workspace,
+                    "dot": e.dot,
+                    "request": "x",
+                    "question": str(uuid4()),
+                }
+            },
+        ),
+        ("GET", "/api/buds/tasks", {"params": {"workspace": e.workspace}}),
+        ("GET", f"/api/buds/tasks/{task['id']}", {}),
+        ("POST", f"/api/buds/tasks/{task['id']}/cancel", {}),
+        ("POST", f"/api/buds/approvals/{uuid4()}", {"json": {"approve": True}}),
+        ("GET", "/api/activity", {"params": {"workspace": e.workspace}}),
+        (
+            "POST",
+            "/api/activity",
+            {
+                "json": {
+                    "workspace": e.workspace,
+                    "kind": "build_started",
+                    "summary": "Build",
+                    "refs": [],
+                    "visible_to": "workspace",
+                }
+            },
+        ),
+    ]
+    for method, path, kwargs in requests:
+        result = call(e, method, path, e.owner, **kwargs)
+        assert (result.status_code, result.json()) == (404, missing.json()), (path, result.text)
+    assert e.tasks.get(task["id"])["state"] == "assigned"
+    e.app.state.config.bud_tasks_enabled = True
+    assert call(e, "GET", "/api/buds/features", e.owner).json() == {"tasks": True}
+
+
+def test_activity_post_only_build_kinds(env):
+    e = env
+
+    def post(user=None, **fields):
+        body = {
+            "workspace": e.workspace,
+            "kind": "build_started",
+            "summary": "Started the login page build",
+            "refs": ["PR 12"],
+            "visible_to": "workspace",
+            **fields,
+        }
+        return call(e, "POST", "/api/activity", user or e.owner, json=body)
+
+    for kind in ("task_assigned", "finding", "decision", "monitor_update"):
+        assert post(kind=kind).status_code == 422
+    assert post(actor_kind="bud").status_code == 422
+    assert post(summary="").status_code == 422
+    for scope in ("user:" + e.member, "channel:c-readable", "everyone"):
+        assert post(visible_to=scope).status_code == 403
+    assert post(user=e.outsider).status_code == 403
+    shared = post()
+    assert shared.status_code == 200, shared.text
+    entry = shared.json()["entry"]
+    assert (entry["actor_kind"], entry["actor"], entry["kind"]) == (
+        "main",
+        e.owner,
+        "build_started",
+    )
+    private = post(
+        kind="build_failed", summary="Login build failed on tests", visible_to="user:" + e.owner
+    )
+    assert private.status_code == 200
+    assert post(kind="build_completed").status_code == 200
+    e.activity.record(
+        e.workspace, "bud", e.dot, "finding", "Login channel note", visible_to="channel:c-readable"
+    )
+    e.activity.record(
+        e.workspace, "bud", e.dot, "finding", "Login hidden note", visible_to="channel:c-hidden"
+    )
+
+    mine = call(e, "GET", "/api/activity", e.owner, params={"workspace": e.workspace})
+    summaries = [row["summary"] for row in mine.json()["items"]]
+    assert "Login build failed on tests" in summaries
+    assert "Login channel note" in summaries and "Login hidden note" not in summaries
+    theirs = call(
+        e, "GET", "/api/activity", e.member, params={"workspace": e.workspace, "q": "login"}
+    )
+    found = [row["summary"] for row in theirs.json()["items"]]
+    assert "Started the login page build" in found
+    assert "Login build failed on tests" not in found
+    assert any("workspace_id=eq." + e.workspace in path for path in e.channel_calls)
+    assert (
+        call(e, "GET", "/api/activity", e.outsider, params={"workspace": e.workspace}).status_code
+        == 403
+    )

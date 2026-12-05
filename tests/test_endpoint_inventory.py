@@ -53,6 +53,18 @@ def test_all_private_routes_reject_anonymous_schema_valid_requests(tmp_path):
     rows = inventory(app)
     assert len(rows) >= 70
     assert all(row["boundary"] != "UNCLASSIFIED" for row in rows)
+    bud_task_routes = {
+        "/api/buds/features",
+        "/api/buds/tasks",
+        "/api/buds/tasks/{task_id}",
+        "/api/buds/tasks/{task_id}/cancel",
+        "/api/buds/approvals/{approval_id}",
+        "/api/activity",
+    }
+    by_path = {row["path"]: row["boundary"] for row in rows}
+    assert {by_path.get(path) for path in bud_task_routes} == {
+        "user-session-or-bearer-and-resource-authorization"
+    }
     schema = app.openapi()
     components = schema["components"]["schemas"]
     checked = []
