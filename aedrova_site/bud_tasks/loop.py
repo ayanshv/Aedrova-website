@@ -667,16 +667,21 @@ class _Run:
         return "\n".join([*lines, "</results>", CONSOLIDATE])
 
     def _with_missing_parts(self, report):
-        """A consolidated reply always names the parts that did not complete."""
+        """A consolidated reply always names the parts that did not complete.
+
+        A part counts as mentioned only when the reply contains its title: a Bud's name can be
+        short enough to appear inside other words, and one Bud can have several parts."""
         if not report or self._delegated() is None:
             return report
         missing = []
         for child in self.tasks.children(self.id):
-            name = self._part_name(child)
-            if child["state"] != "completed" and name.lower() not in report.lower():
-                missing.append(
-                    PART_MISSING.format(name=name, state=child["state"], title=child["title"])
+            if child["state"] == "completed" or child["title"].lower() in report.lower():
+                continue
+            missing.append(
+                PART_MISSING.format(
+                    name=self._part_name(child), state=child["state"], title=child["title"]
                 )
+            )
         return "\n\n".join([report, "\n".join(missing)]) if missing else report
 
     def _resume_decided(self):

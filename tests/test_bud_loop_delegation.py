@@ -296,3 +296,36 @@ def test_children_post_no_replies(env):
     [done] = entries(env, "part_done")
     assert done["task"] == child["id"] and done["visible_to"] == "user:" + env.user
     assert not [r for r in entries(env, "task_completed") if r["task"] == child["id"]]
+
+
+def test_missing_parts_are_named_by_title_for_short_names_and_shared_buds(env):
+    al = add_bud(env, "Al", "Research · Watch competitors")
+    first, second = "Collect competitor prices", "Collect competitor discounts"
+    model = ScriptedModel(
+        assess("collaborative", "Two research parts.", topic="pricing research"),
+        delegate([(al, first), (al, second)], plan="Al does both.", call_id="call_delegate"),
+        # "Al" appears inside "also" and "totals", which must not count as naming a part.
+        finish("Here are the totals; also see the notes."),
+    )
+    task = env.task(request=REQUEST, title="Pricing research")
+    assert run_task(task, env.deps(model), WORKER) == "awaiting_approval"
+    assert approve(env, task, model) == "waiting_for_children"
+
+    def refused():
+        raise Denied("This task reached its AI spending limit. Start a smaller task.")
+
+    for _ in range(2):
+        child = env.tasks.lease(WORKER)
+        if child["title"] == first:
+            script = (assess("best_fit", "Mine.", topic="competitor prices"), finish("A $10."))
+        else:
+            script = (refused,)
+        run_task(child, env.deps(ScriptedModel(*script)), WORKER)
+    assert env.tasks.wake_parents() == 1
+    assert run_task(env.tasks.lease(WORKER), env.deps(model), WORKER) == "completed"
+
+    [reply] = env.functions.replies
+    body = reply["body"]
+    assert body.startswith("Here are the totals; also see the notes.")
+    assert f"Al's part did not complete (failed): {second}" in body
+    assert first not in body
