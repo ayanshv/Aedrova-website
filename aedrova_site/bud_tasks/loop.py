@@ -11,7 +11,9 @@ Fit first: until the model calls ``assess`` it is offered nothing else. ``best_f
 hand-off and replies with the reason, the better option and what this Bud is best for, with no
 app tools run; a topic another open task holds ends the task with a pointer to that task.
 ``collaborative`` is recorded and continues for now (``_collaborative_functions`` is the hook
-for the ``delegate`` built-in). Two answers without ``assess`` default the fit to ``best_fit``.
+for the ``delegate`` built-in). Two answers without ``assess`` default the fit to ``best_fit``
+(their calls are refused, never run). The ``assess`` turn is a model turn, so it counts as one
+of the task's ``max_steps``. A hand-off stored before a crash resumes into its reply.
 
 Resume design (approval or crash):
 
@@ -298,14 +300,12 @@ class _Run:
                 "approvals": {},
             }
             self._save()  # refuses a request that holds a credential before the model sees it
-        elif "fit" not in self.conversation and "assess_misses" not in self.conversation:
-            if any(i.get("type") == "function_call" for i in self.conversation["items"]):
-                # Started before fit assessment existed: finish it the way it began.
-                self.conversation["fit"] = {"fit": "best_fit"}
+        self._resume_decided()
         self._resume_open_step()
         while True:
             for item in self._unanswered():
                 self._answer(item["call_id"], self._handle(item))
+            # Every model turn counts, the assess turn included.
             if self.conversation["turns"] >= self.deps.max_steps:
                 self._end("failed", f"Stopped after {self.deps.max_steps} steps.")
             self._authorized()
@@ -326,6 +326,8 @@ class _Run:
                 misses = self.conversation.get("assess_misses", 0) + 1
                 self.conversation["assess_misses"] = misses
                 if misses >= 2:
+                    for item in calls:  # offered only assess: these never run
+                        self._answer(item["call_id"], NOT_ASSESSED)
                     self._default_fit()
                 elif not calls:
                     self.conversation["items"].append({"role": "user", "content": ASSESS_FIRST})
@@ -400,7 +402,8 @@ class _Run:
         except Denied as error:
             self._end("blocked", str(error))
 
-    def _record(self, kind, summary, *, details=None, refs=()):
+    def _record(self, kind, summary, *, details=None, refs=(), once=False):
+        """Record activity; ``once`` writes this kind at most once per task (resume-safe)."""
         try:
             self.deps.activity.record(
                 self.task["workspace"],
@@ -412,6 +415,7 @@ class _Run:
                 details=details,
                 refs=refs,
                 visible_to="user:" + self.task["assigned_by"],
+                key=f"{self.id}:{kind}" if once else None,
             )
         except Denied:
             LOG.warning("Bud task %s: an activity entry was refused", self.id)
@@ -448,12 +452,36 @@ class _Run:
         (and handles it as ``_builtin_delegate``); until then a collaborative Bud works alone."""
         return []
 
+    def _resume_decided(self):
+        """A hand-off stored before a crash: finish its reply; app tools are never offered.
+
+        The assess call that made it is answered again (the topic is already this task's, the
+        reply id is stable and the activity entries are written once). Without one, the reply
+        is rebuilt from the stored hand-off."""
+        if self._fit() is not None:
+            return
+        if self.task.get("fit") != "not_suitable" and not self.task.get("handoff"):
+            return
+        for item in reversed(self.conversation["items"]):
+            if item.get("type") == "function_call" and item.get("name") == "assess":
+                self._handle(item)  # ends the task on the hand-off or duplicate path
+                break
+        handoff = self.task.get("handoff") or {}
+        self._final(self._handoff_tail(self.names.get(str(handoff.get("target")), MAIN_NAME)))
+
+    def _handoff_tail(self, target):
+        lines = [HANDED_OFF.format(target=target)]
+        best_for = profiles.profile(self.bud).get("best_for") or ()
+        if best_for:
+            lines.append(BEST_USED_FOR.format(items=", ".join(best_for)))
+        return "\n".join(lines)
+
     def _default_fit(self):
         """Two answers without ``assess``: carry on as the best fit and leave a note."""
         self.conversation["fit"] = {"fit": "best_fit"}
         self._save()
         self.tasks.set_fit(self.id, "best_fit", worker_id=self.worker)
-        self._record("finding", FIT_NOT_ASSESSED)
+        self._record("finding", FIT_NOT_ASSESSED, once=True)
 
     def _builtin_assess(self, args):
         fit, better = args["fit"], args.get("better")
@@ -486,6 +514,8 @@ class _Run:
         try:
             self.tasks.set_handoff(self.id, handoff, worker_id=self.worker)
         except (ValueError, Denied) as error:
+            # The topic is already claimed by this task; a corrected assess keeps it (the
+            # claim returns None for a topic the task holds) and the task ends either way.
             return "Not done: " + str(error)
         self.tasks.set_fit(self.id, "not_suitable", worker_id=self.worker)
         target = self.names.get(better, MAIN_NAME)
@@ -493,10 +523,10 @@ class _Run:
             "handoff_offered",
             f"Suggested {target} for: {self.task['title']}",
             details={"target": better, "reason": reason},
+            once=True,
         )
-        items = ", ".join(profiles.profile(self.bud)["best_for"])
-        tail = [HANDED_OFF.format(target=target), BEST_USED_FOR.format(items=items)]
-        self._final("\n\n".join([reason, "\n".join(tail)]), "\n".join(tail))
+        tail = self._handoff_tail(target)
+        self._final(reason + "\n\n" + tail, tail)
 
     def _duplicate(self, holder):
         """Another open task holds this topic: point to it instead of starting again."""
@@ -522,6 +552,7 @@ class _Run:
             "duplicate_avoided",
             f"Already being handled by {name}: {what}",
             details={"holder": holder.get("id")},
+            once=True,
         )
         self._final(reply)
 

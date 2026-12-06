@@ -4,7 +4,7 @@ before starting, so nobody repeats work. Visibility is enforced in every read.""
 import json
 import re
 import time
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from sqlalchemy import text
 
@@ -107,7 +107,10 @@ class Activity:
         details=None,
         refs=(),
         visible_to="workspace",
+        key=None,
     ):
+        """Add one entry. With ``key``, the entry is written at most once: a repeat with the
+        same key (a resumed task recording the same event) is ignored."""
         if kind not in KINDS:
             raise ValueError(f"Unknown activity kind: {kind}")
         if actor_kind not in ACTOR_KINDS:
@@ -121,7 +124,7 @@ class Activity:
         if credential_rules("\n".join((summary, details_text, refs_text)).encode()):
             raise Denied("Activity entries cannot contain credentials.")
         values = dict(
-            id=str(uuid4()),
+            id=str(uuid5(NAMESPACE_URL, "aedrova:activity:" + key)) if key else str(uuid4()),
             workspace=workspace,
             actor_kind=actor_kind,
             actor=actor,
@@ -139,7 +142,7 @@ class Activity:
                     "INSERT INTO workspace_activity (id, workspace, actor_kind, actor, kind, "
                     "task, summary, details, refs, visible_to, created) VALUES (:id, "
                     ":workspace, :actor_kind, :actor, :kind, :task, :summary, :details, "
-                    ":refs, :visible_to, :created)"
+                    ":refs, :visible_to, :created) ON CONFLICT (id) DO NOTHING"
                 ),
                 values,
             )

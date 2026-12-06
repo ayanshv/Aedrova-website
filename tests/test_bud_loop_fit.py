@@ -320,21 +320,107 @@ def test_collaborative_records_fit_and_continues(env):
     assert done["result"]["report"].startswith("Others could help.")
 
 
-def test_task_started_before_fit_assessment_resumes_without_it(env):
+class Crash(BaseException):
+    """The worker process dying: not caught by the loop."""
+
+
+def test_invalid_assess_then_unavailable_still_requires_assess_on_resume(env):
+    from test_bud_loop import unavailable
+
     counter = Counter()
     env.toolset.available.append((write_tool(counter), ROW))
+    model = ScriptedModel(
+        assess("not_suitable", "Not mine.", better=str(uuid4())),
+        unavailable,
+        assess(),
+        finish("Done."),
+    )
     task = env.task()
-    env.tasks.transition(task["id"], "planning", worker_id=WORKER)
-    env.tasks.transition(task["id"], "running", worker_id=WORKER)
-    started = call("notion__create_page", {"title": "Refund policy"}, call_id="call_old")
-    conversation = {
-        "items": [{"role": "user", "content": task["request"]}, *started["output_items"]],
-        "turns": 1,
-        "approvals": {},
-    }
-    env.tasks.save_conversation(task["id"], conversation, worker_id=WORKER)
-    model = ScriptedModel(finish("Created the page."))
+    assert run_task(task, env.deps(model), WORKER) == "retry"
+    env.clock.now += 61
+    assert run_task(env.tasks.lease(WORKER), env.deps(model), WORKER) == "completed"
+    assert model.calls[2]["functions"] == ["assess"]
+    assert env.tasks.get(task["id"])["fit"] == "best_fit"
 
+
+def test_crash_after_hand_off_is_recorded_resumes_into_the_reply_without_tools(env, monkeypatch):
+    scout = add_bud(env, "Scout", "Research · Watch competitors")
+    counter = Counter()
+    env.toolset.available.append((write_tool(counter), ROW))
+    model = ScriptedModel(assess("not_suitable", "Research is not mine.", better=scout))
+    task = env.task()
+    real_set_fit = env.tasks.set_fit
+
+    def crash_after_not_suitable(task_id, fit, **kwargs):
+        real_set_fit(task_id, fit, **kwargs)
+        if fit == "not_suitable":
+            monkeypatch.setattr(env.tasks, "set_fit", real_set_fit)
+            raise Crash()
+
+    monkeypatch.setattr(env.tasks, "set_fit", crash_after_not_suitable)
+    try:
+        run_task(task, env.deps(model), WORKER)
+    except Crash:
+        pass
+    else:
+        raise AssertionError("expected the crash")
+    assert env.functions.replies == []
+
+    # Resume: nothing more is scripted, so asking the model again would fail the test.
     assert run_task(env.tasks.get(task["id"]), env.deps(model), WORKER) == "completed"
-    assert counter.runs == [{"title": "Refund policy"}]
-    assert "assess" not in model.calls[0]["functions"]
+    assert counter.runs == [] and env.connections.accessed == 0
+    [reply] = env.functions.replies
+    assert reply["body"].startswith("Research is not mine.") and "Scout" in reply["body"]
+    assert env.tasks.get(task["id"])["handoff"]["target"] == scout
+
+
+def test_crash_after_recording_hand_off_records_it_once(env):
+    scout = add_bud(env, "Scout", "Research · Watch competitors")
+    real = env.functions.post_bud_task_reply
+    crashed = []
+
+    def crash_once(**kwargs):
+        if not crashed:
+            crashed.append(1)
+            raise Crash()
+        return real(**kwargs)
+
+    env.functions.post_bud_task_reply = crash_once
+    model = ScriptedModel(assess("not_suitable", "Research is not mine.", better=scout))
+    task = env.task()
+    try:
+        run_task(task, env.deps(model), WORKER)
+    except Crash:
+        pass
+    assert run_task(env.tasks.get(task["id"]), env.deps(model), WORKER) == "completed"
+    assert len(entries(env, "handoff_offered")) == 1
+    assert len(env.functions.replies) == 1
+
+
+def test_second_miss_does_not_run_its_calls(env):
+    counter = Counter()
+    env.toolset.available.append((write_tool(counter), ROW))
+    model = ScriptedModel(
+        text_only("Here it is."),
+        call("notion__create_page", {"title": "Refund policy"}),
+        finish("Nothing was created."),
+    )
+    task = env.task()
+    assert run_task(task, env.deps(model), WORKER) == "completed"
+    assert counter.runs == []
+    assert outputs(model.calls[2])[-1] == loop.NOT_ASSESSED
+    assert "notion__create_page" in model.calls[2]["functions"]
+    assert env.tasks.get(task["id"])["fit"] == "best_fit"
+    assert len(entries(env, "finding")) == 1
+
+
+def test_hand_off_reply_skips_best_used_for_when_there_is_none(env, monkeypatch):
+    monkeypatch.setattr(
+        profiles,
+        "profile",
+        lambda bud: {"specialization": "X", "strengths": (), "limitations": (), "best_for": ()},
+    )
+    model = ScriptedModel(assess("not_suitable", "Not mine.", better="main"))
+    task = env.task()
+    assert run_task(task, env.deps(model), WORKER) == "completed"
+    assert "best used for" not in env.functions.replies[0]["body"]
