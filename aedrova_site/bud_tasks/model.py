@@ -27,31 +27,12 @@ UNAVAILABLE = "The AI service is unavailable right now."
 TASK_LIMIT = "This task reached its AI spending limit. Start a smaller task."
 # A daily update near its cap answers in fewer tokens, but never fewer than this.
 MIN_REPORT_OUTPUT_TOKENS = 1000
-# Refusals that mean the team's AI budget or allowance is used up (from Store.create_run,
-# Store.reserve and the budgets module), as opposed to a transient or configuration problem.
-TEAM_LIMITS = (
-    "Your workspace's included AI allowance has been used",
-    "Free AI allowance reached",
-    "Not enough included AI remains",
-    "Shared five-hour AI capacity reached",
-    "Weekly AI allowance reached",
-    "Monthly AI budget reached",
-    "Monthly AI request limit reached",
-)
+# A daily update answers in short turns, so several fit under its small cost cap.
+MONITOR_OUTPUT_TOKENS = 1500
 
 
 class TaskLimit(Denied):
     """This task's own spending cap is reached; nothing was sent."""
-
-
-class OutOfBudget(Denied):
-    """The team's AI budget or allowance is used up; nothing was sent."""
-
-
-def _team_limit(error):
-    """Raise ``OutOfBudget`` for a refusal that means the team's AI budget is used up."""
-    if not isinstance(error, OutOfBudget) and str(error).startswith(TEAM_LIMITS):
-        raise OutOfBudget(str(error)) from error
 
 
 class BudModel:
@@ -141,21 +122,19 @@ class BudModel:
     def respond(self, task, instructions, input_items, functions, *, seq=None):
         """One model call. The result also carries ``spend``: {spent, limit} for the task.
 
-        Raises ``TaskLimit`` when the task's cap is reached and ``OutOfBudget`` when the team's
-        AI budget is used up; neither sends anything."""
+        Raises ``TaskLimit`` when the task's cap is reached. The ledger's typed refusals
+        (``BudgetExhausted``, ``ShortOfBudget``) pass through unchanged. None of them sends
+        anything."""
         if "codex" not in self.config.models:
             raise Denied("Bud AI is not configured yet. No model request was made.")
         model = self.config.models["codex"]
         url, headers, model_id = self._target()
-        try:
-            run, previous = self._run(task)
-        except Denied as error:
-            _team_limit(error)
-            raise
+        run, previous = self._run(task)
         runs = [*previous, run["id"]]
         self.store.rate_limit("inference:" + run["id"], limit=120)
         limits = self.store.run_limits(run)
-        output = max(1, min(MAX_OUTPUT_TOKENS, int(limits["output_tokens"])))
+        ceiling = MONITOR_OUTPUT_TOKENS if task.get("origin") == "monitor" else MAX_OUTPUT_TOKENS
+        output = max(1, min(ceiling, int(limits["output_tokens"])))
         body = {
             "model": model_id,
             "instructions": instructions,
@@ -201,13 +180,9 @@ class BudModel:
             # new, honestly billed request rather than a refused replay.
             seq = self.store.run_calls(run["id"])
         fingerprint = b"bud:" + str(seq).encode() + b":" + encoded
-        try:
-            identifier, cached = self.store.reserve(
-                run, hashlib.sha256(fingerprint).hexdigest(), amount, {**model, "id": model_id}
-            )
-        except Denied as error:
-            _team_limit(error)
-            raise
+        identifier, cached = self.store.reserve(
+            run, hashlib.sha256(fingerprint).hexdigest(), amount, {**model, "id": model_id}
+        )
         if cached is not None:
             try:
                 result = _parse(json.loads(cached))

@@ -49,6 +49,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
+from decimal import Decimal, InvalidOperation
 from types import SimpleNamespace
 from typing import NoReturn
 from uuid import NAMESPACE_URL, uuid4, uuid5
@@ -58,7 +59,7 @@ from aedrova_site.bud_providers import CATALOG
 from aedrova_site.bud_tasks import profiles, schedule
 from aedrova_site.bud_tasks.activity import search_words
 from aedrova_site.bud_tasks.authority import ALREADY_POSTED, GONE, NOT_MEMBER, QUESTION_GONE
-from aedrova_site.bud_tasks.model import UNAVAILABLE, OutOfBudget, TaskLimit
+from aedrova_site.bud_tasks.model import UNAVAILABLE, TaskLimit
 from aedrova_site.bud_tasks.store import (
     FITS,
     HANDOFF_CONTEXT_LIMIT,
@@ -73,6 +74,7 @@ from aedrova_site.bud_tools.http import Uncertain
 from aedrova_site.bud_tools.registry import Toolset, validate
 from aedrova_site.credential_patterns import credential_rules
 from aedrova_site.store import Denied
+from aedrova_site.store_errors import BudgetExhausted, ShortOfBudget
 
 LOG = logging.getLogger(__name__)
 MAX_STEPS = 25
@@ -192,7 +194,23 @@ OUT_OF_BUDGET = (
     "It will try again tomorrow."
 )
 REPORT_TITLE = "{name} — Daily update ({date})"
-CAPPED = "This report reached its spending limit before it was written, so it has no findings."
+PARTIAL = "This report {why}, so it has no findings."
+AT_SPEND_LIMIT = "reached its spending limit before it was written"
+AT_STEP_LIMIT = "reached its step limit before it was written"
+SHORT_OF_AI = "ran short of the team's remaining AI before it was written"
+FIGURE_PROBLEM = (
+    "Not done: {figures} {verb} not returned by a tool. Use only figures from tool results, "
+    "or remove {pronoun}, then finish again."
+)
+NOT_CONFIRMED_MARK = " (not confirmed)"
+SECTIONS = ("covered", "interpretation", "needs attention", "next steps", "sources checked")
+# A figure as written: 1,234 / 1234.5 / 12, with an optional currency sign or percent.
+FIGURE = re.compile(r"(?<![\w.,])([$€£]?)(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(%?)(?!\w)")
+SMALL_COUNT = 10  # counts this small are taken as tallies of what a tool listed
+POOL_LIMIT = 200
+EARLIER_LEFT_OUT = (
+    ", the last 24 hours only; earlier hours since the previous update were not included"
+)
 COULD_NOT_CHECK = "Could not check: {label}"
 NOT_FOR_MONITOR = "Not done: a daily update cannot ask other Buds. Do it yourself."
 MONITOR_BUILTINS = ("activity_search", "finish")
@@ -396,6 +414,14 @@ def _provider_name(provider):
     return entry[0] if entry else provider
 
 
+def _figure(text):
+    """The value of a figure as written ("1,234.50"), or None."""
+    try:
+        return Decimal(text.replace(",", ""))
+    except InvalidOperation:
+        return None
+
+
 def _near_limit(spend):
     """True when a model result's ``spend`` has reached 70% of the task's cap."""
     if not isinstance(spend, dict):
@@ -432,7 +458,7 @@ class _Run:
         self.team = self._team()
         self.assess_function = _assess_function([*self.team, "main"])
         if self.monitor is not None:
-            self._prepare_monitor()
+            self._prepare_monitor(self.tasks.conversation(self.id))
             self.instructions = self._monitor_instructions()
             builtins = [f for f in BUILTINS if f["name"] in MONITOR_BUILTINS]
         else:
@@ -454,6 +480,8 @@ class _Run:
             if self.monitor is not None:
                 self.conversation["fit"] = {"fit": "best_fit"}  # best fit by construction
             self._save()  # refuses a request that holds a credential before the model sees it
+        if self.monitor is not None:
+            self._resume_monitor()
         self._resume_decided()
         self._resume_open_step()
         while True:
@@ -465,6 +493,8 @@ class _Run:
                 self._save()
             # Every model turn counts, the assess turn included.
             if self.conversation["turns"] >= self.deps.max_steps:
+                if self.monitor is not None:
+                    self._final(self._report(self._partial_report(AT_STEP_LIMIT)))
                 self._end("failed", f"Stopped after {self.deps.max_steps} steps.")
             self._authorized()
             try:
@@ -474,10 +504,11 @@ class _Run:
             except Denied as error:
                 if str(error) == UNAVAILABLE:
                     self._retry_later()
-                if self.monitor is not None and isinstance(error, OutOfBudget):
+                if self.monitor is not None and isinstance(error, BudgetExhausted):
                     self._monitor_done(OUT_OF_BUDGET.format(name=self.name), "notice")
-                if self.monitor is not None and isinstance(error, TaskLimit):
-                    self._final(self._report(self._capped_report()))
+                if self.monitor is not None and isinstance(error, (TaskLimit, ShortOfBudget)):
+                    why = AT_SPEND_LIMIT if isinstance(error, TaskLimit) else SHORT_OF_AI
+                    self._final(self._report(self._partial_report(why)))
                 self._end("failed", str(error))
             self.conversation["unavailable"] = 0
             if self.monitor is not None and _near_limit(response.get("spend")):
@@ -1049,10 +1080,11 @@ class _Run:
             self._end("cancelled")
         return monitor
 
-    def _prepare_monitor(self):
+    def _prepare_monitor(self, saved=None):
         """Read tools for the monitor's sources only, and the report's fixed facts.
 
-        The period ends when the task was created, so a resumed run writes the same text."""
+        The period ends when the task was created, and the sources' availability is taken from
+        ``saved`` (the conversation) once it holds it, so a resumed run writes the same text."""
         full = self.toolset
         sources = self.monitor["sources"]
         wanted = {(s["provider"], s["resource"]) for s in sources}
@@ -1080,6 +1112,12 @@ class _Run:
             )
             problem = None if usable else self._source_problem(full, provider)
             self.sources.append((label, provider, problem))
+        kept = (saved or {}).get("monitor_sources")
+        if isinstance(kept, list) and len(kept) == len(self.sources):
+            self.sources = [
+                (label, provider, tuple(problem) if problem else None)
+                for label, provider, problem in kept
+            ]
         end = int(self.task["created"])
         rows = self.deps.activity.shared(
             self.task["workspace"], "monitor_update", actor=self.task["dot"], before=end, limit=50
@@ -1104,8 +1142,11 @@ class _Run:
             zone = schedule.zone(self.monitor["tz"])
         except ValueError:
             zone = schedule.zone("UTC")
+        self.zone = zone
         when = [datetime.fromtimestamp(t, zone).strftime("%Y-%m-%d %H:%M") for t in (start, end)]
         self.period = f"{when[0]} to {when[1]} ({zone.key})"
+        if self.previous is not None and self.previous["created"] < end - DAY:
+            self.period += EARLIER_LEFT_OUT  # a day was skipped: say what is not covered
         date = str(self.task.get("run_key") or "").partition(":")[2]
         if not re.fullmatch(r"\d{4}-\d{2}-\d{2}", date):
             date = datetime.fromtimestamp(end, zone).strftime("%Y-%m-%d")
@@ -1170,7 +1211,7 @@ class _Run:
             text = str(self.previous["summary"]).strip()
             if len(text) > PREVIOUS_LIMIT:
                 text = text[: PREVIOUS_LIMIT - 1] + "…"
-            day = time.strftime("%Y-%m-%d", time.gmtime(self.previous["created"]))
+            day = datetime.fromtimestamp(self.previous["created"], self.zone).strftime("%Y-%m-%d")
             lines += [f"Your previous update ({day}):", PREVIOUS_NOTE, "<previous>"]
             lines += [_inert(text), "</previous>"]
         if self.notes:
@@ -1228,11 +1269,31 @@ class _Run:
             if problem is not None or (label in failed and label not in checked)
         ]
 
+    def _resume_monitor(self):
+        """Keep the sources' availability from the first pass, and finish a saved update.
+
+        After a crash the stored result and the once-written activity entry are the same text,
+        whatever changed in the connections meanwhile."""
+        if "monitor_sources" not in self.conversation:
+            self.conversation["monitor_sources"] = [
+                [label, provider, list(problem) if problem else None]
+                for label, provider, problem in self.sources
+            ]
+            self._save()
+        final = self.conversation.get("final")
+        if isinstance(final, dict):
+            self._monitor_done(final["text"], final["kind"])
+
     def _with_frame(self, report):
-        """Every update starts with its title line and states the period it covers."""
+        """Every update starts with its exact title line and states the period it covers.
+
+        A first line that looks like a title (it says "daily update") is replaced; otherwise
+        the title is added above it."""
         lines = report.splitlines() or [""]
-        if "daily update" in lines[0].lower():
-            head, rest = [lines[0]], lines[1:]
+        if lines[0].strip() == self.title:
+            head, rest = [self.title], lines[1:]
+        elif "daily update" in lines[0].lower():
+            head, rest = [self.title], lines[1:]
         else:
             head, rest = [self.title], lines
         if "covered:" not in report.lower():
@@ -1258,8 +1319,8 @@ class _Run:
                 missing.append(COULD_NOT_CHECK.format(label=label))
         return "\n\n".join([report, "\n".join(missing)]) if missing else report
 
-    def _capped_report(self):
-        """The report the loop writes itself when the cap is reached before the model did."""
+    def _partial_report(self, why):
+        """The report the loop writes itself when a limit stops the model before it did."""
         checked = self.conversation.get("checked", [])
         read = [label for label, _, _ in self.sources if label in checked]
         unread = [label for label, _, _ in self.sources if label not in checked]
@@ -1267,16 +1328,119 @@ class _Run:
             [
                 self.title,
                 "Covered: " + self.period,
-                CAPPED,
+                PARTIAL.format(why=why),
                 f"Sources checked: {', '.join(read) or 'none'}. "
                 f"Could not check: {', '.join(unread) or 'none'}.",
             ]
         )
 
+    def _figure_pool(self):
+        """Every number a tool returned in this run, plus the previous update, title and period."""
+        texts = [
+            str(item.get("output") or "")
+            for item in self.conversation["items"]
+            if item.get("type") == "function_call_output"
+            and str(item.get("output") or "").startswith("Done and confirmed")
+        ]
+        texts += [self.title, self.period]
+        if self.previous is not None:
+            texts.append(str(self.previous["summary"]))
+        pool = []
+        for text in texts:
+            for match in FIGURE.finditer(text):
+                value = _figure(match.group(2))
+                if value is not None and value not in pool:
+                    pool.append(value)
+        return pool[:POOL_LIMIT]
+
+    @staticmethod
+    def _derived(pool):
+        """Differences and percentage changes (whole and one decimal) between returned figures."""
+        derived = set()
+        for a in pool:
+            for b in pool:
+                if a == b:
+                    continue
+                derived.add(abs(a - b))
+                if b:
+                    change = abs((a - b) * 100 / b)
+                    derived.add(change.quantize(Decimal("1")))
+                    derived.add(change.quantize(Decimal("0.1")))
+        return derived
+
+    @staticmethod
+    def _supported(value, pool, derived):
+        """A figure counts as returned when a tool gave it (or it in minor units), it is a small
+        tally, or it is the difference or percentage change between two returned figures."""
+        if value in pool or value * 100 in pool or value in derived:
+            return True
+        return value == value.to_integral_value() and 0 <= value <= SMALL_COUNT
+
+    def _confirmed_lines(self, report):
+        """Indexes of the report's lines in its "Confirmed" section."""
+        inside, found = False, []
+        for index, line in enumerate(report.splitlines()):
+            head = line.strip().lstrip("-*# ").lower()
+            if head.startswith("confirmed"):
+                inside = True
+            elif head.startswith(SECTIONS) or "could not check" in head[:20]:
+                inside = False
+            if inside:
+                found.append(index)
+        return found
+
+    def _grounded(self, report):
+        """(report, problem): figures under "Confirmed" must come from this run's tools.
+
+        The first time, the unsupported figures go back to the model; after that they are
+        removed and their lines marked as not confirmed."""
+        lines = report.splitlines()
+        indexes = self._confirmed_lines(report)
+        if not indexes:
+            return report, None
+        pool = self._figure_pool()
+        derived = self._derived(pool)
+        unsupported = []
+        for index in indexes:
+            for match in FIGURE.finditer(lines[index]):
+                value = _figure(match.group(2))
+                if value is not None and not self._supported(value, pool, derived):
+                    unsupported.append(match.group(2))
+        if not unsupported:
+            return report, None
+        if not self.conversation.get("figures_sent_back"):
+            self.conversation["figures_sent_back"] = True
+            figures = list(dict.fromkeys(unsupported))
+            several = len(figures) > 1
+            named = ", ".join(figures[:-1]) + " and " + figures[-1] if several else figures[0]
+            return report, FIGURE_PROBLEM.format(
+                figures=("figures " if several else "figure ") + named,
+                verb="were" if several else "was",
+                pronoun="them" if several else "it",
+            )
+
+        def strip(match):
+            value = _figure(match.group(2))
+            return (
+                "" if value is not None and not self._supported(value, pool, derived) else match[0]
+            )
+
+        for index in indexes:
+            cleaned = FIGURE.sub(strip, lines[index])
+            if cleaned != lines[index]:
+                lines[index] = " ".join(cleaned.split()) + NOT_CONFIRMED_MARK
+        return "\n".join(lines), None
+
     def _monitor_done(self, text, kind) -> NoReturn:
         """Store the update (or notice) for the workspace and complete the task, once.
 
-        Nothing is posted here: the stored result is posted to the team's general channel."""
+        Nothing is posted here: the stored result is posted to the team's general channel.
+        The text is saved first; a resumed run completes with that saved text."""
+        final = self.conversation.get("final") if self.conversation else None
+        if isinstance(final, dict):
+            text, kind = final["text"], final["kind"]
+        elif self.conversation is not None:
+            self.conversation["final"] = {"text": text, "kind": kind}
         self._save()  # fenced: a cancelled task records nothing more
         self._record(
             "monitor_update",
@@ -1390,9 +1554,12 @@ class _Run:
         has a reply completes the task with a note; one that is gone fails it."""
         if credential_rules(report.encode()):
             return "The report looks like it contains a credential. Remove it and finish again."
-        self._save()  # fenced: a cancelled task never posts or logs completion
         if self.monitor is not None:
+            report, problem = self._grounded(report)
+            if problem is not None:
+                return problem
             self._monitor_done(report, "report")
+        self._save()  # fenced: a cancelled task never posts or logs completion
         note = None
         if self.task.get("reply_to"):
             try:

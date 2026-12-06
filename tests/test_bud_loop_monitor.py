@@ -6,15 +6,20 @@ import json
 from dataclasses import replace
 from uuid import uuid4
 
+import httpx
 import pytest
 import test_bud_loop
+from cryptography.fernet import Fernet
 from test_bud_loop import TOKEN, WORKER, ScriptedModel, call, finish
+from test_bud_model import USAGE
+from test_bud_model import config as model_config
 
 from aedrova_site.bud_tasks.loop import run_task
-from aedrova_site.bud_tasks.model import OutOfBudget, TaskLimit
+from aedrova_site.bud_tasks.model import BudModel, TaskLimit
 from aedrova_site.bud_tasks.monitors import MonitorStore
 from aedrova_site.bud_tools.registry import Tool
-from aedrova_site.store import Denied
+from aedrova_site.store import Denied, Store
+from aedrova_site.store_errors import BudgetExhausted, ShortOfBudget
 
 env = test_bud_loop.env  # the loop tests' fixture
 
@@ -406,7 +411,7 @@ def test_out_of_budget_completes_with_notice(mon):
     monitor = env.monitor()
 
     def out_of_budget():
-        raise OutOfBudget("Monthly AI budget reached. Wait for reset or review your plan.")
+        raise BudgetExhausted("Monthly AI budget reached. Wait for reset or review your plan.")
 
     model = ScriptedModel(out_of_budget)
     task = env.monitor_task(monitor)
@@ -423,7 +428,7 @@ def test_out_of_budget_completes_with_notice(mon):
 
 def test_out_of_budget_still_fails_an_ordinary_task(env):
     def out_of_budget():
-        raise OutOfBudget("Monthly AI budget reached. Wait for reset or review your plan.")
+        raise BudgetExhausted("Monthly AI budget reached. Wait for reset or review your plan.")
 
     task = env.task()
     assert run_task(task, env.deps(ScriptedModel(out_of_budget)), WORKER) == "failed"
@@ -475,3 +480,250 @@ def test_paused_or_deleted_monitor_cancels_quietly(mon):
 
     assert model.calls == [] and updates(env) == []
     assert env.functions.replies == []
+
+
+PARTIAL = "This report {why}, so it has no findings."
+
+
+def provider_call(name, arguments, call_id):
+    """A Responses API payload with one function call."""
+    return {
+        "status": "completed",
+        "output": [
+            {
+                "type": "function_call",
+                "call_id": call_id,
+                "name": name,
+                "arguments": json.dumps(arguments),
+            }
+        ],
+        "usage": USAGE,
+    }
+
+
+def test_multi_source_report_completes_under_the_real_cap(mon, tmp_path):
+    env = mon
+    ledger = Store(
+        f"sqlite:///{tmp_path / 'ledger.sqlite'}", Fernet.generate_key().decode(), free_enabled=True
+    )
+    ledger.activate_free(env.user, env.workspace)
+    page, _ = read("notion.read_page", "Page", {"title": "Roadmap", "body": "x" * 3000})
+    balance, _ = read("stripe.balance", "Balance", {"available": 1234, "pending": 50})
+    issues, _ = read("github.list_issues", "Issues", {"open": 7, "titles": ["y" * 200] * 10})
+    env.toolset.available += [(page, NOTION), (balance, STRIPE), (issues, GITHUB)]
+    report = "\n".join(
+        [
+            TITLE,
+            COVERED,
+            "Confirmed: Balance 1,234 with 50 pending. 7 open issues.",
+            "Sources checked: Notion (page-root), Stripe (acct_12345), GitHub (acme/app).",
+        ]
+    )
+    script = [
+        provider_call("notion__read_page", {}, "c1"),
+        provider_call("stripe__balance", {}, "c2"),
+        provider_call("github__list_issues", {}, "c3"),
+        provider_call("finish", {"report": report}, "c4"),
+    ]
+    bodies = []
+
+    def answer(request):
+        bodies.append(json.loads(request.content))
+        return httpx.Response(200, json=script[len(bodies) - 1])
+
+    model = BudModel(model_config(), ledger, transport=httpx.MockTransport(answer))
+    task = env.monitor_task(env.monitor([NOTION, STRIPE, GITHUB]))
+
+    assert run_task(task, env.monitor_deps(model), WORKER) == "completed"
+
+    assert env.tasks.get(task["id"])["result"] == {"report": report, "kind": "report"}
+    assert len(bodies) == 4 and {b["max_output_tokens"] for b in bodies} <= {1500}
+    assert NEAR_LIMIT not in json.dumps(bodies[-1]["input"])
+    ledger.engine.dispose()
+
+
+def test_step_limit_writes_the_partial_report(mon):
+    env = mon
+    page, _ = read("notion.read_page", "Page")
+    balance, _ = read("stripe.balance", "Balance", {"available": 5})
+    env.toolset.available += [(page, NOTION), (balance, STRIPE)]
+    model = ScriptedModel(call("stripe__balance", {}), call("stripe__balance", {}))
+    task = env.monitor_task(env.monitor([NOTION, STRIPE]))
+
+    assert run_task(task, env.deps(model, monitors=env.monitors, max_steps=2), WORKER) == (
+        "completed"
+    )
+
+    assert env.tasks.get(task["id"])["result"]["report"] == "\n".join(
+        [
+            TITLE,
+            COVERED,
+            PARTIAL.format(why="reached its step limit before it was written"),
+            "Sources checked: Stripe (acct_12345). Could not check: Notion (page-root).",
+        ]
+    )
+
+
+def test_one_request_too_large_for_what_remains_writes_the_partial_report(mon):
+    env = mon
+    balance, _ = read("stripe.balance", "Balance", {"available": 5})
+    env.toolset.available.append((balance, STRIPE))
+
+    def short():
+        raise ShortOfBudget("Not enough included AI remains for this request.")
+
+    model = ScriptedModel(call("stripe__balance", {}), short)
+    task = env.monitor_task(env.monitor([STRIPE]))
+
+    assert run_task(task, env.monitor_deps(model), WORKER) == "completed"
+
+    done = env.tasks.get(task["id"])["result"]
+    assert done["kind"] == "report"
+    assert (
+        PARTIAL.format(why="ran short of the team's remaining AI before it was written")
+        in (done["report"])
+    )
+    assert "couldn't run today's update" not in done["report"]
+
+
+def test_invented_figure_is_sent_back_then_removed(mon):
+    env = mon
+    balance, _ = read("stripe.balance", "Balance", {"available": 1234})
+    env.toolset.available.append((balance, STRIPE))
+    invented = TITLE + "\n" + COVERED + "\nConfirmed: Revenue was $9,999 and balance 1,234."
+    model = ScriptedModel(call("stripe__balance", {}), finish(invented), finish(invented))
+    task = env.monitor_task(env.monitor([STRIPE]))
+
+    assert run_task(task, env.monitor_deps(model), WORKER) == "completed"
+
+    assert outputs(model.calls[2])[-1] == (
+        "Not done: figure 9,999 was not returned by a tool. Use only figures from tool "
+        "results, or remove it, then finish again."
+    )
+    report = env.tasks.get(task["id"])["result"]["report"]
+    assert "9,999" not in report and "9999" not in report
+    assert "Confirmed: Revenue was and balance 1,234. (not confirmed)" in report
+
+
+def test_truthful_figures_pass_the_check(mon):
+    env = mon
+    balance, _ = read("stripe.balance", "Balance", {"available": 123400, "pending": 900})
+    env.toolset.available.append((balance, STRIPE))
+    truthful = (
+        TITLE + "\n" + COVERED + "\nConfirmed: Balance $1,234.00, pending 900, 3 refunds.\n"
+        "Interpretation: Up 12% on a guess."
+    )
+    model = ScriptedModel(call("stripe__balance", {}), finish(truthful))
+    task = env.monitor_task(env.monitor([STRIPE]))
+
+    assert run_task(task, env.monitor_deps(model), WORKER) == "completed"
+
+    assert env.tasks.get(task["id"])["result"]["report"] == truthful
+
+
+def test_resume_reuses_the_saved_report_after_a_connection_changes(mon, monkeypatch):
+    env = mon
+    balance, _ = read("stripe.balance", "Balance", {"available": 5})
+    env.toolset.available.append((balance, STRIPE))
+    model = ScriptedModel(
+        call("stripe__balance", {}), finish(TITLE + "\n" + COVERED + "\nNo changes.")
+    )
+    task = env.monitor_task(env.monitor([STRIPE]))
+    original = env.tasks.transition
+
+    def crash_once(task_id, state, **kwargs):
+        if state == "completed":
+            monkeypatch.setattr(env.tasks, "transition", original)
+            raise Crash()
+        return original(task_id, state, **kwargs)
+
+    monkeypatch.setattr(env.tasks, "transition", crash_once)
+    with pytest.raises(Crash):
+        run_task(task, env.monitor_deps(model), WORKER)
+    env.toolset.available.clear()  # Stripe was disconnected meanwhile
+    env.toolset.blocked.append(
+        {"name": "stripe.balance", "provider": "stripe", "reason": "expired", "fix": "Reconnect"}
+    )
+
+    env.clock.now += 600
+    again = env.tasks.lease(WORKER)
+    assert run_task(again, env.monitor_deps(model), WORKER) == "completed"
+
+    [update] = updates(env)
+    assert env.tasks.get(task["id"])["result"]["report"] == update["summary"]
+    assert "Could not check" not in update["summary"]
+
+
+def test_previous_date_uses_the_monitors_timezone(mon):
+    env = mon
+    monitor = env.monitors.create(
+        env.workspace,
+        env.dot,
+        env.user,
+        "Revenue",
+        [NOTION],
+        "08:00",
+        "America/Los_Angeles",
+        billing_workspace=env.workspace,
+    )
+    old = env.clock.now
+    env.clock.now = old - 4 * 3600  # 04:00 UTC on the 15th is the 14th in Los Angeles
+    env.activity.record(
+        env.workspace,
+        "bud",
+        env.dot,
+        "monitor_update",
+        "Earlier update",
+        task="older",
+        details={"monitor": monitor["id"], "type": "report"},
+        visible_to="workspace",
+    )
+    env.clock.now = old
+    model = ScriptedModel(finish(TITLE + "\nNo changes."))
+    task = env.monitor_task(monitor)
+
+    assert run_task(task, env.monitor_deps(model), WORKER) == "completed"
+
+    assert "Your previous update (2027-01-14):" in model.calls[0]["instructions"]
+
+
+def test_covered_says_when_earlier_hours_were_left_out(mon):
+    env = mon
+    monitor = env.monitor()
+    old = env.clock.now
+    env.clock.now = old - 50 * 3600  # a day was skipped since the previous update
+    env.activity.record(
+        env.workspace,
+        "bud",
+        env.dot,
+        "monitor_update",
+        "Older update",
+        task="older",
+        details={"monitor": monitor["id"], "type": "report"},
+        visible_to="workspace",
+    )
+    env.clock.now = old
+    model = ScriptedModel(finish("No changes."))
+    task = env.monitor_task(monitor)
+
+    assert run_task(task, env.monitor_deps(model), WORKER) == "completed"
+
+    covered = (
+        "Covered: 2027-01-14 08:00 to 2027-01-15 08:00 (UTC), the last 24 hours only; "
+        "earlier hours since the previous update were not included"
+    )
+    assert covered in model.calls[0]["instructions"]
+    assert covered in env.tasks.get(task["id"])["result"]["report"]
+
+
+def test_a_wrong_title_line_is_replaced(mon):
+    env = mon
+    page, _ = read("notion.read_page", "Page")
+    env.toolset.available.append((page, NOTION))
+    model = ScriptedModel(finish("Ledger - daily update (Jan 15)\n" + COVERED + "\nNo changes."))
+    task = env.monitor_task(env.monitor())
+
+    assert run_task(task, env.monitor_deps(model), WORKER) == "completed"
+
+    report = env.tasks.get(task["id"])["result"]["report"]
+    assert report == TITLE + "\n" + COVERED + "\nNo changes."
