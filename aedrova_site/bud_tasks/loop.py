@@ -40,6 +40,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from types import SimpleNamespace
+from typing import NoReturn
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from aedrova_site import bud_tools
@@ -577,14 +578,14 @@ class _Run:
             }
             self.conversation["approvals"][call_id] = record
             self._save()
-            self._ask_delegate(record)
+            return self._ask_delegate(record)
         children = self.tasks.children(self.id)
         if children:
             self._record_delegated(record["input"], children)  # once: a no-op when written
             return self._team_results(children)
         approval = self.tasks.approval(record["id"])
         if approval is None:  # stopped between saving the call and asking
-            self._ask_delegate(record)
+            return self._ask_delegate(record)
         if approval["state"] == "pending":
             self.tasks.transition(self.id, "awaiting_approval", worker_id=self.worker)
             self._close()
@@ -593,7 +594,8 @@ class _Run:
             return CONTINUE_ALONE
         self._start_parts(record["input"])
 
-    def _ask_delegate(self, record):
+    def _ask_delegate(self, record) -> NoReturn:
+        """Ask for the one approval that starts the parts; always stops the run to wait."""
         parts = "; ".join(
             f"{part['name']} to {' '.join(part['request'].split())}"
             for part in record["input"]["parts"]
