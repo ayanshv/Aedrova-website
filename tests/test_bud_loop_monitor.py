@@ -283,6 +283,30 @@ def test_unavailable_source_is_named_under_could_not_check(mon):
     assert update["refs"] == ["Notion (page-root)", "Stripe (acct_12345)", "GitHub (acme/app)"]
 
 
+def test_unavailable_source_not_named_gets_its_reason_and_fix(mon):
+    env = mon
+    page, _ = read("notion.read_page", "Page", {"title": "Roadmap"})
+    refused, _ = read("stripe.balance", "Balance", error=Denied("Stripe is temporarily down."))
+    env.toolset.available += [(page, NOTION), (refused, STRIPE)]
+    env.toolset.blocked.append(GITHUB_BLOCKED)
+    monitor = env.monitor([NOTION, STRIPE, GITHUB])
+    report = "\n".join(
+        [TITLE, COVERED, "Confirmed: The roadmap page is unchanged.", "Sources checked: Notion."]
+    )
+    model = ScriptedModel(call("stripe__balance", {}), finish(report))
+    task = env.monitor_task(monitor)
+
+    assert run_task(task, env.monitor_deps(model), WORKER) == "completed"
+
+    # A source that failed this run is named; one that cannot be read also says how to fix it.
+    assert env.tasks.get(task["id"])["result"]["report"] == (
+        report
+        + "\n\nCould not check: Stripe (acct_12345)"
+        + "\nCould not check: GitHub (acme/app): not connected. Fix: Connect GitHub in this "
+        "Bud's apps."
+    )
+
+
 def test_previous_report_is_in_instructions_as_inert_data(mon):
     env = mon
     page, _ = read("notion.read_page", "Page")

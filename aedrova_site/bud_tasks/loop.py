@@ -1428,12 +1428,16 @@ class _Run:
         providers = [provider for _, provider, _ in self.sources]
         missing = []
         for label in self._unchecked():
-            provider = next(p for lab, p, _ in self.sources if lab == label)
+            provider, problem = next((p, q) for lab, p, q in self.sources if lab == label)
             names = [label]
             if providers.count(provider) == 1:
                 names.append(_provider_name(provider))
             if not any(name.lower() in named for name in names):
-                missing.append(COULD_NOT_CHECK.format(label=label))
+                line = COULD_NOT_CHECK.format(label=label)
+                if problem is not None:  # unreadable all run: say why and how to fix it
+                    reason, fix = problem
+                    line += f": {reason.rstrip('.')}. Fix: {fix.rstrip('.')}."
+                missing.append(line)
         return "\n\n".join([report, "\n".join(missing)]) if missing else report
 
     def _partial_report(self, why):
