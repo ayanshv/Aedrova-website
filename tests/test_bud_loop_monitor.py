@@ -784,3 +784,45 @@ def test_a_wrong_title_line_is_replaced(mon):
 
     report = env.tasks.get(task["id"])["result"]["report"]
     assert report == TITLE + "\n" + COVERED + "\nNo changes."
+
+
+def test_negative_and_accounting_figures_are_confirmed_by_absolute_value(mon):
+    truthful = framed(
+        "Confirmed: A $1,234 refund. Change -15%. Fees -$20 and $-20. Loss USD -1,200. "
+        "Write-off (−$5,000). Merged 2026-11-03 at 22:58."
+    )
+    model, report = figure_run(
+        mon,
+        {"amount": -123400, "change": -15, "fee": -20, "loss": -1200, "writeoff": -5000},
+        truthful,
+    )
+    assert report == truthful and len(model.calls) == 2
+
+
+@pytest.mark.parametrize("written", ["-15%", "-$20", "$-20", "USD -1,200", "(−$5,000)"])
+def test_invented_negative_figures_are_flagged(mon, written):
+    invented = framed(f"Confirmed: The change was {written} today.")
+    model, report = figure_run(mon, {"other": 3}, invented, invented)
+    token = written.strip("()")
+    assert f"figure {token} was not returned" in outputs(model.calls[2])[-1]
+    assert report.endswith(f"Note: could not be confirmed against your apps: {token}.")
+
+
+def test_percentage_changes_count_in_either_direction(mon):
+    truthful = framed("Confirmed: Revenue fell 20% from $2,500 to $2,000; before that it rose 25%.")
+    model, report = figure_run(mon, {"before": 2500, "after": 2000}, truthful)
+    assert report == truthful and len(model.calls) == 2
+
+
+def test_figures_inside_compact_and_pretty_json_text_are_known(mon):
+    truthful = framed("Confirmed: A is $1,234 and B is $5,678.")
+    raw = {"compact": '{"a":1234}', "pretty": '{\n  "b": 5678\n}'}
+    model, report = figure_run(mon, raw, truthful)
+    assert report == truthful and len(model.calls) == 2
+
+
+@pytest.mark.parametrize("returned", [1.2, 1200])
+def test_one_dot_and_three_digits_reads_either_way(mon, returned):
+    truthful = framed("Confirmed: The rate is €1.200 and the count 1.200 units.")
+    model, report = figure_run(mon, {"value": returned}, truthful)
+    assert report == truthful and len(model.calls) == 2

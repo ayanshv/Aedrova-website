@@ -205,12 +205,16 @@ FIGURE_PROBLEM = (
 UNCONFIRMED_NOTE = "Note: could not be confirmed against your apps: {figures}."
 SECTIONS = ("covered", "interpretation", "needs attention", "next steps", "sources checked")
 CURRENCY_CODES = "USD|EUR|GBP|CAD|AUD|JPY|INR"
-# One whole figure token: an optional currency, the number with its separators, and an
-# optional percent, magnitude or currency code. Dates, times and versions match too (their
-# number holds ":", "/" or "-", or they follow a letter) and are then left alone.
+# One whole figure token: an optional sign, an optional currency (the sign may also follow it),
+# the number with its separators, and an optional percent, magnitude or currency code. Signs
+# and accounting parentheses are ignored: figures are compared by absolute value. Dates, times
+# and versions match too (their number holds ":", "/" or "-", or they follow a letter) and are
+# then left alone.
 FIGURE = re.compile(
     r"(?<![\w.,:/-])"
+    r"(?P<sign>[-−+])?"
     rf"(?P<cur>[$€£¥]\s?|(?:{CURRENCY_CODES})\s)?"
+    r"(?:[-−+]\s?)?"
     r"(?P<num>\d(?:[\d.,:/-]*\d)?)"
     rf"(?P<suf>%|\s?(?:bn|[KMBkmb])(?!\w)|\s(?:{CURRENCY_CODES})(?!\w))?"
     r"(?![\w:/-]|[.,]\d)"
@@ -425,13 +429,16 @@ def _provider_name(provider):
     return entry[0] if entry else provider
 
 
-def _number(text):
-    """(value, grouped, decimal places) of a number as written, or None.
+def _readings(text):
+    """[(value, grouped, decimal places)] for a number as written: none, one, or two.
 
-    "1,234.56" and "1.234,56" are both 1234.56; "12,5" is 12.5. Dates, times, ranges and
-    versions ("2026-11-03", "22:58", "2.4.1") are not figures."""
+    "1,234.56" and "1.234,56" are both 1234.56; "12,5" is 12.5. "1.200" is ambiguous (1.2 or
+    1,200) and gives both readings. Dates, times, ranges and versions ("2026-11-03", "22:58",
+    "2.4.1") give none."""
     if re.search(r"[:/-]", text):
-        return None
+        return []
+    if re.fullmatch(r"\d{1,3}\.\d{3}", text):
+        return [(Decimal(text), False, 3), (Decimal(text.replace(".", "")), True, 0)]
     dots, commas = text.count("."), text.count(",")
     grouped = False
     if dots and commas:
@@ -444,40 +451,82 @@ def _number(text):
         elif commas == 1:
             text = text.replace(",", ".")
         else:
-            return None
+            return []
     elif dots > 1:
         if not re.fullmatch(r"\d{1,3}(?:\.\d{3})+", text):
-            return None
+            return []
         text, grouped = text.replace(".", ""), True
     try:
         value = Decimal(text)
     except InvalidOperation:
-        return None
-    places = len(text.partition(".")[2])
-    return value, grouped, places
+        return []
+    return [(value, grouped, len(text.partition(".")[2]))]
 
 
 def _figures(text, *, money_only):
-    """[(as written, value, tolerance, is percent)] for each figure in ``text``.
+    """[(as written, [(value, tolerance)], is percent)] for each figure in ``text``.
 
-    With ``money_only`` only figures that look like money or percentages count: a currency,
-    a percent, a magnitude (K, M, B, bn) or a number of 1,000 or more with separators. The
-    tolerance is half the last written digit, so "$47.5M" matches 47,512,345."""
+    Values are absolute. With ``money_only`` only figures that look like money or
+    percentages count: a currency, a percent, a magnitude (K, M, B, bn) or a number of 1,000
+    or more with separators. The tolerance is half the last written digit, so "$47.5M"
+    matches 47,512,345."""
     found = []
     for match in FIGURE.finditer(text):
-        parsed = _number(match["num"])
-        if parsed is None:
+        readings = _readings(match["num"])
+        if not readings:
             continue
-        value, grouped, places = parsed
         suffix = (match["suf"] or "").strip()
         scale = MAGNITUDE.get(suffix.lower(), 1)
         percent = suffix == "%"
-        money = bool(match["cur"]) or (suffix and not percent)
-        if money_only and not (percent or money or (grouped and value >= 1000)):
+        money = bool(match["cur"]) or bool(suffix and not percent)
+        large = any(grouped and value >= 1000 for value, grouped, _ in readings)
+        if money_only and not (percent or money or large):
             continue
-        tolerance = Decimal(1).scaleb(-places) / 2 * scale
-        found.append((match[0].strip(), value * scale, tolerance, percent))
+        values = [
+            (value * scale, Decimal(1).scaleb(-places) / 2 * scale) for value, _, places in readings
+        ]
+        found.append((match[0].strip(), values, percent))
     return found
+
+
+def _text_values(text):
+    """Absolute values of every figure in free text (both readings of an ambiguous one)."""
+    return [value for _, values, _ in _figures(text, money_only=False) for value, _ in values]
+
+
+def _result_values(output):
+    """Absolute values a tool result holds, from its JSON when it parses, else from its text.
+
+    JSON is walked: numbers count as they are, and strings are read as JSON again or as
+    text, so compact JSON inside a string ('{"a":1234}') counts too."""
+    body = output.split(UNTRUSTED, 1)[-1]
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return _text_values(body)
+    values, stack = [], [data]
+    while stack and len(values) < 10_000:
+        item = stack.pop()
+        if isinstance(item, bool) or item is None:
+            continue
+        if isinstance(item, (int, float)):
+            value = abs(Decimal(str(item)))
+            if value.is_finite():
+                values.append(value)
+        elif isinstance(item, dict):
+            stack.extend(item.values())
+        elif isinstance(item, list):
+            stack.extend(item)
+        elif isinstance(item, str):
+            try:
+                nested = json.loads(item) if item.strip()[:1] in ("{", "[") else None
+            except ValueError:
+                nested = None
+            if isinstance(nested, (dict, list)):
+                stack.append(nested)
+            else:
+                values.extend(_text_values(item))
+    return list(reversed(values))
 
 
 def _near_limit(spend):
@@ -1403,7 +1452,7 @@ class _Run:
         ]
         known, derived = set(), set()
         for text in results:
-            values = list(dict.fromkeys(f[1] for f in _figures(text, money_only=False)))
+            values = list(dict.fromkeys(_result_values(text)))
             known.update(values)
             group = values[:GROUP_FIGURES]
             for a in group:
@@ -1412,23 +1461,24 @@ class _Run:
                         continue
                     derived.update((abs(a - b), a + b))
                     if b:
-                        derived.add((a - b) * 100 / b)
+                        derived.add(abs((a - b) * 100 / b))  # a rise or a fall
         if self.previous is not None:
-            known.update(f[1] for f in _figures(str(self.previous["summary"]), money_only=False))
+            known.update(_text_values(str(self.previous["summary"])))
         return known | derived
 
     @staticmethod
     def _confirmed(figure, known):
         """A figure counts when a known figure is within its rounding, also in minor units
         (cents) for money or as a ratio for a percent."""
-        _, value, tolerance, percent = figure
-        for candidate in known:
-            if abs(candidate - value) <= tolerance:
-                return True
-            if percent and abs(candidate * 100 - value) <= tolerance:
-                return True
-            if not percent and abs(candidate - value * 100) <= tolerance * 100:
-                return True
+        _, readings, percent = figure
+        for value, tolerance in readings:
+            for candidate in known:
+                if abs(candidate - value) <= tolerance:
+                    return True
+                if percent and abs(candidate * 100 - value) <= tolerance:
+                    return True
+                if not percent and abs(candidate - value * 100) <= tolerance * 100:
+                    return True
         return False
 
     def _confirmed_lines(self, report):
