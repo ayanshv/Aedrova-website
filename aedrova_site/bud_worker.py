@@ -33,6 +33,7 @@ def build_deps(config):
     from aedrova_site.bud_connections import BudConnections
     from aedrova_site.bud_tasks.activity import Activity
     from aedrova_site.bud_tasks.authority import Authority
+    from aedrova_site.bud_tasks.device import DeviceStore
     from aedrova_site.bud_tasks.model import BudModel
     from aedrova_site.bud_tasks.monitors import MonitorStore
     from aedrova_site.bud_tasks.scheduler import Scheduler
@@ -60,6 +61,7 @@ def build_deps(config):
     dots = DotService(config, store, identity)
     dots.connections = BudConnections(dots)
     tasks, activity, authority = TaskStore(store), Activity(store), Authority(store)
+    DeviceStore(store).attach(tasks)  # a task that ends expires its browser steps
     monitors = MonitorStore(store)
     deps = Deps(
         tasks=tasks,

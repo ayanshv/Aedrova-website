@@ -6,6 +6,7 @@ route answers like an unknown route while ``bud_tasks_enabled`` is off. Step arg
 results are never logged.
 """
 
+import logging
 from uuid import UUID
 
 from fastapi import HTTPException, Request
@@ -24,6 +25,7 @@ HEARTBEATS_PER_PERSON = 12  # across a person's devices, so new device ids canno
 CLAIM_LIMIT = 30  # per device
 CLAIMS_PER_PERSON = 60
 RESULT_LIMIT_PER_MINUTE = 60  # per person
+log = logging.getLogger(__name__)
 
 
 class DeviceBody(BaseModel):
@@ -41,12 +43,30 @@ class ResultBody(BaseModel):
 def install(app, service, store, identity, signed_in):
     """Add the device routes; ``service`` is the Bud task service (tasks, ...)."""
     service.devices = DeviceStore(store)
+    service.devices.attach(service.tasks)
 
     def caller(request):
         return identity.user(signed_in(request, change=True))["id"]
 
     def limit(key, count):
         store.rate_limit(key, limit=count, seconds=60)
+
+    def member_workspaces(user):
+        """Workspaces with open steps where ``user`` is still a member. A person who left a
+        workspace has their steps there expired; when membership cannot be checked, that
+        workspace's steps are left alone and none are handed out."""
+        allowed = []
+        for workspace in service.devices.open_workspaces(user):
+            try:
+                role = service.authority.role(workspace, user)
+            except Exception as error:
+                log.warning("Bud device membership check failed: %s", type(error).__name__)
+                continue
+            if role is None:
+                service.devices.expire_for(user, workspace)
+            else:
+                allowed.append(workspace)
+        return allowed
 
     def task_title(step, user):
         try:
@@ -70,7 +90,8 @@ def install(app, service, store, identity, signed_in):
         user = caller(request)
         limit(f"bud-device-claim:{user}:{body.device_id}", CLAIM_LIMIT)
         limit("bud-device-claims:" + user, CLAIMS_PER_PERSON)
-        step = service.devices.claim(user, body.device_id)
+        allowed = member_workspaces(user)
+        step = service.devices.claim(user, body.device_id, workspaces=allowed) if allowed else None
         if step is None:
             return {"step": None}
         return {

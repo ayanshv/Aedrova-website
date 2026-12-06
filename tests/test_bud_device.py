@@ -5,8 +5,10 @@ from uuid import uuid4
 
 import pytest
 from cryptography.fernet import Fernet
+from sqlalchemy import text
 
 from aedrova_site.bud_tasks.device import RESULT_LIMIT, TRUNCATED, DeviceStore
+from aedrova_site.bud_tasks.store import TaskStore
 from aedrova_site.store import Denied, Store
 
 NOW = 1_796_400_000
@@ -24,15 +26,31 @@ class Clock:
 def devices(tmp_path):
     store = Store(f"sqlite:///{tmp_path / 'devices.db'}", Fernet.generate_key().decode())
     clock = Clock()
+    task_store = TaskStore(store, clock=clock)
     device_store = DeviceStore(store, clock=clock)
-    device_store.clock_ref = clock
+    device_store.attach(task_store)
+    device_store.clock_ref, device_store.tasks_ref = clock, task_store
     return device_store
 
 
+def new_task(devices, user, **extra):
+    workspace = extra.pop("workspace", None) or str(uuid4())
+    return devices.tasks_ref.create(
+        workspace,
+        str(uuid4()),
+        user,
+        "Check the pricing page",
+        title="Pricing check",
+        billing_workspace=workspace,
+        **extra,
+    )
+
+
 def enqueue(devices, user, action="open", args=None, *, task=None, key=None):
+    task = task or new_task(devices, user)
     return devices.enqueue(
-        task or str(uuid4()),
-        "ws-1",
+        task["id"],
+        task["workspace"],
         user,
         action,
         {"url": "https://example.com/"} if args is None else args,
@@ -67,6 +85,14 @@ def test_enqueue_validates_action_and_args(devices):
         ("read", {"url": "https://example.com/"}),
         ("press", {}),
         ("back", ["not", "an", "object"]),
+        ("open", {"url": " https://a.com"}),
+        ("open", {"url": "https://a.com/x y"}),
+        ("open", {"url": "https://a.com/\tx"}),
+        ("open", {"url": "https://a.com:99999/"}),
+        ("open", {"url": "https://a.com:0x50/"}),
+        ("open", {"url": "https://good.com\\.evil.com/"}),
+        ("open", {"url": "https://a.com/\\path"}),
+        ("open", {"url": "https://" + "a" * 64 + ".com/"}),
     ):
         with pytest.raises(ValueError):
             enqueue(devices, user, action, args)
@@ -83,18 +109,21 @@ def test_enqueue_validates_action_and_args(devices):
         ("type", {"ref": "e3", "text": "hello"}),
         ("press", {"text": "Enter"}),
         ("open", {"url": "http://example.com/a?b=c"}),
+        ("open", {"url": "https://example.com:8443/"}),
+        ("open", {"url": "https://bücher.de/"}),
     ):
         assert enqueue(devices, user, action, args)["args"] == args
 
 
 def test_enqueue_same_key_returns_existing_step(devices):
-    user, task = str(uuid4()), str(uuid4())
+    user = str(uuid4())
+    task = new_task(devices, user)
     first = enqueue(devices, user, task=task, key="call-1")
     again = enqueue(devices, user, "read", {}, task=task, key="call-1")
     assert again["id"] == first["id"] and again["action"] == "open"
     other = enqueue(devices, user, "read", {}, task=task, key="call-2")
     assert other["id"] != first["id"] and other["seq"] == first["seq"] + 1
-    assert [s["id"] for s in devices.pending_for_task(task)] == [first["id"], other["id"]]
+    assert [s["id"] for s in devices.pending_for_task(task["id"])] == [first["id"], other["id"]]
 
 
 def test_claim_is_exclusive_and_per_user(devices):
@@ -224,3 +253,60 @@ def test_online_window(devices):
     for bad in ("short", "x" * 65, "has space1", "semi;colon", 12345678):
         with pytest.raises(ValueError):
             devices.beat(owner, bad)
+
+
+def test_enqueue_requires_the_task_assigner(devices):
+    owner, other = str(uuid4()), str(uuid4())
+    task = new_task(devices, owner)
+    args = {"url": "https://example.com/"}
+    with pytest.raises(Denied):
+        devices.enqueue(task["id"], task["workspace"], other, "open", args, "k1")
+    with pytest.raises(Denied):
+        devices.enqueue(task["id"], str(uuid4()), owner, "open", args, "k2")
+    with pytest.raises(LookupError):
+        devices.enqueue(str(uuid4()), task["workspace"], owner, "open", args, "k3")
+    part = new_task(devices, owner, workspace=task["workspace"], parent_id=task["id"])
+    step = devices.enqueue(part["id"], part["workspace"], owner, "open", args, "k4")
+    assert step["user_id"] == owner
+    # A part whose stored assigner differs from its parent's is refused for both.
+    odd = new_task(devices, other, workspace=task["workspace"], parent_id=task["id"])
+    for user in (owner, other):
+        with pytest.raises(Denied):
+            devices.enqueue(odd["id"], odd["workspace"], user, "open", args, "k5")
+
+
+def test_claim_skips_steps_of_ended_tasks(devices):
+    owner = str(uuid4())
+    tasks = devices.tasks_ref
+    cancelled = enqueue(devices, owner)
+    tasks.cancel(cancelled["task"], owner)
+    completed = enqueue(devices, owner)
+    tasks.transition(completed["task"], "planning")
+    tasks.transition(completed["task"], "completed", result={"summary": "done"})
+    assert devices.get(cancelled["id"])["state"] == "expired"
+    assert devices.get(completed["id"])["state"] == "expired"
+    assert devices.claim(owner, "device-aaa") is None
+
+    # Even without the hook, a step of a task that ended is never handed out.
+    failed = enqueue(devices, owner)
+    with devices.store.tx() as db:
+        db.execute(text("UPDATE bud_tasks SET state='failed' WHERE id=:id"), {"id": failed["task"]})
+    assert devices.claim(owner, "device-aaa") is None
+    assert devices.get(failed["id"])["state"] == "pending"
+    devices.end_task(failed["task"])
+    assert devices.get(failed["id"])["state"] == "expired"
+
+
+def test_lease_never_outlives_the_step(devices):
+    owner = str(uuid4())
+    step = enqueue(devices, owner)
+    devices.clock_ref.now = NOW + 570  # minute 9.5
+    claimed = devices.claim(owner, "device-aaa")
+    assert claimed["claimed_until"] == NOW + 600
+    devices.clock_ref.now = NOW + 600
+    assert devices.finish(step["id"], owner, "device-aaa", "ok", True)["state"] == "done"
+
+    late = enqueue(devices, owner)
+    devices.clock_ref.now += 591  # under 10 seconds left
+    assert devices.claim(owner, "device-aaa") is None
+    assert devices.get(late["id"])["state"] == "pending"

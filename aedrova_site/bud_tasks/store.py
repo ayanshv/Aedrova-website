@@ -184,6 +184,8 @@ def _step(row):
 class TaskStore:
     def __init__(self, store, *, clock=time.time):
         self.store, self.clock = store, clock
+        # Called as hook(db, task_id) inside the transaction that ends a task (see _move).
+        self.ended = []
         with store.tx() as db:
             if self.postgres:
                 db.execute(text("SELECT pg_advisory_xact_lock(73114011)"))
@@ -253,6 +255,9 @@ class TaskStore:
         if state not in LEASABLE:
             assignments += ", lease_owner=NULL, lease_until=NULL"
         db.execute(text(f"UPDATE bud_tasks SET {assignments} WHERE id=:id"), values)
+        if state in TERMINAL:
+            for hook in self.ended:
+                hook(db, task["id"])
 
     def create(
         self,

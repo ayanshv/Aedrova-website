@@ -663,3 +663,18 @@ def test_part_column_is_added_once(tasks):
     parent = leased_parent(tasks)
     tasks.create_children(parent["id"], parts(2), worker_id="worker-p")
     assert [c["title"] for c in tasks.children(parent["id"])] == ["Part 0", "Part 1"]
+
+
+def test_ended_hooks_run_for_terminal_moves_and_cancelled_parts(tasks):
+    seen = []
+    tasks.ended.append(lambda db, task_id: seen.append(task_id))
+    done = new_task(tasks)
+    tasks.transition(done["id"], "planning")
+    assert seen == []
+    tasks.transition(done["id"], "completed", result={"summary": "ok"})
+    assert seen == [done["id"]]
+    parent = leased_parent(tasks)
+    children = tasks.create_children(parent["id"], parts(2), worker_id="worker-p")
+    seen.clear()
+    tasks.cancel(parent["id"], parent["assigned_by"])
+    assert sorted(seen) == sorted([parent["id"], *(child["id"] for child in children)])

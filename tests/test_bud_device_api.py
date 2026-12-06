@@ -152,3 +152,34 @@ def test_anonymous_refused(env):
     e = env
     response = e.client.post("/api/buds/device/claim", json={"device_id": DEVICE})
     assert response.status_code in (401, 403)
+
+
+def test_departed_member_gets_no_step(env):
+    e = env
+    step = enqueue(e, task_for(e, e.member))
+    del e.functions.roles[(e.workspace, e.member)]
+    response = claim(e, e.member, "device-member-1")
+    assert response.status_code == 200 and response.json() == {"step": None}
+    assert e.devices.get(step["id"])["state"] == "expired"
+
+
+def test_membership_check_failure_hands_out_nothing(env):
+    e = env
+    step = enqueue(e, task_for(e, e.owner))
+
+    def broken(workspace, user):
+        raise RuntimeError("backend down")
+
+    e.app.state.bud_tasks.authority.role = broken
+    response = claim(e, e.owner)
+    assert response.status_code == 200 and response.json() == {"step": None}
+    assert e.devices.get(step["id"])["state"] == "pending"
+
+
+def test_cancelled_task_step_not_handed_out(env):
+    e = env
+    task = task_for(e, e.owner)
+    step = enqueue(e, task)
+    assert call(e, "POST", f"/api/buds/tasks/{task['id']}/cancel", e.owner).status_code == 200
+    assert claim(e, e.owner).json() == {"step": None}
+    assert e.devices.get(step["id"])["state"] == "expired"

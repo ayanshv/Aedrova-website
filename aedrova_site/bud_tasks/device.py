@@ -14,6 +14,7 @@ from uuid import uuid4
 
 from sqlalchemy import text
 
+from aedrova_site.bud_tasks.store import TERMINAL
 from aedrova_site.credential_patterns import credential_rules
 from aedrova_site.store import Denied
 
@@ -38,10 +39,13 @@ RESULT_LIMIT = 12_000
 TRUNCATED = "\n[Result shortened]"
 STEP_AGE = 600  # a step not finished within 10 minutes expires
 LEASE = 120
+MIN_LEASE = 10  # a step with less time than this left before it expires is not handed out
+MAX_WORKSPACES = 20
 ONLINE = 90
 OPEN = ("pending", "claimed")
 DEVICE_ID = re.compile(r"[A-Za-z0-9_-]{8,64}")
 NOT_YOURS = "This step is no longer yours to finish."
+NOT_ASSIGNER = "Only the person who assigned this task can use their browser for it."
 
 SCHEMA = [
     """CREATE TABLE IF NOT EXISTS bud_devices (
@@ -72,12 +76,15 @@ def device_id(value):
 def _url(value):
     if not isinstance(value, str) or not value or len(value) > URL_LIMIT:
         raise ValueError(f"A web address is up to {URL_LIMIT} characters.")
-    if any(ord(char) < 32 or ord(char) == 127 for char in value):
+    if any(ord(char) < 32 or ord(char) == 127 or char.isspace() or char == "\\" for char in value):
         raise ValueError("That is not a web address.")
     try:
         parts = urlsplit(value)
         host = parts.hostname
-    except ValueError:
+        parts.port  # noqa: B018  (raises ValueError for a port out of range)
+        if host:
+            host.encode("idna")
+    except (ValueError, UnicodeError):
         raise ValueError("That is not a web address.") from None
     if parts.scheme.lower() not in ("http", "https"):
         raise ValueError("Only http and https addresses can be opened.")
@@ -193,8 +200,52 @@ class DeviceStore:
             ).first()
         return row is not None
 
+    def attach(self, tasks):
+        """Expire a task's open steps in the same transaction that ends it (TaskStore hook)."""
+        if self._end_in not in tasks.ended:
+            tasks.ended.append(self._end_in)
+
+    def _end_in(self, db, task_id):
+        return db.execute(
+            text(
+                "UPDATE bud_device_steps SET state='expired', updated=:now "
+                "WHERE task=:t AND state IN ('pending','claimed')"
+            ),
+            {"t": task_id, "now": self.now()},
+        ).rowcount
+
+    def end_task(self, task_id):
+        """Expire the task's pending and claimed steps; returns how many."""
+        with self.store.tx() as db:
+            return self._end_in(db, task_id)
+
+    def _assigner(self, db, task_id, workspace):
+        """The person whose browser the task may use: its assigner, or for a delegated part
+        its parent's assigner when the part carries the same one; None otherwise."""
+        task = (
+            db.execute(
+                text("SELECT workspace, assigned_by, parent_id FROM bud_tasks WHERE id=:id"),
+                {"id": task_id},
+            )
+            .mappings()
+            .first()
+        )
+        if task is None:
+            raise LookupError("That task no longer exists.")
+        if task["workspace"] != workspace:
+            return None
+        if task["parent_id"] is not None:
+            parent = db.execute(
+                text("SELECT assigned_by FROM bud_tasks WHERE id=:id"), {"id": task["parent_id"]}
+            ).scalar()
+            if parent != task["assigned_by"]:
+                return None
+        return task["assigned_by"]
+
     def enqueue(self, task_id, workspace, user, action, args, key):
-        """A pending step for ``user``'s desktop; the same (task, key) returns the step it made."""
+        """A pending step for ``user``'s desktop; the same (task, key) returns the step it made.
+
+        ``user`` must be the person who assigned the task (Denied otherwise)."""
         if not isinstance(key, str) or not key or len(key) > 200:
             raise ValueError("A browser step needs a key.")
         checked = check(action, args)
@@ -210,6 +261,8 @@ class DeviceStore:
             "now": now,
         }
         with self.store.tx() as db:
+            if self._assigner(db, task_id, workspace) != user:
+                raise Denied(NOT_ASSIGNER)
             # A concurrent insert with the same key waits, then does nothing, on both dialects.
             db.execute(
                 text(
@@ -227,30 +280,75 @@ class DeviceStore:
             ).scalar()
             return self._get(db, step_id)
 
-    def claim(self, user, device, lease=LEASE):
+    def _free(self, alias):
+        """SQL for a step of :u that a device may take now, its task still open."""
+        terminal = ", ".join(f"'{state}'" for state in TERMINAL)
+        return (
+            f"{alias}user_id=:u AND {alias}created>=:oldest AND ({alias}state='pending' OR "
+            f"({alias}state='claimed' AND {alias}claimed_until<:now)) AND EXISTS (SELECT 1 FROM "
+            f"bud_tasks t WHERE t.id={alias}task AND t.assigned_by={alias}user_id AND "
+            f"t.state NOT IN ({terminal}))"
+        )
+
+    def open_workspaces(self, user):
+        """The workspaces where ``user`` has steps a device could take now."""
+        now = self.now()
+        with self.store.tx(write=False) as db:
+            return db.scalars(
+                text(
+                    f"SELECT DISTINCT s.workspace FROM bud_device_steps s WHERE {self._free('s.')} "
+                    "ORDER BY s.workspace LIMIT :limit"
+                ),
+                {
+                    "u": user,
+                    "now": now,
+                    "oldest": now - STEP_AGE + MIN_LEASE,
+                    "limit": MAX_WORKSPACES,
+                },
+            ).all()
+
+    def expire_for(self, user, workspace):
+        """Expire ``user``'s open steps in ``workspace`` (they left it); returns how many."""
+        with self.store.tx() as db:
+            return db.execute(
+                text(
+                    "UPDATE bud_device_steps SET state='expired', updated=:now WHERE user_id=:u "
+                    "AND workspace=:w AND state IN ('pending','claimed')"
+                ),
+                {"u": user, "w": workspace, "now": self.now()},
+            ).rowcount
+
+    def claim(self, user, device, lease=LEASE, *, workspaces=None):
         """The oldest open step of ``user`` for ``device``, leased for ``lease`` seconds, or None.
 
-        Open means pending, or claimed with a lease that has ended; steps older than 10 minutes
-        are never handed out. Another person's step is never claimed."""
+        Open means pending, or claimed with a lease that has ended, of a task ``user`` assigned
+        that has not ended. The lease never runs past the step's 10-minute expiry, and a step
+        with under 10 seconds left is not handed out. With ``workspaces``, only steps in those
+        workspaces are considered. Another person's step is never claimed."""
         device = device_id(device)
         now = self.now()
-        free = (
-            "user_id=:u AND created>=:oldest AND (state='pending' OR "
-            "(state='claimed' AND claimed_until<:now))"
+        params = {"u": user, "now": now, "oldest": now - STEP_AGE + MIN_LEASE}
+        scope = ""
+        if workspaces is not None:
+            if not workspaces:
+                return None
+            names = [f"w{index}" for index in range(len(workspaces))]
+            scope = " AND s.workspace IN (" + ", ".join(":" + n for n in names) + ")"
+            params.update(zip(names, workspaces, strict=True))
+        candidates = (
+            f"SELECT s.id, s.created FROM bud_device_steps s WHERE {self._free('s.')}{scope} "
+            "ORDER BY s.created, s.seq, s.id"
         )
-        candidates = f"SELECT id FROM bud_device_steps WHERE {free} ORDER BY created, seq, id"
         grab = text(
             "UPDATE bud_device_steps SET state='claimed', claimed_by=:device, "
-            f"claimed_until=:until, updated=:now WHERE id=:id AND {free}"
+            f"claimed_until=:until, updated=:now WHERE id=:id AND {self._free('')}"
         )
-        params = {"u": user, "now": now, "oldest": now - STEP_AGE}
         with self.store.tx() as db:
-            suffix = " LIMIT 1 FOR UPDATE SKIP LOCKED" if self.postgres else " LIMIT 20"
-            for step_id in db.scalars(text(candidates + suffix), params).all():
-                claimed = db.execute(
-                    grab, {**params, "id": step_id, "device": device, "until": now + lease}
-                ).rowcount
-                if claimed == 1:
+            suffix = " LIMIT 1 FOR UPDATE OF s SKIP LOCKED" if self.postgres else " LIMIT 20"
+            for step_id, created in db.execute(text(candidates + suffix), params).all():
+                until = min(now + lease, created + STEP_AGE)
+                values = {**params, "id": step_id, "device": device, "until": until}
+                if db.execute(grab, values).rowcount == 1:
                     return self._get(db, step_id)
         return None
 
