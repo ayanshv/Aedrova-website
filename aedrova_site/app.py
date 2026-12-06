@@ -446,6 +446,10 @@ def create_app(config=None):
     def public_faq(request: Request):
         return page(request, "faq", "Aedrova FAQ")
 
+    @app.get("/alternatives/slack-and-teams")
+    def slack_teams_alternative(request: Request):
+        return page(request, "alternative-slack-teams", "Slack and Microsoft Teams alternative")
+
     @app.get("/about")
     def public_about(request: Request):
         return page(request, "about", "About Aedrova")
@@ -469,6 +473,10 @@ def create_app(config=None):
     @app.get("/robots.txt")
     def crawl_rules():
         return Response(discovery.robots(config), media_type="text/plain")
+
+    @app.get("/llms.txt")
+    def crawl_llms():
+        return Response(discovery.llms(config), media_type="text/plain; charset=utf-8")
 
     @app.get("/sitemap.xml")
     def crawl_sitemap():

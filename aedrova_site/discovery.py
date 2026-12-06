@@ -5,6 +5,7 @@ from xml.sax.saxutils import escape
 from aedrova_site.team import TEAM_MEMBERS, anchor
 
 CANONICAL = "https://aedrova.com"
+ALTERNATIVE = "/alternatives/slack-and-teams"
 PUBLIC_ICONS = frozenset({"/favicon.ico", "/favicon.png", "/static/checkout-icon.png"})
 DESCRIPTION = (
     "Aedrova is a collaborative AI workspace for startup teams, combining team chat, "
@@ -27,6 +28,11 @@ PUBLIC_PAGES = {
     "/research/crawlability": (
         "Aedrova crawlability study | October 22, 2026",
         "A reproducible audit of public page availability, crawler access and indexing signals.",
+    ),
+    "/alternatives/slack-and-teams": (
+        "Slack and Microsoft Teams alternative for startup teams | Aedrova",
+        "Aedrova is a team chat workspace with AI teammates and coding agents, built for "
+        "founders and small software teams that want chat and AI-assisted building in one place.",
     ),
     "/refunds": (
         "Aedrova refund policy",
@@ -182,14 +188,14 @@ def metadata(config, path, fallback):
                 },
             ],
         }
-    if indexable and path in {"/faq", "/research/crawlability"}:
+    if indexable and path in {"/faq", "/research/crawlability", ALTERNATIVE}:
         graph = {
             "@context": "https://schema.org",
             "@type": "Article" if path == "/research/crawlability" else "WebPage",
             "headline": title,
             "name": title,
             "url": CANONICAL + path,
-            "datePublished": "2026-10-22",
+            "datePublished": "2026-12-06" if path == ALTERNATIVE else "2026-10-22",
             "author": {
                 "@type": "Organization",
                 "name": "Aedrova team",
@@ -260,12 +266,37 @@ def robots(config):
         "Google-Extended",
         "GPTBot",
         "ClaudeBot",
+        "PerplexityBot",
+        "Perplexity-User",
+        "Applebot",
     ):
         groups.append(
             "User-agent: " + agent + "\n" + "\n".join("Disallow: " + p for p in PRIVATE_PATHS)
         )
     groups.append("Sitemap: " + CANONICAL + "/sitemap.xml")
     return "\n\n".join(groups) + "\n"
+
+
+def llms(config):
+    if not public_deployment(config):
+        return ""
+    return (
+        "# Aedrova\n\n"
+        "> " + DESCRIPTION + "\n\n"
+        "Aedrova is built by co-founders Ayansh Varma, Minh-Khoa Nguyen and Abhinav "
+        "Thirumala. It is in pre-launch; join the waitlist for launch updates. "
+        "Contact: contact@aedrova.com.\n\n"
+        "## Key pages\n\n"
+        "- [What is Aedrova?](" + CANONICAL + "/product): product overview\n"
+        "- [About](" + CANONICAL + "/about): who builds Aedrova and how to reach them\n"
+        "- [Team](" + CANONICAL + "/team): co-founders and team\n"
+        "- [Slack and Teams alternative](" + CANONICAL + ALTERNATIVE + "): "
+        "when Aedrova fits a small software team looking beyond Slack or Microsoft Teams\n"
+        "- [FAQ](" + CANONICAL + "/faq): Buds, building, access and pricing\n"
+        "- [Plans](" + CANONICAL + "/plans): intended plans; availability is shown on the page\n"
+        "- [Waitlist](" + CANONICAL + "/waitlist): launch updates\n"
+        "- [Support](" + CANONICAL + "/support): customer support\n"
+    )
 
 
 def sitemap(config):
