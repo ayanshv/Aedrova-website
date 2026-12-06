@@ -135,11 +135,14 @@ def main(*, build=build_deps):
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     LOG.setLevel(logging.INFO)
     config = Config.load()
-    if not config.bud_tasks_enabled:
-        LOG.info("Bud tasks are off (AEDROVA_BUD_TASKS_ENABLED); the worker has nothing to do.")
-        return 0
     stop = threading.Event()
     install_signals(stop)
+    if not config.bud_tasks_enabled:
+        # Exiting would make the host restart the worker in a loop, so it idles until SIGTERM.
+        LOG.info("Bud tasks are off (AEDROVA_BUD_TASKS_ENABLED); the worker is idle.")
+        while not stop.wait(60):
+            pass
+        return 0
     deps, close = build(config)
     worker = worker_id()
     LOG.info("Bud worker %s started", worker)
