@@ -21,6 +21,8 @@ PUBLIC = {
     "/research/crawlability",
     "/robots.txt",
     "/sitemap.xml",
+    "/llms.txt",
+    "/alternatives/slack-and-teams",
     "/waitlist",
     "/onboarding",
     "/plans",
