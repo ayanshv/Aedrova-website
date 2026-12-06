@@ -60,6 +60,7 @@ def build_deps(config):
     dots = DotService(config, store, identity)
     dots.connections = BudConnections(dots)
     tasks, activity, authority = TaskStore(store), Activity(store), Authority(store)
+    monitors = MonitorStore(store)
     deps = Deps(
         tasks=tasks,
         activity=activity,
@@ -67,7 +68,8 @@ def build_deps(config):
         authority=authority,
         connections=dots.connections,
         max_steps=config.bud_task_max_steps,
-        scheduler=Scheduler(MonitorStore(store), tasks, authority, activity),
+        monitors=monitors,
+        scheduler=Scheduler(monitors, tasks, authority, activity),
     )
 
     def close():

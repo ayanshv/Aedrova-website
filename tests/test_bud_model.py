@@ -9,7 +9,7 @@ import pytest
 from cryptography.fernet import Fernet
 from sqlalchemy import text
 
-from aedrova_site.bud_tasks.model import BudModel
+from aedrova_site.bud_tasks.model import BudModel, OutOfBudget, TaskLimit
 from aedrova_site.config import Config
 from aedrova_site.gateway import cost
 from aedrova_site.store import Denied, Store
@@ -450,3 +450,95 @@ def test_part_gets_half_the_task_cost_limit(ledger):
     model.close(part)
     model.respond({**task("top-1"), "parent_id": None}, "You are a Bud.", items, FUNCTIONS)
     assert len(recorder.requests) == 2
+
+
+def monitor_task(task_id="report-1"):
+    return {**task(task_id), "origin": "monitor"}
+
+
+def test_monitor_report_budget_default_bounds_and_environment(monkeypatch):
+    assert Config().bud_monitor_report_budget_microusd == 100_000
+    Config(bud_monitor_report_budget_microusd=1).validate()
+    Config(bud_monitor_report_budget_microusd=1_000_000).validate()
+    for bad in (0, -1, 1_000_001):
+        with pytest.raises(ValueError, match="daily update cost budget"):
+            Config(bud_monitor_report_budget_microusd=bad).validate()
+    monkeypatch.setenv("AEDROVA_BUD_MONITOR_REPORT_BUDGET_MICROUSD", "75000")
+    assert Config.load().bud_monitor_report_budget_microusd == 75000
+
+
+def test_monitor_task_uses_the_report_budget(ledger):
+    recorder = Recorder()
+    model = BudModel(config(), ledger, transport=httpx.MockTransport(recorder))
+    items = [{"role": "user", "content": "Hi"}]
+    model.respond(task("probe"), "You are a Bud.", items, FUNCTIONS)
+    amount = inference_rows(ledger)[0]["amount"]
+    model.close(task("probe"))
+    model.config.bud_task_budget_microusd = 5_000_000
+    model.config.bud_monitor_report_budget_microusd = 1
+    with pytest.raises(TaskLimit, match="spending limit"):
+        model.respond(monitor_task(), "You are a Bud.", items, FUNCTIONS)
+    assert len(recorder.requests) == 1
+    model.config.bud_monitor_report_budget_microusd = amount
+    result = model.respond(monitor_task(), "You are a Bud.", items, FUNCTIONS)
+    assert len(recorder.requests) == 2
+    assert result["spend"] == {"spent": cost(USAGE, MODEL), "limit": amount}
+
+
+def test_monitor_call_shrinks_its_output_to_fit_the_cap(ledger):
+    recorder = Recorder()
+    model = BudModel(config(), ledger, transport=httpx.MockTransport(recorder))
+    items = [{"role": "user", "content": "Hi"}]
+    model.respond(task("probe"), "You are a Bud.", items, FUNCTIONS)
+    full = inference_rows(ledger)[0]["amount"]
+    model.close(task("probe"))
+    # Room for the input and 1500 output tokens, not the full output limit.
+    model.config.bud_monitor_report_budget_microusd = full - (
+        (free_output(ledger) - 1500) * MODEL["output_rate"] // 1_000_000
+    )
+    model.respond(monitor_task(), "You are a Bud.", items, FUNCTIONS)
+    body = json.loads(recorder.requests[1].content)
+    assert 1400 <= body["max_output_tokens"] < free_output(ledger)
+    assert inference_rows(ledger)[1]["amount"] <= model.config.bud_monitor_report_budget_microusd
+    # Too little room for a useful answer (500 tokens): refused, not shrunk further.
+    model.close(monitor_task())
+    model.config.bud_monitor_report_budget_microusd = full - (
+        (free_output(ledger) - 500) * MODEL["output_rate"] // 1_000_000
+    )
+    with pytest.raises(TaskLimit):
+        model.respond(monitor_task("report-2"), "You are a Bud.", items, FUNCTIONS)
+    assert len(recorder.requests) == 2
+
+
+def test_team_budget_refusals_are_out_of_budget(ledger, monkeypatch):
+    spend = ledger.run(ledger.create_run("owner", "space", "codex", "other")["token"])
+    identifier, _ = ledger.reserve(spend, "spend", 480_000)
+    ledger.settle(identifier, 480_000, b"done")
+    ledger.end_run(spend["id"], "owner")
+    recorder = Recorder()
+    model = BudModel(config(), ledger, transport=httpx.MockTransport(recorder))
+    items = [{"role": "user", "content": "Hi"}]
+    with pytest.raises(OutOfBudget, match="allowance"):
+        model.respond(monitor_task(), "You are a Bud.", items, FUNCTIONS)
+    assert recorder.requests == []
+
+
+@pytest.mark.parametrize(
+    "message, budget",
+    [
+        ("Monthly AI budget reached. Wait for reset or review your plan.", True),
+        ("Weekly AI allowance reached. Work resumes as earlier usage ages out.", True),
+        ("Not enough included AI remains for this request. No overage charged.", True),
+        ("Your subscription is not active.", False),
+        ("This build already has a model request running. Wait before retrying.", False),
+    ],
+)
+def test_reserve_refusals_are_told_apart(ledger, monkeypatch, message, budget):
+    def refuse(*args, **kwargs):
+        raise Denied(message)
+
+    monkeypatch.setattr(ledger, "reserve", refuse)
+    model = BudModel(config(), ledger, transport=httpx.MockTransport(Recorder()))
+    with pytest.raises(Denied, match=message.split(".")[0]) as caught:
+        model.respond(monitor_task(), "You are a Bud.", [{"role": "user", "content": "Hi"}], [])
+    assert isinstance(caught.value, OutOfBudget) is budget

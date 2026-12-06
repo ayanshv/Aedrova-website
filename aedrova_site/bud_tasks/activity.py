@@ -197,6 +197,26 @@ class Activity:
             row.pop("score", None)
         return [_row(row) for row in rows]
 
+    def shared(self, workspace, kind, *, actor=None, before=None, limit=20):
+        """Entries of one kind that the whole workspace can read, newest first.
+
+        For background work with no reader of its own, such as a Bud's daily updates.
+        ``actor`` limits them to one actor; ``before`` to entries created at or before then."""
+        if kind not in KINDS:
+            raise ValueError(f"Unknown activity kind: {kind}")
+        params = {"w": workspace, "kind": kind, "limit": max(1, min(int(limit), 200))}
+        sql = "SELECT * FROM workspace_activity WHERE workspace=:w AND kind=:kind"
+        sql += " AND visible_to='workspace'"
+        if actor is not None:
+            sql += " AND actor=:actor"
+            params["actor"] = str(actor)
+        if before is not None:
+            sql += " AND created<=:before"
+            params["before"] = int(before)
+        sql += " ORDER BY created DESC, id LIMIT :limit"
+        with self.store.tx(write=False) as db:
+            return [_row(row) for row in db.execute(text(sql), params).mappings()]
+
     def recent(self, workspace, user, *, limit=20, channels=()):
         _require_user(user)
         where, params = self._visible(workspace, user, channels)

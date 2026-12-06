@@ -66,7 +66,7 @@ class Scheduler:
                 self.monitors.pause(monitor_id, HAS_CREDENTIAL)
                 status = "paused"
                 return 0
-            name = profiles.clean(bud.get("name"), profiles.NAME_LIMIT) or "Bud"
+            name = profiles.display_name(bud)
             task = self.tasks.create(
                 monitor["workspace"],
                 monitor["dot"],
