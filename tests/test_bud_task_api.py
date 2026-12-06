@@ -419,19 +419,18 @@ def test_detail_includes_children_and_fit(env):
     body = detail.json()
     assert body["task"]["fit"] == "collaborative" and body["task"]["parent_id"] is None
     assert body["task"]["handoff"] is None and "handoff_note" not in body["task"]
-    # Parts created in the same second tie on `created`, so the order is children()'s own.
-    names = {e.dot: "Builder", helper: "Reviewer"}
+    # Parts keep the order they were split in.
+    draft, review = children
     assert body["children"] == [
+        {"id": draft["id"], "dot": e.dot, "title": "Draft", "state": "assigned", "name": "Builder"},
         {
-            "id": c["id"],
-            "dot": c["dot"],
-            "title": c["title"],
+            "id": review["id"],
+            "dot": helper,
+            "title": "Review",
             "state": "assigned",
-            "name": names[c["dot"]],
-        }
-        for c in e.tasks.children(parent["id"])
+            "name": "Reviewer",
+        },
     ]
-    assert {c["title"] for c in body["children"]} == {"Draft", "Review"}
     assert len(e.functions.team_calls) <= 1
     review = [c for c in children if c["dot"] == helper][0]
     child = call(e, "GET", f"/api/buds/tasks/{review['id']}", e.owner).json()

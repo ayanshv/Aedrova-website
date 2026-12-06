@@ -645,3 +645,21 @@ def test_old_open_topic_index_is_replaced(tmp_path):
     tasks.claim_topic(first["id"], "launch plan", worker_id=None)
     tasks.transition(first["id"], "blocked")
     assert tasks.claim_topic(second["id"], "launch plan", worker_id=None) is None
+
+
+def test_children_keep_part_order_within_one_second(tasks):
+    # The fixed clock puts every part in the same second; ids are random uuids.
+    for _ in range(5):
+        parent = leased_parent(tasks)
+        tasks.create_children(parent["id"], parts(4), worker_id="worker-p")
+        titles = [child["title"] for child in tasks.children(parent["id"])]
+        assert titles == ["Part 0", "Part 1", "Part 2", "Part 3"]
+        for child in tasks.children(parent["id"]):
+            tasks.cancel(child["id"], child["assigned_by"])
+
+
+def test_part_column_is_added_once(tasks):
+    TaskStore(tasks.store, clock=tasks.clock)  # a second start does not add the column again
+    parent = leased_parent(tasks)
+    tasks.create_children(parent["id"], parts(2), worker_id="worker-p")
+    assert [c["title"] for c in tasks.children(parent["id"])] == ["Part 0", "Part 1"]

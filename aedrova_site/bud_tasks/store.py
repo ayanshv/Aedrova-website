@@ -198,6 +198,7 @@ class TaskStore:
                 ("topic", "TEXT"),
                 ("handoff", "TEXT"),
                 ("children_ended", "INTEGER"),
+                ("part", "INTEGER"),  # a delegated part's place in its parent's split
             ):
                 if name not in columns:
                     db.execute(text(f"ALTER TABLE bud_tasks ADD COLUMN {name} {kind}"))
@@ -286,11 +287,11 @@ class TaskStore:
         db.execute(
             text(
                 "INSERT INTO bud_tasks (id, workspace, dot, assigned_by, parent_id, title, "
-                "request, origin, billing_workspace, reply_to, created, updated) VALUES "
+                "request, origin, billing_workspace, reply_to, created, updated, part) VALUES "
                 "(:id, :workspace, :dot, :assigned_by, :parent_id, :title, :request, "
-                ":origin, :billing_workspace, :reply_to, :created, :updated)"
+                ":origin, :billing_workspace, :reply_to, :created, :updated, :part)"
             ),
-            values,
+            {"part": None, **values},
         )
         return self._get(db, values["id"])
 
@@ -782,9 +783,10 @@ class TaskStore:
                         reply_to=None,
                         created=now,
                         updated=now,
+                        part=index,
                     ),
                 )
-                for part in parts
+                for index, part in enumerate(parts)
             ]
 
     def children(self, parent_id):
@@ -792,7 +794,7 @@ class TaskStore:
             rows = db.execute(
                 text(
                     f"SELECT {TASK_COLUMNS} FROM bud_tasks WHERE parent_id=:parent "
-                    "ORDER BY created, id"
+                    "ORDER BY part, id"
                 ),
                 {"parent": parent_id},
             ).mappings()
