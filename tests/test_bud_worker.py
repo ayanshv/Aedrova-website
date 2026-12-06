@@ -29,8 +29,14 @@ class FakeTasks:
         self.queue = list(tasks)
         self.leased, self.renewed, self.released = [], [], []
         self.lose_after = None
+        self.order = []
+
+    def wake_parents(self):
+        self.order.append("wake")
+        return 0
 
     def lease(self, worker_id, seconds=120):
+        self.order.append("lease")
         self.leased.append((worker_id, seconds))
         return self.queue.pop(0) if self.queue else None
 
@@ -70,6 +76,15 @@ def test_run_once_processes_one_task(monkeypatch, caplog):
     lines = [record.getMessage() for record in caplog.records]
     assert any("t1" in line and "completed" in line for line in lines)
     assert not any("secret plan" in line for line in lines)
+
+
+def test_run_once_wakes_parents_before_leasing(monkeypatch):
+    tasks = FakeTasks(task("t1"))
+    monkeypatch.setattr(bud_worker, "run_task", lambda *a: "completed")
+    assert bud_worker.run_once(Deps(tasks), WORKER) is True
+    assert tasks.order == ["wake", "lease"]
+    assert bud_worker.run_once(Deps(tasks), WORKER) is False  # idle still wakes first
+    assert tasks.order == ["wake", "lease", "wake", "lease"]
 
 
 def test_idle_returns_false(monkeypatch):

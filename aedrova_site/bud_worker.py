@@ -86,8 +86,10 @@ def _renew(deps, task_id, worker, done, every):
 def run_once(deps, worker, *, renew_every=RENEW_EVERY):
     """Lease and run at most one task. Returns False when there was nothing to do.
 
+    Parents whose delegated parts have all ended are woken first, so they can be leased.
     An unexpected error from the loop is re-raised after the lease is released.
     """
+    deps.tasks.wake_parents()
     task = deps.tasks.lease(worker, seconds=LEASE_SECONDS)
     if task is None:
         return False
