@@ -1,0 +1,323 @@
+"""Bud monitor (daily update) API over SQLite with a fake identity and authority."""
+
+import time
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import text
+from test_bud_task_api import call
+from test_bud_task_api import env as task_env  # noqa: F401  (fixture)
+
+from aedrova_site.bud_tasks import schedule
+
+REPO = "aedrova/site"
+NOW = 1_796_400_000  # 2026-12-03 UTC
+
+
+@pytest.fixture
+def env(task_env):  # noqa: F811
+    e = task_env
+    e.functions.buds[e.dot]["version"] = 3
+    e.monitors = e.app.state.bud_tasks.monitors
+    e.monitors.clock = lambda: NOW
+    connect(e, e.owner)
+    connect(e, e.member)
+    return e
+
+
+def connect(e, user, provider="github", resource=REPO, **overrides):
+    """A current connection for ``user`` to the test Bud, as the connections API stores it."""
+    store = e.app.state.store
+    values = {
+        "id": str(uuid4()),
+        "dot": e.dot,
+        "workspace": e.workspace,
+        "user_id": user,
+        "provider": provider,
+        "resource": resource,
+        "dot_version": 3,
+        "secret": store.cipher.encrypt(b"token-value").decode(),
+        "expires": int(time.time()) + 3600,
+        "status": "Connected",
+        "scopes": "",
+        **overrides,
+    }
+    with store.tx() as db:
+        db.execute(
+            text(
+                "INSERT INTO bud_connections(id,dot,workspace,user_id,provider,resource,"
+                "dot_version,secret,expires,status,scopes) VALUES(:id,:dot,:workspace,:user_id,"
+                ":provider,:resource,:dot_version,:secret,:expires,:status,:scopes)"
+            ),
+            values,
+        )
+    return values
+
+
+def body(e, **overrides):
+    return {
+        "workspace": e.workspace,
+        "dot": e.dot,
+        "goals": "Open pull requests and failing builds",
+        "sources": [{"provider": "github", "resource": REPO}],
+        "local_time": "09:00",
+        "tz": "UTC",
+        "days": "daily",
+        **overrides,
+    }
+
+
+def create(e, user=None, **overrides):
+    return call(e, "POST", "/api/buds/monitors", user or e.owner, json=body(e, **overrides))
+
+
+def made(e, user=None, **overrides):
+    response = create(e, user, **overrides)
+    assert response.status_code == 200, response.text
+    return response.json()["monitor"]
+
+
+def listing(e, user, **params):
+    response = call(
+        e, "GET", "/api/buds/monitors", user, params={"workspace": e.workspace, **params}
+    )
+    assert response.status_code == 200, response.text
+    return response.json()["items"]
+
+
+def iso(epoch):
+    return schedule.as_utc(epoch).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def test_create_validates_time_tz_sources(env):
+    e = env
+    monitor = made(e)
+    assert set(monitor) == {
+        "id",
+        "dot",
+        "goals",
+        "sources",
+        "days",
+        "local_time",
+        "tz",
+        "enabled",
+        "next_run",
+        "last_status",
+        "last_task_state",
+        "paused_reason",
+    }
+    assert monitor["dot"] == e.dot and monitor["enabled"] is True
+    assert monitor["sources"] == [
+        {"provider": "github", "resource": REPO, "available": True, "reason": None, "fix": None}
+    ]
+    first_run = schedule.next_run("09:00", "UTC", "daily", NOW)
+    assert monitor["next_run"] == iso(int(first_run.timestamp()))
+    assert monitor["last_status"] is None and monitor["last_task_state"] is None
+    stored = e.monitors.get(monitor["id"])
+    assert stored["owner"] == e.owner and stored["billing_workspace"] == "bill-" + e.workspace
+
+    for bad in ({"local_time": "9am"}, {"local_time": "24:00"}, {"days": "weekends"}):
+        response = create(e, e.member, **bad)
+        assert response.status_code == 422, response.text
+        assert response.json()["error"]
+    zone = create(e, e.member, tz="Mars/Olympus")
+    assert zone.status_code == 422 and zone.json()["error"] == "Choose a valid timezone."
+    missing_tz = body(e)
+    del missing_tz["tz"]
+    assert call(e, "POST", "/api/buds/monitors", e.member, json=missing_tz).status_code == 422
+    extra = call(e, "POST", "/api/buds/monitors", e.member, json={**body(e), "owner": e.admin})
+    assert extra.status_code == 422
+
+    # Only a source the caller has connected to this Bud right now can be chosen.
+    other = create(e, e.member, sources=[{"provider": "github", "resource": "someone/else"}])
+    assert other.status_code == 422
+    assert "Connect GitHub in this Bud's apps" in other.json()["error"]
+    assert create(e, e.admin).status_code == 422  # the admin has no connections of their own
+    assert listing(e, e.member) == []
+
+    # One daily update per Bud per person.
+    again = create(e)
+    assert again.status_code == 409
+    assert again.json()["error"] == "This Bud already has a daily update. Edit it instead."
+    assert again.json()["id"] == monitor["id"]
+
+    # A source that later lapses is shown as unavailable with its plain fix.
+    with e.app.state.store.tx() as db:
+        lapse = text("UPDATE bud_connections SET dot_version=2 WHERE user_id=:u")
+        db.execute(lapse, {"u": e.owner})
+    [shown] = listing(e, e.owner)
+    assert shown["sources"] == [
+        {
+            "provider": "github",
+            "resource": REPO,
+            "available": False,
+            "reason": "needs authorization",
+            "fix": "Reconnect GitHub in this Bud's apps",
+        }
+    ]
+
+    # Someone outside the workspace is refused.
+    assert create(e, e.outsider).status_code == 403
+
+
+def test_member_cannot_see_others_monitors(env):
+    e = env
+    mine = made(e)
+    assert [m["id"] for m in listing(e, e.owner)] == [mine["id"]]
+    assert listing(e, e.member) == []
+    assert listing(e, e.owner, dot=str(uuid4())) == []
+    assert [m["id"] for m in listing(e, e.owner, dot=e.dot)] == [mine["id"]]
+    path = f"/api/buds/monitors/{mine['id']}"
+    assert call(e, "PATCH", path, e.member, json={"enabled": False}).status_code == 404
+    assert call(e, "DELETE", path, e.member).status_code == 404
+    assert call(e, "POST", path + "/run", e.member).status_code == 404
+    assert call(e, "PATCH", path, e.outsider, json={"enabled": False}).status_code == 403
+    assert call(e, "PATCH", f"/api/buds/monitors/{uuid4()}", e.owner, json={}).status_code == 404
+    assert e.monitors.get(mine["id"])["enabled"] is True
+
+
+def test_admin_sees_and_disables(env):
+    e = env
+    mine = made(e)
+    theirs = made(e, e.member)
+    assert {m["id"] for m in listing(e, e.admin)} == {mine["id"], theirs["id"]}
+    path = f"/api/buds/monitors/{mine['id']}"
+    off = call(e, "PATCH", path, e.admin, json={"enabled": False})
+    assert off.status_code == 200, off.text
+    assert off.json()["monitor"]["enabled"] is False
+    # The admin sees the owner's sources as the owner's connections make them.
+    assert off.json()["monitor"]["sources"][0]["available"] is True
+
+    e.monitors.set_enabled(mine["id"], e.owner, True)
+    e.monitors.pause(mine["id"], "This Bud is no longer available.")
+    paused = listing(e, e.owner, dot=e.dot)[0]
+    assert paused["paused_reason"] == "This Bud is no longer available."
+    back = call(e, "PATCH", path, e.owner, json={"enabled": True})
+    assert back.status_code == 200
+    assert back.json()["monitor"]["paused_reason"] is None
+    assert back.json()["monitor"]["enabled"] is True
+
+
+def test_patch_recomputes_next_run_for_new_tz(env):
+    e = env
+    monitor = made(e)
+    path = f"/api/buds/monitors/{monitor['id']}"
+    tokyo = call(e, "PATCH", path, e.owner, json={"tz": "Asia/Tokyo"})
+    assert tokyo.status_code == 200, tokyo.text
+    updated = tokyo.json()["monitor"]
+    expected = int(schedule.next_run("09:00", "Asia/Tokyo", "daily", NOW).timestamp())
+    assert updated["tz"] == "Asia/Tokyo" and updated["next_run"] == iso(expected)
+    assert updated["next_run"] != monitor["next_run"]
+    assert e.monitors.get(monitor["id"])["billing_workspace"] == "bill-" + e.workspace
+
+    change = {"goals": "Only failing builds", "days": "weekdays"}
+    goals = call(e, "PATCH", path, e.owner, json=change)
+    assert goals.status_code == 200
+    assert goals.json()["monitor"]["goals"] == "Only failing builds"
+    assert goals.json()["monitor"]["days"] == "weekdays"
+
+    bad = call(e, "PATCH", path, e.owner, json={"tz": "Nowhere/Place"})
+    assert bad.status_code == 422 and bad.json()["error"] == "Choose a valid timezone."
+    unknown = call(e, "PATCH", path, e.owner, json={"billing_workspace": "x"})
+    assert unknown.status_code == 422
+    unconnected = call(
+        e, "PATCH", path, e.owner, json={"sources": [{"provider": "notion", "resource": "x"}]}
+    )
+    assert unconnected.status_code == 422
+    assert "Connect Notion in this Bud's apps" in unconnected.json()["error"]
+    assert e.monitors.get(monitor["id"])["sources"] == [{"provider": "github", "resource": REPO}]
+
+
+def test_delete_cancels_waiting_task(env):
+    e = env
+    monitor = made(e)
+    ran = call(e, "POST", f"/api/buds/monitors/{monitor['id']}/run", e.owner)
+    assert ran.status_code == 200, ran.text
+    task = ran.json()["task"]
+    assert task["state"] == "assigned"
+    gone = call(e, "DELETE", f"/api/buds/monitors/{monitor['id']}", e.owner)
+    assert gone.status_code == 200 and gone.json() == {"deleted": True}
+    assert e.tasks.get(task["id"])["state"] == "cancelled"
+    with pytest.raises(LookupError):
+        e.monitors.get(monitor["id"])
+    assert listing(e, e.owner) == []
+    assert call(e, "DELETE", f"/api/buds/monitors/{monitor['id']}", e.owner).status_code == 404
+
+
+def test_run_now_is_rate_limited_and_keeps_daily_slot(env):
+    e = env
+    monitor = made(e)
+    before = e.monitors.get(monitor["id"])
+    path = f"/api/buds/monitors/{monitor['id']}/run"
+    first = call(e, "POST", path, e.owner)
+    assert first.status_code == 200, first.text
+    task = e.tasks.get(first.json()["task"]["id"])
+    assert task["origin"] == "monitor" and task["reply_to"] is None
+    assert task["assigned_by"] == e.owner and task["dot"] == e.dot
+    assert task["request"] == "Daily update: Open pull requests and failing builds"
+    assert task["title"] == "Builder daily update"
+    assert task["billing_workspace"] == "bill-" + e.workspace
+    assert task["run_key"].startswith(monitor["id"] + ":manual:")
+    after = e.monitors.get(monitor["id"])
+    assert after["next_run"] == before["next_run"]
+    assert after["last_local_date"] is None and after["last_task"] is None
+    assert first.json()["monitor"]["id"] == monitor["id"]
+
+    for _ in range(2):
+        assert call(e, "POST", path, e.owner).status_code == 200
+    limited = call(e, "POST", path, e.owner)
+    assert limited.status_code == 429
+
+    # The day's scheduled run can still be claimed.
+    local = schedule.local_date(before["next_run"], "UTC")
+    assert e.monitors.claim_run(monitor["id"], local, before["next_run"]) is True
+
+
+def test_run_now_refuses_off_paused_or_departed(env):
+    e = env
+    monitor = made(e)
+    path = f"/api/buds/monitors/{monitor['id']}/run"
+    e.monitors.set_enabled(monitor["id"], e.owner, False)
+    off = call(e, "POST", path, e.owner)
+    assert off.status_code == 409 and off.json()["error"]
+    e.monitors.set_enabled(monitor["id"], e.owner, True)
+    e.monitors.pause(monitor["id"], "Paused for a reason.")
+    assert call(e, "POST", path, e.owner).status_code == 409
+    e.monitors.set_enabled(monitor["id"], e.owner, True)
+    del e.functions.roles[(e.workspace, e.owner)]
+    departed = call(e, "POST", path, e.admin)
+    assert departed.status_code == 403
+    assert departed.json()["error"] == "You are no longer a member of this workspace."
+    assert e.tasks.listing(e.workspace, e.owner) == []
+
+
+def test_flag_off_404(env):
+    e = env
+    monitor = made(e)
+    e.app.state.config.bud_tasks_enabled = False
+    missing = e.client.get("/api/does-not-exist")
+    path = f"/api/buds/monitors/{monitor['id']}"
+    for method, url, kwargs in (
+        ("POST", "/api/buds/monitors", {"json": body(e)}),
+        ("GET", "/api/buds/monitors", {"params": {"workspace": e.workspace}}),
+        ("PATCH", path, {"json": {"enabled": False}}),
+        ("DELETE", path, {}),
+        ("POST", path + "/run", {}),
+    ):
+        response = call(e, method, url, e.owner, **kwargs)
+        assert response.status_code == missing.status_code == 404, (method, url)
+        assert response.json() == missing.json()
+    assert e.monitors.get(monitor["id"])["enabled"] is True
+
+
+def test_goals_credentials_rejected(env):
+    e = env
+    secret = "ghp_" + "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8"
+    response = create(e, goals="Watch the repo with token " + secret)
+    assert response.status_code == 403, response.text
+    assert secret not in response.text
+    assert listing(e, e.owner) == []
+    monitor = made(e)
+    patch = call(e, "PATCH", f"/api/buds/monitors/{monitor['id']}", e.owner, json={"goals": secret})
+    assert patch.status_code == 403
+    assert e.monitors.get(monitor["id"])["goals"] == "Open pull requests and failing builds"

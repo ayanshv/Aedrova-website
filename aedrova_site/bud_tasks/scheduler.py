@@ -18,6 +18,26 @@ SKIPPED = "Skipped {date}: the update was more than 6 hours late."
 HAS_CREDENTIAL = "The goals look like they contain a credential. Remove it and turn it back on."
 
 
+def request_text(monitor):
+    return f"Daily update: {monitor['goals']}"
+
+
+def create_task(tasks, monitor, bud, run_key):
+    """The daily update task for one run of ``monitor``; a repeated ``run_key`` returns the
+    existing task. Shared by scheduled runs and "Run it now"."""
+    return tasks.create(
+        monitor["workspace"],
+        monitor["dot"],
+        monitor["owner"],
+        request_text(monitor),
+        title=f"{profiles.display_name(bud)} daily update",
+        origin="monitor",
+        billing_workspace=monitor["billing_workspace"],
+        reply_to=None,
+        run_key=run_key,
+    )
+
+
 class Scheduler:
     def __init__(self, monitors, tasks, authority, activity, *, clock=time.time):
         self.monitors, self.tasks = monitors, tasks
@@ -61,23 +81,11 @@ class Scheduler:
                 return 0
             if not self.monitors.claim_run(monitor_id, local, scheduled):
                 return 0  # another worker has this run, or the monitor was turned off
-            request = f"Daily update: {monitor['goals']}"
-            if credential_rules(request.encode()):
+            if credential_rules(request_text(monitor).encode()):
                 self.monitors.pause(monitor_id, HAS_CREDENTIAL)
                 status = "paused"
                 return 0
-            name = profiles.display_name(bud)
-            task = self.tasks.create(
-                monitor["workspace"],
-                monitor["dot"],
-                monitor["owner"],
-                request,
-                title=f"{name} daily update",
-                origin="monitor",
-                billing_workspace=monitor["billing_workspace"],
-                reply_to=None,
-                run_key=f"{monitor_id}:{local}",
-            )
+            task = create_task(self.tasks, monitor, bud, f"{monitor_id}:{local}")
             created = True
             # Recorded apart from advance: a worker that lost the claim may advance first.
             self.monitors.record_run(monitor_id, local, status="created", task_id=task["id"])
