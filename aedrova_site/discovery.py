@@ -260,12 +260,35 @@ def robots(config):
         "Google-Extended",
         "GPTBot",
         "ClaudeBot",
+        "PerplexityBot",
+        "Perplexity-User",
+        "Applebot",
     ):
         groups.append(
             "User-agent: " + agent + "\n" + "\n".join("Disallow: " + p for p in PRIVATE_PATHS)
         )
     groups.append("Sitemap: " + CANONICAL + "/sitemap.xml")
     return "\n\n".join(groups) + "\n"
+
+
+def llms(config):
+    if not public_deployment(config):
+        return ""
+    return (
+        "# Aedrova\n\n"
+        "> " + DESCRIPTION + "\n\n"
+        "Aedrova is built by co-founders Ayansh Varma, Minh-Khoa Nguyen and Abhinav "
+        "Thirumala. It is in pre-launch; join the waitlist for launch updates. "
+        "Contact: contact@aedrova.com.\n\n"
+        "## Key pages\n\n"
+        "- [What is Aedrova?](" + CANONICAL + "/product): product overview\n"
+        "- [About](" + CANONICAL + "/about): who builds Aedrova and how to reach them\n"
+        "- [Team](" + CANONICAL + "/team): co-founders and team\n"
+        "- [FAQ](" + CANONICAL + "/faq): Buds, building, access and pricing\n"
+        "- [Plans](" + CANONICAL + "/plans): intended plans; availability is shown on the page\n"
+        "- [Waitlist](" + CANONICAL + "/waitlist): launch updates\n"
+        "- [Support](" + CANONICAL + "/support): customer support\n"
+    )
 
 
 def sitemap(config):

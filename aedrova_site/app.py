@@ -470,6 +470,10 @@ def create_app(config=None):
     def crawl_rules():
         return Response(discovery.robots(config), media_type="text/plain")
 
+    @app.get("/llms.txt")
+    def crawl_llms():
+        return Response(discovery.llms(config), media_type="text/plain; charset=utf-8")
+
     @app.get("/sitemap.xml")
     def crawl_sitemap():
         return Response(discovery.sitemap(config), media_type="application/xml")
