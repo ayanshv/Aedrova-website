@@ -20,11 +20,13 @@ from aedrova_site import bud_tools
 from aedrova_site.bud_providers import CATALOG
 from aedrova_site.bud_tasks import profiles, schedule
 from aedrova_site.bud_tasks.api import _task_view, _Team
+from aedrova_site.bud_tasks.authority import NOT_MEMBER
 from aedrova_site.bud_tasks.monitors import (
     GOALS_LIMIT,
     MAX_SOURCES,
     PROVIDER_LIMIT,
     RESOURCE_LIMIT,
+    MonitorExists,
     _refuse_credentials,
     _sources,
 )
@@ -33,11 +35,13 @@ from aedrova_site.credential_patterns import credential_rules
 from aedrova_site.store import Denied
 
 ALREADY = "This Bud already has a daily update. Edit it instead."
-TURNED_OFF = "Turn this daily update on before running it."
+PAUSED = "This daily update is paused. Turn it back on before running it."
+CREATOR_GONE = "The person who set this up is no longer a member."
 UNCHECKED = "Could not check this Bud right now."
 HAS_CREDENTIAL = "The goals look like they contain a credential. Remove it first."
 CHANGE_LIMIT = 30  # creates, edits and deletes per person per hour
-RUN_LIMIT = 3  # "Run it now" per person per hour
+RUN_LIMIT = 3  # "Run it now" per hour, for each person and for each daily update
+WORKSPACE_RUN_LIMIT = 20  # "Run it now" per workspace per hour
 
 
 class SourceBody(BaseModel):
@@ -182,7 +186,10 @@ def install(app, service, store, identity, signed_in, is_admin):
             monitor = service.monitors.get(str(monitor_id))
         except LookupError:
             raise HTTPException(404) from None
-        user = identity.require(token, monitor["workspace"])["id"]
+        try:
+            user = identity.require(token, monitor["workspace"])["id"]
+        except Denied:  # an outsider cannot tell a real id from an unknown one
+            raise HTTPException(404) from None
         admin = monitor["owner"] != user
         if admin and not is_admin(monitor["workspace"], user):
             raise HTTPException(404)
@@ -218,6 +225,8 @@ def install(app, service, store, identity, signed_in, is_admin):
                 body.days,
                 billing_workspace=context["billing_workspace"],
             )
+        except MonitorExists as exists:  # a create that raced past the check above
+            return JSONResponse({"error": ALREADY, "id": exists.id}, status_code=409)
         except Denied:
             raise
         except ValueError as error:
@@ -251,10 +260,10 @@ def install(app, service, store, identity, signed_in, is_admin):
                 fields["sources"] = _sources([source.model_dump() for source in fields["sources"]])
                 _refuse_credentials(fields.get("goals", monitor["goals"]), fields["sources"])
                 check_sources(monitor, fields["sources"], monitor["sources"])
-            if fields:
-                monitor = service.monitors.update(monitor["id"], user, is_admin=admin, **fields)
-            if enabled is not None:
-                monitor = service.monitors.set_enabled(monitor["id"], user, enabled, is_admin=admin)
+            # One transaction: a failure in either part saves nothing.
+            monitor = service.monitors.update(
+                monitor["id"], user, is_admin=admin, enabled=enabled, **fields
+            )
         except LookupError:
             raise HTTPException(404) from None
         except Denied:
@@ -278,12 +287,22 @@ def install(app, service, store, identity, signed_in, is_admin):
     @app.post("/api/buds/monitors/{monitor_id}/run")
     def run_now(request: Request, monitor_id: UUID):
         monitor, user, _ = visible(signed_in(request, change=True), monitor_id)
-        # A task for a monitor that is off or paused is cancelled by the worker before it
-        # starts, so running one now could only ever end cancelled.
-        if not monitor["enabled"] or monitor["paused_reason"]:
-            return JSONResponse({"error": TURNED_OFF}, status_code=409)
-        store.rate_limit("bud-monitor-run:" + user, limit=RUN_LIMIT, seconds=3600)
-        bud = service.authority.check(monitor["workspace"], monitor["owner"], monitor["dot"])
+        # A turned-off daily update can still be run on request (the worker lets manual runs
+        # through); a paused one has a problem to fix first, and the worker would cancel it.
+        if monitor["paused_reason"]:
+            return JSONResponse({"error": PAUSED}, status_code=409)
+        for key, limit in (
+            ("bud-monitor-run:" + user, RUN_LIMIT),
+            ("bud-monitor-run-monitor:" + monitor["id"], RUN_LIMIT),
+            ("bud-monitor-run-workspace:" + monitor["workspace"], WORKSPACE_RUN_LIMIT),
+        ):
+            store.rate_limit(key, limit=limit, seconds=3600)
+        try:
+            bud = service.authority.check(monitor["workspace"], monitor["owner"], monitor["dot"])
+        except Denied as error:
+            if str(error) == NOT_MEMBER and monitor["owner"] != user:
+                raise Denied(CREATOR_GONE) from None
+            raise
         if credential_rules(request_text(monitor).encode()):
             raise Denied(HAS_CREDENTIAL)
         # Its own run key: the day's scheduled run is neither claimed nor moved.

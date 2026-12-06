@@ -1174,8 +1174,12 @@ class _Run:
         """The monitor named by this task's run key (``<monitor id>:<local date>``).
 
         A monitor that is gone, turned off, paused or no longer this Bud's ends the task
-        ``cancelled`` with nothing posted."""
-        monitor_id = str(self.task.get("run_key") or "").partition(":")[0]
+        ``cancelled`` with nothing posted. A "Run it now" task (run key
+        ``<monitor id>:manual:<time>``) still runs while its monitor is turned off, since
+        someone asked for it; a paused monitor cancels it too."""
+        run_key = str(self.task.get("run_key") or "")
+        monitor_id = run_key.partition(":")[0]
+        manual = ":manual:" in run_key
         monitor = None
         if self.deps.monitors is not None and monitor_id:
             try:
@@ -1184,7 +1188,7 @@ class _Run:
                 monitor = None
         if (
             monitor is None
-            or not monitor["enabled"]
+            or not (monitor["enabled"] or manual)
             or monitor["paused_reason"]
             or monitor["workspace"] != self.task["workspace"]
             or str(monitor["dot"]) != str(self.task["dot"])

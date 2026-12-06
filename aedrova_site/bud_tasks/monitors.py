@@ -1,10 +1,12 @@
 """Durable Bud monitors: daily updates with a schedule, and one claimed run per local date."""
 
 import json
+import logging
 import time
 from uuid import uuid4
 
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 from aedrova_site.bud_tasks import schedule
 from aedrova_site.credential_patterns import credential_rules
@@ -18,6 +20,21 @@ REASON_LIMIT = 300
 STATUS_LIMIT = 40
 EDITABLE = ("goals", "sources", "local_time", "tz", "days")
 SCHEDULE_FIELDS = ("local_time", "tz", "days")
+LOG = logging.getLogger("aedrova.bud_monitors")
+# One daily update per Bud and person. Bud ids are UUIDs, unique across workspaces.
+UNIQUE = "CREATE UNIQUE INDEX IF NOT EXISTS bud_monitors_one ON bud_monitors(dot, owner)"
+DUPLICATES = (
+    "SELECT COUNT(*) FROM (SELECT 1 FROM bud_monitors GROUP BY dot, owner HAVING COUNT(*)>1) d"
+)
+
+
+class MonitorExists(Exception):
+    """This person already has a daily update for this Bud; ``id`` is that one."""
+
+    def __init__(self, monitor_id):
+        super().__init__("This Bud already has a daily update. Edit it instead.")
+        self.id = monitor_id
+
 
 SCHEMA = [
     """CREATE TABLE IF NOT EXISTS bud_monitors (
@@ -114,6 +131,16 @@ class MonitorStore:
                 db.execute(text("SELECT pg_advisory_xact_lock(73114021)"))
             for statement in SCHEMA:
                 db.execute(text(statement))
+            # Rows saved before the rule may repeat a (Bud, person): keep them all and skip the
+            # index rather than delete anyone's daily update or fail startup.
+            duplicates = db.execute(text(DUPLICATES)).scalar()
+            if duplicates:
+                LOG.warning(
+                    "Bud monitors: %d duplicate (Bud, person) pairs; one-per-Bud index not created",
+                    duplicates,
+                )
+            else:
+                db.execute(text(UNIQUE))
 
     @property
     def postgres(self):
@@ -184,17 +211,34 @@ class MonitorStore:
             updated=now,
         )
         values["sources"] = json.dumps(fields["sources"], ensure_ascii=False)
-        with self.store.tx() as db:
-            db.execute(
-                text(
-                    "INSERT INTO bud_monitors (id, workspace, dot, owner, goals, sources, days, "
-                    "local_time, tz, enabled, next_run, billing_workspace, created, updated) "
-                    "VALUES (:id, :workspace, :dot, :owner, :goals, :sources, :days, "
-                    ":local_time, :tz, 1, :next_run, :billing_workspace, :created, :updated)"
-                ),
-                values,
-            )
-            return self._get(db, values["id"])
+        try:
+            with self.store.tx() as db:
+                return self._insert(db, values)
+        except IntegrityError:
+            existing = self.existing(dot, owner)
+            if existing is None:
+                raise
+            raise MonitorExists(existing) from None
+
+    def existing(self, dot, owner):
+        """The id of this person's daily update for this Bud, or None."""
+        with self.store.tx(write=False) as db:
+            return db.execute(
+                text("SELECT id FROM bud_monitors WHERE dot=:d AND owner=:o ORDER BY created, id"),
+                {"d": dot, "o": owner},
+            ).scalar()
+
+    def _insert(self, db, values):
+        db.execute(
+            text(
+                "INSERT INTO bud_monitors (id, workspace, dot, owner, goals, sources, days, "
+                "local_time, tz, enabled, next_run, billing_workspace, created, updated) "
+                "VALUES (:id, :workspace, :dot, :owner, :goals, :sources, :days, "
+                ":local_time, :tz, 1, :next_run, :billing_workspace, :created, :updated)"
+            ),
+            values,
+        )
+        return self._get(db, values["id"])
 
     def get(self, monitor_id):
         with self.store.tx(write=False) as db:
@@ -214,22 +258,34 @@ class MonitorStore:
         with self.store.tx(write=False) as db:
             return [_monitor(row) for row in db.execute(text(query), params).mappings()]
 
-    def update(self, monitor_id, user, *, is_admin=False, **fields):
-        """Change goals, sources, local_time, tz or days.
+    def update(self, monitor_id, user, *, is_admin=False, enabled=None, **fields):
+        """Change goals, sources, local_time, tz or days, and turn the monitor on or off, in
+        one transaction: if any part fails nothing is saved.
 
-        A schedule change recomputes ``next_run`` from now; other changes keep it."""
+        A schedule change recomputes ``next_run`` from now; other changes keep it. ``enabled``
+        works as in ``set_enabled``: turning on a monitor that is off or paused clears the pause
+        and schedules from now."""
+        if enabled is not None and not isinstance(enabled, bool):
+            raise ValueError("Enabled must be true or false.")
         checked = {field: _check(field, value) for field, value in fields.items()}
         with self.store.tx() as db:
             monitor = self._owned(db, monitor_id, user, is_admin)
             merged = {**monitor, **checked}
             _refuse_credentials(merged["goals"], merged["sources"])
-            if not checked:
+            changes = dict(checked)
+            if "sources" in changes:
+                changes["sources"] = json.dumps(changes["sources"], ensure_ascii=False)
+            reschedule = any(merged[f] != monitor[f] for f in SCHEDULE_FIELDS)
+            if enabled is False:
+                changes["enabled"] = 0
+            elif enabled and (not monitor["enabled"] or monitor["paused_reason"] is not None):
+                changes.update(enabled=1, paused_reason=None)
+                reschedule = True
+            if reschedule:
+                changes["next_run"] = self._next(merged, self.now())
+            if not changes:
                 return monitor
-            if "sources" in checked:
-                checked["sources"] = json.dumps(checked["sources"], ensure_ascii=False)
-            if any(merged[f] != monitor[f] for f in SCHEDULE_FIELDS):
-                checked["next_run"] = self._next(merged, self.now())
-            return self._set(db, monitor_id, **checked)
+            return self._set(db, monitor_id, **changes)
 
     def set_enabled(self, monitor_id, user, enabled, *, is_admin=False):
         """Turn a monitor off, or back on: that clears any pause and schedules from now.

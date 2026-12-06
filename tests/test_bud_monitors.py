@@ -6,7 +6,8 @@ import pytest
 from cryptography.fernet import Fernet
 from sqlalchemy import text
 
-from aedrova_site.bud_tasks.monitors import MonitorStore
+from aedrova_site.bud_tasks import schedule
+from aedrova_site.bud_tasks.monitors import MonitorExists, MonitorStore
 from aedrova_site.store import Denied, Store
 
 UTC = UTC
@@ -34,7 +35,7 @@ def epoch(*parts):
     return int(datetime(*parts, tzinfo=UTC).timestamp())
 
 
-def new_monitor(monitors, owner=None, workspace=None, **overrides):
+def new_monitor(monitors, owner=None, workspace=None, dot=None, **overrides):
     workspace = workspace or str(uuid4())
     values = dict(
         goals="Open pull requests and failing builds",
@@ -46,7 +47,7 @@ def new_monitor(monitors, owner=None, workspace=None, **overrides):
     values.update(overrides)
     return monitors.create(
         workspace,
-        str(uuid4()),
+        dot or str(uuid4()),
         owner or str(uuid4()),
         values.pop("goals"),
         values.pop("sources"),
@@ -321,3 +322,89 @@ def test_delete_removes_its_runs(monitors):
             text("SELECT COUNT(*) FROM bud_monitor_runs WHERE monitor_id=:m"), {"m": monitor["id"]}
         ).scalar()
     assert left == 0
+
+
+def test_one_monitor_per_bud_and_person(monitors):
+    workspace, dot, owner = str(uuid4()), str(uuid4()), str(uuid4())
+    first = new_monitor(monitors, owner=owner, workspace=workspace, dot=dot)
+    with pytest.raises(MonitorExists) as raised:
+        new_monitor(monitors, owner=owner, workspace=workspace, dot=dot)
+    assert raised.value.id == first["id"]
+    assert new_monitor(monitors, workspace=workspace, dot=dot)["id"] != first["id"]
+    assert len(monitors.listing(workspace, owner, everyone=True)) == 2
+
+
+def test_concurrent_creates_have_one_winner(monitors):
+    workspace, dot, owner = str(uuid4()), str(uuid4()), str(uuid4())
+    barrier, made, refused = threading.Barrier(2), [], []
+
+    def create():
+        barrier.wait()
+        try:
+            made.append(new_monitor(monitors, owner=owner, workspace=workspace, dot=dot)["id"])
+        except MonitorExists as error:
+            refused.append(error.id)
+
+    threads = [threading.Thread(target=create) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(made) == 1 and refused == made
+
+
+def unique_index(store):
+    with store.tx(write=False) as db:
+        rows = db.execute(text("PRAGMA index_list(bud_monitors)")).mappings().all()
+    return any(row["name"] == "bud_monitors_one" for row in rows)
+
+
+def test_existing_duplicates_skip_the_unique_index_with_a_warning(monitors, caplog):
+    store = monitors.store
+    assert unique_index(store)
+    first = new_monitor(monitors)
+    with store.tx() as db:
+        db.execute(text("DROP INDEX bud_monitors_one"))
+        db.execute(
+            text(
+                "INSERT INTO bud_monitors SELECT :id, workspace, dot, owner, goals, sources, "
+                "days, local_time, tz, enabled, next_run, last_local_date, last_task, "
+                "last_status, paused_reason, billing_workspace, created, updated "
+                "FROM bud_monitors WHERE id=:first"
+            ),
+            {"id": str(uuid4()), "first": first["id"]},
+        )
+    with caplog.at_level("WARNING"):
+        MonitorStore(store, clock=monitors.clock)  # startup does not fail
+    assert not unique_index(store)
+    assert "duplicate" in caplog.text and first["goals"] not in caplog.text
+    assert len(monitors.listing(first["workspace"], first["owner"])) == 2  # nothing deleted
+
+    monitors.delete(first["id"], first["owner"])
+    MonitorStore(store, clock=monitors.clock)
+    assert unique_index(store)
+
+
+def test_fields_and_enabled_change_in_one_transaction(monitors, monkeypatch):
+    monitor = new_monitor(monitors)
+    owner = monitor["owner"]
+    monitors.set_enabled(monitor["id"], owner, False)
+
+    def broken(*_args):
+        raise ValueError("No scheduled run in the next two weeks.")
+
+    monkeypatch.setattr(schedule, "next_run", broken)
+    with pytest.raises(ValueError):
+        monitors.update(monitor["id"], owner, goals="Only failing builds", enabled=True)
+    kept = monitors.get(monitor["id"])
+    assert kept["goals"] == monitor["goals"] and kept["enabled"] is False
+    monkeypatch.undo()
+
+    monitors.pause(monitor["id"], "The Bud was removed.")
+    monitors.clock_ref.now = NOW + 3600
+    back = monitors.update(monitor["id"], owner, goals="Only failing builds", enabled=True)
+    assert back["goals"] == "Only failing builds" and back["enabled"] is True
+    assert back["paused_reason"] is None
+    assert back["next_run"] == epoch(2026, 12, 4, 17)
+    off = monitors.update(monitor["id"], owner, enabled=False, tz="UTC")
+    assert off["enabled"] is False and off["tz"] == "UTC"

@@ -60,12 +60,15 @@ class World:
         return Scheduler(self.monitors, self.tasks, self.authority, self.activity, clock=self.clock)
 
     def monitor(self, **overrides):
-        values = dict(goals="Open pull requests and failing builds", local_time="09:00")
+        values = dict(
+            goals="Open pull requests and failing builds", local_time="09:00", owner=self.owner
+        )
         values.update(overrides)
+        self.functions.roles.setdefault((self.workspace, values["owner"]), "member")
         return self.monitors.create(
             self.workspace,
             self.dot,
-            self.owner,
+            values["owner"],
             values["goals"],
             [{"provider": "github", "resource": "aedrova/site"}],
             values["local_time"],
@@ -77,7 +80,7 @@ class World:
     def monitor_tasks(self):
         return [
             t
-            for t in self.tasks.listing(self.workspace, self.owner, limit=200)
+            for t in self.tasks.listing(self.workspace, self.owner, limit=200, everyone=True)
             if t["origin"] == "monitor"
         ]
 
@@ -212,7 +215,7 @@ def test_task_creation_is_idempotent_by_run_key(world):
 
 def test_delete_monitor_cancels_waiting_task(world):
     monitor = world.monitor()
-    other = world.monitor(goals="Something else")
+    other = world.monitor(goals="Something else", owner=str(uuid4()))  # a teammate's
     world.clock.now = RUN + 60
     assert world.scheduler().tick(RUN + 60) == 2
     keep = world.tasks.create(
@@ -234,7 +237,7 @@ def test_delete_monitor_cancels_waiting_task(world):
 
 def test_error_creating_task_still_advances_and_continues(world, caplog):
     broken = world.monitor()
-    healthy = world.monitor(goals="Releases")
+    healthy = world.monitor(goals="Releases", owner=str(uuid4()))  # a teammate's
     original = world.tasks.create
     calls = []
 

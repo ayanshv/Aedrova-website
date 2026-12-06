@@ -171,7 +171,13 @@ def test_member_cannot_see_others_monitors(env):
     assert call(e, "PATCH", path, e.member, json={"enabled": False}).status_code == 404
     assert call(e, "DELETE", path, e.member).status_code == 404
     assert call(e, "POST", path + "/run", e.member).status_code == 404
-    assert call(e, "PATCH", path, e.outsider, json={"enabled": False}).status_code == 403
+    # Someone outside the workspace cannot tell a real daily update from an unknown id.
+    for method, url in (("PATCH", path), ("DELETE", path), ("POST", path + "/run")):
+        kwargs = {"json": {"enabled": False}} if method == "PATCH" else {}
+        hidden = call(e, method, url, e.outsider, **kwargs)
+        unknown = call(e, method, url.replace(mine["id"], str(uuid4())), e.outsider, **kwargs)
+        assert hidden.status_code == unknown.status_code == 404
+        assert hidden.json() == unknown.json()
     assert call(e, "PATCH", f"/api/buds/monitors/{uuid4()}", e.owner, json={}).status_code == 404
     assert e.monitors.get(mine["id"])["enabled"] is True
 
@@ -273,22 +279,79 @@ def test_run_now_is_rate_limited_and_keeps_daily_slot(env):
     assert e.monitors.claim_run(monitor["id"], local, before["next_run"]) is True
 
 
-def test_run_now_refuses_off_paused_or_departed(env):
+def test_run_now_works_while_off_but_not_paused_or_departed(env):
     e = env
     monitor = made(e)
     path = f"/api/buds/monitors/{monitor['id']}/run"
     e.monitors.set_enabled(monitor["id"], e.owner, False)
     off = call(e, "POST", path, e.owner)
-    assert off.status_code == 409 and off.json()["error"]
+    assert off.status_code == 200, off.text
+    assert off.json()["task"]["state"] == "assigned"
+    assert e.monitors.get(monitor["id"])["enabled"] is False
     e.monitors.set_enabled(monitor["id"], e.owner, True)
     e.monitors.pause(monitor["id"], "Paused for a reason.")
-    assert call(e, "POST", path, e.owner).status_code == 409
+    paused = call(e, "POST", path, e.owner)
+    assert paused.status_code == 409 and paused.json()["error"]
     e.monitors.set_enabled(monitor["id"], e.owner, True)
     del e.functions.roles[(e.workspace, e.owner)]
     departed = call(e, "POST", path, e.admin)
     assert departed.status_code == 403
-    assert departed.json()["error"] == "You are no longer a member of this workspace."
-    assert e.tasks.listing(e.workspace, e.owner) == []
+    assert departed.json()["error"] == "The person who set this up is no longer a member."
+    assert len(e.tasks.listing(e.workspace, e.owner)) == 1
+
+
+def test_run_now_limits_per_monitor_and_workspace(env, monkeypatch):
+    e = env
+    monitor = made(e)
+    path = f"/api/buds/monitors/{monitor['id']}/run"
+    store = e.app.state.store
+    limits, original = [], store.rate_limit
+
+    def spy(key, limit=60, seconds=60):
+        limits.append((key, limit, seconds))
+        return original(key, limit=limit, seconds=seconds)
+
+    monkeypatch.setattr(store, "rate_limit", spy)
+    for _ in range(3):
+        assert call(e, "POST", path, e.owner).status_code == 200
+    # The admin has their own per-person allowance, but this daily update has used its 3.
+    assert call(e, "POST", path, e.admin).status_code == 429
+    keys = {(key, limit, seconds) for key, limit, seconds in limits if "monitor-run" in key}
+    assert keys == {
+        ("bud-monitor-run:" + e.owner, 3, 3600),
+        ("bud-monitor-run:" + e.admin, 3, 3600),
+        ("bud-monitor-run-monitor:" + monitor["id"], 3, 3600),
+        ("bud-monitor-run-workspace:" + e.workspace, 20, 3600),
+    }
+
+
+def test_create_race_returns_the_existing_id(env, monkeypatch):
+    e = env
+    first = made(e)
+    # Both requests passed the early check: the store's unique index decides.
+    monkeypatch.setattr(e.monitors, "listing", lambda *args, **kwargs: [])
+    again = create(e)
+    assert again.status_code == 409
+    assert again.json() == {
+        "error": "This Bud already has a daily update. Edit it instead.",
+        "id": first["id"],
+    }
+
+
+def test_patch_saves_nothing_when_turning_on_fails(env, monkeypatch):
+    e = env
+    monitor = made(e)
+    e.monitors.set_enabled(monitor["id"], e.owner, False)
+
+    def broken(*_args):
+        raise ValueError("No scheduled run in the next two weeks.")
+
+    monkeypatch.setattr(schedule, "next_run", broken)
+    path = f"/api/buds/monitors/{monitor['id']}"
+    response = call(e, "PATCH", path, e.owner, json={"goals": "Changed", "enabled": True})
+    assert response.status_code == 422
+    kept = e.monitors.get(monitor["id"])
+    assert kept["goals"] == monitor["goals"] and kept["enabled"] is False
 
 
 def test_flag_off_404(env):
