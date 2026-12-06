@@ -232,11 +232,15 @@ class MonitorStore:
             return self._set(db, monitor_id, **checked)
 
     def set_enabled(self, monitor_id, user, enabled, *, is_admin=False):
-        """Turn a monitor off, or back on: that clears any pause and schedules from now."""
+        """Turn a monitor off, or back on: that clears any pause and schedules from now.
+
+        Turning on a monitor that is already on and not paused changes nothing."""
         with self.store.tx() as db:
             monitor = self._owned(db, monitor_id, user, is_admin)
             if not enabled:
                 return self._set(db, monitor_id, enabled=0)
+            if monitor["enabled"] and monitor["paused_reason"] is None:
+                return monitor  # already active: keep the run that is scheduled
             return self._set(
                 db,
                 monitor_id,
@@ -269,23 +273,31 @@ class MonitorStore:
             return [_monitor(row) for row in rows]
 
     def claim_run(self, monitor_id, local_date, scheduled_utc):
-        """True for the one caller that claims (monitor, local date); False for everyone else."""
+        """True for the one caller that claims (monitor, local date); False for everyone else.
+
+        A monitor that is disabled, paused or deleted cannot be claimed."""
         scheduled = int(schedule.as_utc(scheduled_utc).timestamp())
         with self.store.tx() as db:
             inserted = db.execute(
                 text(
                     "INSERT INTO bud_monitor_runs (monitor_id, local_date, scheduled, created) "
-                    "VALUES (:m, :d, :s, :now) ON CONFLICT (monitor_id, local_date) DO NOTHING"
+                    "SELECT :m, :d, :s, :now WHERE EXISTS (SELECT 1 FROM bud_monitors "
+                    "WHERE id=:m AND enabled=1 AND paused_reason IS NULL) "
+                    "ON CONFLICT (monitor_id, local_date) DO NOTHING"
                 ),
                 {"m": monitor_id, "d": local_date, "s": scheduled, "now": self.now()},
             ).rowcount
         return inserted == 1
 
-    def advance(self, monitor_id, after, *, status=None, local_date=None, task_id=None):
-        """Schedule the next run strictly after both ``after`` and the current next run.
+    def advance(self, monitor_id, after, *, expected, status=None, local_date=None, task_id=None):
+        """Move ``next_run`` past the run at ``expected`` (the next_run the caller acted on).
 
-        ``status``, ``local_date`` and ``task_id`` record the run just handled, when given."""
+        The new run is the first one strictly after both ``after`` and ``expected``. If
+        ``next_run`` is no longer ``expected`` (another worker advanced it, or the schedule
+        changed), nothing changes and the current monitor is returned. ``status``,
+        ``local_date`` and ``task_id`` record the run just handled, when given."""
         after = int(schedule.as_utc(after).timestamp())
+        expected = int(schedule.as_utc(expected).timestamp())
         fields = {}
         if status is not None:
             fields["last_status"] = _short(status, STATUS_LIMIT, "status")
@@ -295,8 +307,23 @@ class MonitorStore:
             fields["last_task"] = task_id
         with self.store.tx() as db:
             monitor = self._get(db, monitor_id, lock=True)
-            fields["next_run"] = self._next(monitor, max(after, monitor["next_run"]))
-            return self._set(db, monitor_id, **fields)
+            if monitor["next_run"] != expected:
+                return monitor
+            values = {
+                "id": monitor_id,
+                "expected": expected,
+                "updated": self.now(),
+                "next_run": self._next(monitor, max(after, expected)),
+                **fields,
+            }
+            assignments = ", ".join(
+                f"{key}=:{key}" for key in values if key not in ("id", "expected")
+            )
+            db.execute(
+                text(f"UPDATE bud_monitors SET {assignments} WHERE id=:id AND next_run=:expected"),
+                values,
+            )
+            return self._get(db, monitor_id)
 
     def pause(self, monitor_id, reason):
         """Stop runs with a plain reason the owner sees; turning it back on clears it."""

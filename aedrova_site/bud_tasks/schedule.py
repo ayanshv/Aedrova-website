@@ -12,7 +12,6 @@ import re
 from datetime import UTC, datetime, time, timedelta
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-UTC = UTC
 DAYS = ("daily", "weekdays")
 TIME = re.compile(r"([01]\d|2[0-3]):([0-5]\d)")
 TZ_LIMIT = 64

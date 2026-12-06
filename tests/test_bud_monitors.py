@@ -188,20 +188,100 @@ def test_advance_moves_past_the_claimed_run_and_records_status(monitors):
     scheduled = monitor["next_run"]
     task_id = str(uuid4())
     advanced = monitors.advance(
-        monitor["id"], scheduled + 60, status="started", local_date="2026-12-04", task_id=task_id
+        monitor["id"],
+        scheduled + 60,
+        expected=scheduled,
+        status="started",
+        local_date="2026-12-04",
+        task_id=task_id,
     )
     assert advanced["next_run"] == epoch(2026, 12, 5, 17)
     assert advanced["last_status"] == "started"
     assert advanced["last_local_date"] == "2026-12-04"
     assert advanced["last_task"] == task_id
-    # An ``after`` earlier than the scheduled run still moves past it.
-    again = monitors.advance(monitor["id"], scheduled)
+    # An ``after`` earlier than the run acted on still moves past it.
+    again = monitors.advance(monitor["id"], 0, expected=advanced["next_run"])
     assert again["next_run"] == epoch(2026, 12, 6, 17)
     assert again["last_status"] == "started"
     with pytest.raises(LookupError):
-        monitors.advance(str(uuid4()), scheduled)
+        monitors.advance(str(uuid4()), scheduled, expected=scheduled)
     with pytest.raises(LookupError):
         monitors.pause(str(uuid4()), "Gone")
+
+
+def test_advancing_twice_for_one_run_advances_once(monitors):
+    monitor = new_monitor(monitors)
+    scheduled = monitor["next_run"]
+    first = monitors.advance(monitor["id"], scheduled + 60, expected=scheduled)
+    # A second worker that acted on the same run (e.g. it lost the claim) changes nothing.
+    second = monitors.advance(
+        monitor["id"], scheduled + 60, expected=scheduled, status="skipped", task_id="x"
+    )
+    assert first["next_run"] == second["next_run"] == epoch(2026, 12, 5, 17)
+    assert second["last_status"] is None
+    assert second["last_task"] is None
+    assert monitors.get(monitor["id"])["next_run"] == epoch(2026, 12, 5, 17)
+
+
+def test_advance_with_stale_expected_is_a_no_op(monitors):
+    owner = str(uuid4())
+    monitor = new_monitor(monitors, owner=owner)
+    # The owner changes the schedule after a worker read the monitor.
+    changed = monitors.update(monitor["id"], owner, local_time="11:00")
+    stale = monitors.advance(monitor["id"], changed["next_run"] + 60, expected=monitor["next_run"])
+    assert stale["next_run"] == changed["next_run"] == epoch(2026, 12, 4, 19)
+    assert stale == monitors.get(monitor["id"])
+
+
+def test_lost_claim_path_can_advance_safely(monitors):
+    monitor = new_monitor(monitors)
+    scheduled = monitor["next_run"]
+    # Worker A claims and advances; worker B saw the same due row, loses the claim, advances.
+    assert monitors.claim_run(monitor["id"], "2026-12-04", scheduled) is True
+    monitors.advance(monitor["id"], scheduled + 5, expected=scheduled, status="started")
+    assert monitors.claim_run(monitor["id"], "2026-12-04", scheduled) is False
+    after_b = monitors.advance(monitor["id"], scheduled + 9, expected=scheduled)
+    assert after_b["next_run"] == epoch(2026, 12, 5, 17)
+    assert after_b["last_status"] == "started"
+
+
+def test_set_enabled_on_an_active_monitor_keeps_next_run(monitors):
+    owner = str(uuid4())
+    monitor = new_monitor(monitors, owner=owner)
+    # 18:00 UTC is after today's 17:00 run, which is due but not yet handled.
+    monitors.clock_ref.now = epoch(2026, 12, 4, 18)
+    again = monitors.set_enabled(monitor["id"], owner, True)
+    assert again["next_run"] == monitor["next_run"]
+    assert [m["id"] for m in monitors.due(epoch(2026, 12, 4, 18))] == [monitor["id"]]
+
+
+def test_claim_refused_for_inactive_monitors(monitors):
+    owner = str(uuid4())
+    disabled = new_monitor(monitors, owner=owner)
+    paused = new_monitor(monitors, owner=owner)
+    deleted = new_monitor(monitors, owner=owner)
+    monitors.set_enabled(disabled["id"], owner, False)
+    monitors.pause(paused["id"], "The Bud was deleted.")
+    monitors.delete(deleted["id"], owner)
+    for monitor in (disabled, paused, deleted):
+        assert monitors.claim_run(monitor["id"], "2026-12-04", monitor["next_run"]) is False
+    assert monitors.claim_run(str(uuid4()), "2026-12-04", disabled["next_run"]) is False
+    with monitors.store.tx(write=False) as db:
+        rows = db.execute(text("SELECT COUNT(*) FROM bud_monitor_runs")).scalar()
+    assert rows == 0
+    # Turned back on, it can be claimed again.
+    monitors.set_enabled(paused["id"], owner, True)
+    assert monitors.claim_run(paused["id"], "2026-12-05", paused["next_run"]) is True
+
+
+def test_moving_the_time_later_today_does_not_rerun_today(monitors):
+    owner = str(uuid4())
+    monitor = new_monitor(monitors, owner=owner)
+    assert monitors.claim_run(monitor["id"], "2026-12-04", monitor["next_run"]) is True
+    monitors.clock_ref.now = epoch(2026, 12, 4, 18)  # 10:00 in Los Angeles, after today's run
+    later = monitors.update(monitor["id"], owner, local_time="15:00")
+    assert later["next_run"] == epoch(2026, 12, 4, 23)  # 15:00 PST today
+    assert monitors.claim_run(monitor["id"], "2026-12-04", later["next_run"]) is False
 
 
 def test_claim_run_is_exclusive_per_local_date(monitors):
