@@ -181,7 +181,7 @@ def _key(prefix):
 
 
 def profile(bud_row):
-    """dict(specialization, strengths, limitations, best_for) for a Bud row from the backend."""
+    """dict(specialization, strengths, limitations, best_for, hand_to) for a backend Bud row."""
     stored = str((bud_row or {}).get("role") or "").strip()
     prefix, separator, purpose = stored.partition(" · ")
     key = _key(prefix)
@@ -191,6 +191,7 @@ def profile(bud_row):
             "strengths": GENERIC["strengths"],
             "limitations": GENERIC["limitations"],
             "best_for": GENERIC["best_for"],
+            "hand_to": {},
         }
     role = ROLES[key]
     purpose = purpose.strip() if separator else ""
@@ -199,6 +200,7 @@ def profile(bud_row):
         "strengths": role["strengths"],
         "limitations": role["limitations"],
         "best_for": role["best_for"],
+        "hand_to": role["hand_to"],
     }
 
 
@@ -218,6 +220,15 @@ def _label(stored):
     if key is None:
         return UNKNOWN_LABEL, GENERIC["best_for"]
     return ROLES[key]["label"], ROLES[key]["best_for"]
+
+
+def hand_to_lines(hand_to):
+    """``"- task kind: who"`` per entry; who is "Aedrova (main)" or a role's label."""
+    return [
+        f"- {kind}: " + ("Aedrova (main)" if key == "main" else ROLES[key]["label"])
+        for kind, key in (hand_to or {}).items()
+        if key == "main" or key in ROLES
+    ]
 
 
 def roster_text(team, me, *, with_ids=False):

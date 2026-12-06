@@ -290,6 +290,19 @@ def test_roster_and_profile_in_instructions_as_data(env):
     assert tool["parameters"]["properties"]["better"]["enum"] == [scout, "main"]
 
 
+def test_hand_to_mapping_in_instructions(env):
+    """The role's own hand-off map tells the model who is better for which kind of work."""
+    model = ScriptedModel(assess(), finish("Done."))
+    run_task(env.task(), env.deps(model), WORKER)
+
+    instructions = model.calls[0]["instructions"]
+    section = instructions[instructions.index("<team>") : instructions.index("</team>")]
+    assert loop.HAND_TO_NOTE in section
+    for kind, target in profiles.ROLES["finance"]["hand_to"].items():
+        who = "Aedrova (main)" if target == "main" else profiles.ROLES[target]["label"]
+        assert f"- {kind}: {who}" in section
+
+
 def test_collaborative_records_fit_and_continues(env):
     model = ScriptedModel(
         assess("collaborative", "Research and finance both matter here."), finish("Done.")
