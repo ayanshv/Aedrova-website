@@ -277,6 +277,7 @@ class Deps:
     connections: object  # BudConnections
     toolset: Callable = field(default=bud_tools.toolset)  # toolset(connections, bud, user)
     max_steps: int = MAX_STEPS
+    scheduler: object = None  # Scheduler; the worker ticks it before leasing
 
 
 def _kind(error):

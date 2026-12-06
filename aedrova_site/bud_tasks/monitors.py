@@ -325,6 +325,29 @@ class MonitorStore:
             )
             return self._get(db, monitor_id)
 
+    def record_run(self, monitor_id, local_date, *, status, task_id=None):
+        """Record the outcome of the run for ``local_date`` without touching ``next_run``.
+
+        Used by the worker that won the claim, since another worker may already have
+        advanced the monitor. An older date never overwrites a newer one."""
+        values = {
+            "id": monitor_id,
+            "date": _short(local_date, 10, "date"),
+            "status": _short(status, STATUS_LIMIT, "status"),
+            "task": task_id,
+            "updated": self.now(),
+        }
+        with self.store.tx() as db:
+            db.execute(
+                text(
+                    "UPDATE bud_monitors SET last_status=:status, last_local_date=:date, "
+                    "last_task=:task, updated=:updated WHERE id=:id AND "
+                    "(last_local_date IS NULL OR last_local_date<=:date)"
+                ),
+                values,
+            )
+            return self._get(db, monitor_id)
+
     def pause(self, monitor_id, reason):
         """Stop runs with a plain reason the owner sees; turning it back on clears it."""
         if not isinstance(reason, str) or not reason.strip():
