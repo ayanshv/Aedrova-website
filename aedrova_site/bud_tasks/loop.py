@@ -58,7 +58,13 @@ from aedrova_site import bud_tools
 from aedrova_site.bud_providers import CATALOG
 from aedrova_site.bud_tasks import profiles, schedule
 from aedrova_site.bud_tasks.activity import search_words
-from aedrova_site.bud_tasks.authority import ALREADY_POSTED, GONE, NOT_MEMBER, QUESTION_GONE
+from aedrova_site.bud_tasks.authority import (
+    ALREADY_POSTED,
+    GONE,
+    NO_GENERAL,
+    NOT_MEMBER,
+    QUESTION_GONE,
+)
 from aedrova_site.bud_tasks.model import UNAVAILABLE, TaskLimit
 from aedrova_site.bud_tasks.store import (
     FITS,
@@ -1533,10 +1539,11 @@ class _Run:
         return report + "\n\n" + UNCONFIRMED_NOTE.format(figures=", ".join(figures)), None
 
     def _monitor_done(self, text, kind) -> NoReturn:
-        """Store the update (or notice) for the workspace and complete the task, once.
+        """Store the update (or notice), post it into #general and complete the task, once.
 
-        Nothing is posted here: the stored result is posted to the team's general channel.
-        The text is saved first; a resumed run completes with that saved text."""
+        The text is saved first; a resumed run completes with that saved text, so its repost
+        reuses the same id and body. Losing access pauses the update with the reason and ends
+        quietly; a workspace without #general fails the task."""
         final = self.conversation.get("final") if self.conversation else None
         if isinstance(final, dict):
             text, kind = final["text"], final["kind"]
@@ -1551,6 +1558,7 @@ class _Run:
             visible_to="workspace",
             once=True,
         )
+        self._post_monitor_report(text)
         self._record(
             "task_completed",
             "Finished: " + self.task["title"],
@@ -1558,6 +1566,26 @@ class _Run:
             once=True,
         )
         self._end("completed", result={"report": text, "kind": kind})
+
+    def _post_monitor_report(self, text):
+        try:
+            self.deps.authority.post_monitor_report(self.task, text)
+        except Denied as error:
+            reason = str(error)
+            if reason == ALREADY_POSTED:  # this update is already in #general
+                return
+            if reason in (NOT_MEMBER, GONE):
+                try:
+                    self.deps.monitors.pause(self.monitor["id"], reason)
+                except LookupError:  # the update was deleted meanwhile
+                    pass
+                LOG.info("Bud task %s: its daily update lost access, pausing it", self.id)
+                self._end("cancelled")
+            if reason != NO_GENERAL:
+                LOG.warning("Bud task %s: its daily update was refused by #general", self.id)
+            self._end("failed", reason)
+        except ValueError as error:
+            self._end("failed", str(error))
 
     # ------------------------------------------------------------------ function calls
 

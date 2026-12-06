@@ -15,6 +15,7 @@ from test_bud_model import USAGE
 from test_bud_model import config as model_config
 
 from aedrova_site.bud_tasks import loop as loop_module
+from aedrova_site.bud_tasks.authority import monitor_report_id
 from aedrova_site.bud_tasks.loop import run_task
 from aedrova_site.bud_tasks.model import BudModel, TaskLimit
 from aedrova_site.bud_tasks.monitors import MonitorStore
@@ -854,3 +855,108 @@ def test_an_error_in_the_figure_check_skips_it_and_logs_only_the_type(mon, monke
     assert report == body and len(model.calls) == 2
     assert any("RuntimeError" in r.getMessage() for r in caplog.records)
     assert all("secret detail" not in r.getMessage() for r in caplog.records)
+
+
+# ------------------------------------------------------------------ posting into #general
+
+REPORT = TITLE + "\n" + COVERED + "\nNo changes since the last update."
+NO_GENERAL = "This workspace has no #general conversation to post in."
+
+
+def posted(env):
+    return [report["body"] for report in env.functions.reports.values()]
+
+
+def test_monitor_finish_posts_to_general_once_after_crash(mon, monkeypatch):
+    env = mon
+    page, _ = read("notion.read_page", "Page")
+    env.toolset.available.append((page, NOTION))
+    model = ScriptedModel(finish(REPORT))
+    task = env.monitor_task(env.monitor())
+    original = env.tasks.transition
+
+    def crash_once(task_id, state, **kwargs):
+        if state == "completed":
+            monkeypatch.setattr(env.tasks, "transition", original)
+            raise Crash()
+        return original(task_id, state, **kwargs)
+
+    monkeypatch.setattr(env.tasks, "transition", crash_once)
+    with pytest.raises(Crash):
+        run_task(task, env.monitor_deps(model), WORKER)
+    assert posted(env) == [REPORT]
+
+    env.clock.now += 600
+    again = env.tasks.lease(WORKER)
+    assert run_task(again, env.monitor_deps(model), WORKER) == "completed"
+
+    assert len(model.calls) == 1
+    assert posted(env) == [REPORT]  # the repost reused the same id and body
+    assert len(env.functions.report_calls) == 2
+    assert len(set(env.functions.report_calls)) == 1
+    [update] = updates(env)
+    assert update["summary"] == REPORT == env.tasks.get(task["id"])["result"]["report"]
+    [report] = env.functions.reports.values()
+    assert report["owner"] == env.user and report["dot"] == env.dot
+    assert env.functions.replies == []  # never a private Bud chat reply
+
+
+def test_out_of_budget_notice_is_posted_too(mon):
+    env = mon
+    monitor = env.monitor()
+
+    def out_of_budget():
+        raise BudgetExhausted("Monthly AI budget reached. Wait for reset or review your plan.")
+
+    task = env.monitor_task(monitor)
+    assert run_task(task, env.monitor_deps(ScriptedModel(out_of_budget)), WORKER) == "completed"
+    assert posted(env) == [NOTICE]
+
+
+def test_missing_general_channel_fails_plainly(mon):
+    env = mon
+    env.functions.no_general.add(env.workspace)
+    task = env.monitor_task(env.monitor())
+
+    assert run_task(task, env.monitor_deps(ScriptedModel(finish(REPORT))), WORKER) == "failed"
+
+    done = env.tasks.get(task["id"])
+    assert done["error"] == NO_GENERAL
+    assert posted(env) == []
+
+
+def test_already_posted_report_completes(mon):
+    env = mon
+    task = env.monitor_task(env.monitor())
+    env.functions.reports[monitor_report_id(task["id"])] = {"body": "Earlier"}
+
+    assert run_task(task, env.monitor_deps(ScriptedModel(finish(REPORT))), WORKER) == "completed"
+    assert env.tasks.get(task["id"])["result"]["report"].startswith(REPORT)
+    assert posted(env) == ["Earlier"]
+
+
+@pytest.mark.parametrize(
+    ("revoke", "reason"),
+    [
+        ("member", "You are no longer a member of this workspace."),
+        ("bud", "This Bud is no longer available."),
+    ],
+)
+def test_lost_access_pauses_the_monitor_and_ends_quietly(mon, revoke, reason):
+    env = mon
+    monitor = env.monitor()
+
+    def finish_after_losing_access():
+        if revoke == "member":
+            del env.functions.roles[(env.workspace, env.user)]
+        else:
+            env.functions.buds[env.dot]["workspace_id"] = str(uuid4())
+        return finish(REPORT)
+
+    task = env.monitor_task(monitor)
+    model = ScriptedModel(finish_after_losing_access)
+    assert run_task(task, env.monitor_deps(model), WORKER) == "cancelled"
+
+    assert posted(env) == []
+    assert env.monitors.get(monitor["id"])["paused_reason"] == reason
+    assert env.tasks.get(task["id"])["state"] == "cancelled"
