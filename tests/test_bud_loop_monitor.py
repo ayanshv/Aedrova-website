@@ -586,39 +586,96 @@ def test_one_request_too_large_for_what_remains_writes_the_partial_report(mon):
     assert "couldn't run today's update" not in done["report"]
 
 
-def test_invented_figure_is_sent_back_then_removed(mon):
-    env = mon
-    balance, _ = read("stripe.balance", "Balance", {"available": 1234})
+def figure_run(env, result, *reports):
+    """Run a Stripe-only daily update whose tool returns ``result``; the model finishes with
+    each of ``reports`` in turn. Returns (model, stored report)."""
+    balance, _ = read("stripe.balance", "Balance", result)
     env.toolset.available.append((balance, STRIPE))
-    invented = TITLE + "\n" + COVERED + "\nConfirmed: Revenue was $9,999 and balance 1,234."
-    model = ScriptedModel(call("stripe__balance", {}), finish(invented), finish(invented))
+    model = ScriptedModel(call("stripe__balance", {}), *[finish(r) for r in reports])
     task = env.monitor_task(env.monitor([STRIPE]))
-
     assert run_task(task, env.monitor_deps(model), WORKER) == "completed"
+    return model, env.tasks.get(task["id"])["result"]["report"]
+
+
+def framed(body):
+    return TITLE + "\n" + COVERED + "\n" + body
+
+
+def test_invented_figure_is_sent_back_then_noted_without_editing_the_body(mon):
+    invented = framed("Confirmed: Revenue was $9,999 and balance 1,234.")
+    model, report = figure_run(mon, {"available": 1234}, invented, invented)
 
     assert outputs(model.calls[2])[-1] == (
-        "Not done: figure 9,999 was not returned by a tool. Use only figures from tool "
+        "Not done: figure $9,999 was not returned by a tool. Use only figures from tool "
         "results, or remove it, then finish again."
     )
-    report = env.tasks.get(task["id"])["result"]["report"]
-    assert "9,999" not in report and "9999" not in report
-    assert "Confirmed: Revenue was and balance 1,234. (not confirmed)" in report
+    # The body is exactly what the model wrote; one note is added at the end.
+    assert report == invented + "\n\nNote: could not be confirmed against your apps: $9,999."
+
+
+def test_invented_magnitude_figure_is_flagged(mon):
+    invented = framed("Confirmed: ARR is $83.1M, up from $47.5M.")
+    model, report = figure_run(mon, {"arr": 47_512_345, "mrr": 3_959_362}, invented, invented)
+
+    assert "figure $83.1M was not returned" in outputs(model.calls[2])[-1]
+    assert report == invented + "\n\nNote: could not be confirmed against your apps: $83.1M."
+
+
+def test_rounded_magnitude_figure_is_handled_whole(mon):
+    truthful = framed("Confirmed: ARR is $47.5M.")
+    model, report = figure_run(mon, {"arr": 47_512_345}, truthful)
+    assert report == truthful and len(model.calls) == 2
+
+
+def test_european_figure_is_handled_whole(mon):
+    truthful = framed("Confirmed: Balance €1.234,56 today.")
+    model, report = figure_run(mon, {"available": 1234.56}, truthful)
+    assert report == truthful and len(model.calls) == 2
+
+
+def test_dates_times_versions_and_counts_are_not_checked(mon):
+    truthful = framed(
+        "Confirmed: PR #482 merged 2026-11-03 at 22:58 (v2.4.1). 3 reviewers, 17 comments, "
+        "2026 roadmap, issue 512."
+    )
+    model, report = figure_run(mon, {"merged": True}, truthful)
+    assert report == truthful and len(model.calls) == 2
 
 
 def test_truthful_figures_pass_the_check(mon):
-    env = mon
-    balance, _ = read("stripe.balance", "Balance", {"available": 123400, "pending": 900})
-    env.toolset.available.append((balance, STRIPE))
-    truthful = (
-        TITLE + "\n" + COVERED + "\nConfirmed: Balance $1,234.00, pending 900, 3 refunds.\n"
-        "Interpretation: Up 12% on a guess."
+    truthful = framed(
+        "Confirmed: Balance $1,234.00 (123400 cents), pending $9.00, 3 refunds. Revenue rose "
+        "25% from $2,000 to $2,500.\nInterpretation: Up 12% on a guess."
     )
-    model = ScriptedModel(call("stripe__balance", {}), finish(truthful))
-    task = env.monitor_task(env.monitor([STRIPE]))
+    model, report = figure_run(
+        mon, {"available": 123400, "pending": 900, "revenue": 2500, "last": 2000}, truthful
+    )
+    assert report == truthful and len(model.calls) == 2
 
+
+def test_derived_figures_come_only_from_one_tool_output(mon):
+    env = mon
+    first, _ = read("stripe.balance", "Balance", {"revenue": 2000})
+    second, _ = read("notion.read_page", "Page", {"revenue": 2500})
+    env.toolset.available += [(first, STRIPE), (second, NOTION)]
+    # 25% would need a pair across two different tool outputs, so it is not confirmed.
+    body = framed("Confirmed: Revenue rose 25%.")
+    model = ScriptedModel(
+        call("stripe__balance", {}), call("notion__read_page", {}), finish(body), finish(body)
+    )
+    task = env.monitor_task(env.monitor([STRIPE, NOTION]))
     assert run_task(task, env.monitor_deps(model), WORKER) == "completed"
+    assert env.tasks.get(task["id"])["result"]["report"].endswith(
+        "Note: could not be confirmed against your apps: 25%."
+    )
 
-    assert env.tasks.get(task["id"])["result"]["report"] == truthful
+
+def test_monitor_rules_ask_for_exact_figures(mon):
+    model, _ = figure_run(mon, {"available": 1}, framed("No changes."))
+    assert (
+        "Copy every figure exactly as the tool returned it; if you round or convert, say so."
+        in model.calls[0]["instructions"]
+    )
 
 
 def test_resume_reuses_the_saved_report_after_a_connection_changes(mon, monkeypatch):

@@ -202,12 +202,22 @@ FIGURE_PROBLEM = (
     "Not done: {figures} {verb} not returned by a tool. Use only figures from tool results, "
     "or remove {pronoun}, then finish again."
 )
-NOT_CONFIRMED_MARK = " (not confirmed)"
+UNCONFIRMED_NOTE = "Note: could not be confirmed against your apps: {figures}."
 SECTIONS = ("covered", "interpretation", "needs attention", "next steps", "sources checked")
-# A figure as written: 1,234 / 1234.5 / 12, with an optional currency sign or percent.
-FIGURE = re.compile(r"(?<![\w.,])([$€£]?)(\d{1,3}(?:,\d{3})+(?:\.\d+)?|\d+(?:\.\d+)?)(%?)(?!\w)")
-SMALL_COUNT = 10  # counts this small are taken as tallies of what a tool listed
-POOL_LIMIT = 200
+CURRENCY_CODES = "USD|EUR|GBP|CAD|AUD|JPY|INR"
+# One whole figure token: an optional currency, the number with its separators, and an
+# optional percent, magnitude or currency code. Dates, times and versions match too (their
+# number holds ":", "/" or "-", or they follow a letter) and are then left alone.
+FIGURE = re.compile(
+    r"(?<![\w.,:/-])"
+    rf"(?P<cur>[$€£¥]\s?|(?:{CURRENCY_CODES})\s)?"
+    r"(?P<num>\d(?:[\d.,:/-]*\d)?)"
+    rf"(?P<suf>%|\s?(?:bn|[KMBkmb])(?!\w)|\s(?:{CURRENCY_CODES})(?!\w))?"
+    r"(?![\w:/-]|[.,]\d)"
+)
+MAGNITUDE = {"k": 10**3, "m": 10**6, "b": 10**9, "bn": 10**9}
+GROUP_FIGURES = 60  # figures per tool result used for derived figures
+DERIVED_LIMIT = 5000
 EARLIER_LEFT_OUT = (
     ", the last 24 hours only; earlier hours since the previous update were not included"
 )
@@ -236,6 +246,7 @@ MONITOR_RULES = (
     "Only state figures and changes that a tool returned in this run. Compare with the "
     "previous update only where it states the same figure.",
     'When a source returned nothing, write "no data returned". Never estimate or invent a figure.',
+    "Copy every figure exactly as the tool returned it; if you round or convert, say so.",
     "Keep interpretation apart from facts, under Interpretation.",
     "Name every source you could not check, and why, under Could not check.",
     "You only read. You cannot change anything in an app, and you do not hand this off or ask "
@@ -414,12 +425,59 @@ def _provider_name(provider):
     return entry[0] if entry else provider
 
 
-def _figure(text):
-    """The value of a figure as written ("1,234.50"), or None."""
+def _number(text):
+    """(value, grouped, decimal places) of a number as written, or None.
+
+    "1,234.56" and "1.234,56" are both 1234.56; "12,5" is 12.5. Dates, times, ranges and
+    versions ("2026-11-03", "22:58", "2.4.1") are not figures."""
+    if re.search(r"[:/-]", text):
+        return None
+    dots, commas = text.count("."), text.count(",")
+    grouped = False
+    if dots and commas:
+        point = "." if text.rfind(".") > text.rfind(",") else ","
+        text = text.replace("," if point == "." else ".", "").replace(point, ".")
+        grouped = True
+    elif commas:
+        if re.fullmatch(r"\d{1,3}(?:,\d{3})+", text):
+            text, grouped = text.replace(",", ""), True
+        elif commas == 1:
+            text = text.replace(",", ".")
+        else:
+            return None
+    elif dots > 1:
+        if not re.fullmatch(r"\d{1,3}(?:\.\d{3})+", text):
+            return None
+        text, grouped = text.replace(".", ""), True
     try:
-        return Decimal(text.replace(",", ""))
+        value = Decimal(text)
     except InvalidOperation:
         return None
+    places = len(text.partition(".")[2])
+    return value, grouped, places
+
+
+def _figures(text, *, money_only):
+    """[(as written, value, tolerance, is percent)] for each figure in ``text``.
+
+    With ``money_only`` only figures that look like money or percentages count: a currency,
+    a percent, a magnitude (K, M, B, bn) or a number of 1,000 or more with separators. The
+    tolerance is half the last written digit, so "$47.5M" matches 47,512,345."""
+    found = []
+    for match in FIGURE.finditer(text):
+        parsed = _number(match["num"])
+        if parsed is None:
+            continue
+        value, grouped, places = parsed
+        suffix = (match["suf"] or "").strip()
+        scale = MAGNITUDE.get(suffix.lower(), 1)
+        percent = suffix == "%"
+        money = bool(match["cur"]) or (suffix and not percent)
+        if money_only and not (percent or money or (grouped and value >= 1000)):
+            continue
+        tolerance = Decimal(1).scaleb(-places) / 2 * scale
+        found.append((match[0].strip(), value * scale, tolerance, percent))
+    return found
 
 
 def _near_limit(spend):
@@ -1334,47 +1392,44 @@ class _Run:
             ]
         )
 
-    def _figure_pool(self):
-        """Every number a tool returned in this run, plus the previous update, title and period."""
-        texts = [
+    def _known_figures(self):
+        """Figures a tool returned in this run or the previous update gave, and figures derived
+        (difference, sum, percentage change) from pairs inside one tool result."""
+        results = [
             str(item.get("output") or "")
             for item in self.conversation["items"]
             if item.get("type") == "function_call_output"
             and str(item.get("output") or "").startswith("Done and confirmed")
         ]
-        texts += [self.title, self.period]
+        known, derived = set(), set()
+        for text in results:
+            values = list(dict.fromkeys(f[1] for f in _figures(text, money_only=False)))
+            known.update(values)
+            group = values[:GROUP_FIGURES]
+            for a in group:
+                for b in group:
+                    if a == b or len(derived) >= DERIVED_LIMIT:
+                        continue
+                    derived.update((abs(a - b), a + b))
+                    if b:
+                        derived.add((a - b) * 100 / b)
         if self.previous is not None:
-            texts.append(str(self.previous["summary"]))
-        pool = []
-        for text in texts:
-            for match in FIGURE.finditer(text):
-                value = _figure(match.group(2))
-                if value is not None and value not in pool:
-                    pool.append(value)
-        return pool[:POOL_LIMIT]
+            known.update(f[1] for f in _figures(str(self.previous["summary"]), money_only=False))
+        return known | derived
 
     @staticmethod
-    def _derived(pool):
-        """Differences and percentage changes (whole and one decimal) between returned figures."""
-        derived = set()
-        for a in pool:
-            for b in pool:
-                if a == b:
-                    continue
-                derived.add(abs(a - b))
-                if b:
-                    change = abs((a - b) * 100 / b)
-                    derived.add(change.quantize(Decimal("1")))
-                    derived.add(change.quantize(Decimal("0.1")))
-        return derived
-
-    @staticmethod
-    def _supported(value, pool, derived):
-        """A figure counts as returned when a tool gave it (or it in minor units), it is a small
-        tally, or it is the difference or percentage change between two returned figures."""
-        if value in pool or value * 100 in pool or value in derived:
-            return True
-        return value == value.to_integral_value() and 0 <= value <= SMALL_COUNT
+    def _confirmed(figure, known):
+        """A figure counts when a known figure is within its rounding, also in minor units
+        (cents) for money or as a ratio for a percent."""
+        _, value, tolerance, percent = figure
+        for candidate in known:
+            if abs(candidate - value) <= tolerance:
+                return True
+            if percent and abs(candidate * 100 - value) <= tolerance:
+                return True
+            if not percent and abs(candidate - value * 100) <= tolerance * 100:
+                return True
+        return False
 
     def _confirmed_lines(self, report):
         """Indexes of the report's lines in its "Confirmed" section."""
@@ -1390,27 +1445,26 @@ class _Run:
         return found
 
     def _grounded(self, report):
-        """(report, problem): figures under "Confirmed" must come from this run's tools.
+        """(report, problem): money figures and percentages under "Confirmed" must come from
+        this run's tools.
 
-        The first time, the unsupported figures go back to the model; after that they are
-        removed and their lines marked as not confirmed."""
+        The first time, the unconfirmed figures go back to the model. After that the report is
+        kept exactly as written and one note naming them is added at the end."""
         lines = report.splitlines()
         indexes = self._confirmed_lines(report)
         if not indexes:
             return report, None
-        pool = self._figure_pool()
-        derived = self._derived(pool)
-        unsupported = []
+        known = self._known_figures()
+        unconfirmed = []
         for index in indexes:
-            for match in FIGURE.finditer(lines[index]):
-                value = _figure(match.group(2))
-                if value is not None and not self._supported(value, pool, derived):
-                    unsupported.append(match.group(2))
-        if not unsupported:
+            for figure in _figures(lines[index], money_only=True):
+                if not self._confirmed(figure, known):
+                    unconfirmed.append(figure[0])
+        figures = list(dict.fromkeys(unconfirmed))
+        if not figures:
             return report, None
         if not self.conversation.get("figures_sent_back"):
             self.conversation["figures_sent_back"] = True
-            figures = list(dict.fromkeys(unsupported))
             several = len(figures) > 1
             named = ", ".join(figures[:-1]) + " and " + figures[-1] if several else figures[0]
             return report, FIGURE_PROBLEM.format(
@@ -1418,18 +1472,7 @@ class _Run:
                 verb="were" if several else "was",
                 pronoun="them" if several else "it",
             )
-
-        def strip(match):
-            value = _figure(match.group(2))
-            return (
-                "" if value is not None and not self._supported(value, pool, derived) else match[0]
-            )
-
-        for index in indexes:
-            cleaned = FIGURE.sub(strip, lines[index])
-            if cleaned != lines[index]:
-                lines[index] = " ".join(cleaned.split()) + NOT_CONFIRMED_MARK
-        return "\n".join(lines), None
+        return report + "\n\n" + UNCONFIRMED_NOTE.format(figures=", ".join(figures)), None
 
     def _monitor_done(self, text, kind) -> NoReturn:
         """Store the update (or notice) for the workspace and complete the task, once.
