@@ -874,7 +874,7 @@ def test_creator_removed_while_the_update_is_written_pauses_it_and_posts_nothing
 
     [task] = monitor_tasks(e)
     assert task["state"] == "cancelled"
-    assert posts(e) == []
+    assert posts(e) == [] and updates(e) == []  # not readable in workspace activity either
     assert e.functions.report_calls == [monitor_report_id(task["id"])]  # refused
     assert stored(e, monitor["id"])["paused_reason"] == NOT_MEMBER
     assert e.run(FRIDAY, model) is False

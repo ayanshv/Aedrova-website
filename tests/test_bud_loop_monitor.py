@@ -961,6 +961,7 @@ def test_missing_general_channel_fails_plainly(mon):
     done = env.tasks.get(task["id"])
     assert done["error"] == NO_GENERAL
     assert posted(env) == []
+    assert updates(env) == []  # a refused post leaves nothing readable in activity
 
 
 def test_already_posted_report_completes(mon):
@@ -996,6 +997,7 @@ def test_lost_access_pauses_the_monitor_and_ends_quietly(mon, revoke, reason):
     assert run_task(task, env.monitor_deps(model), WORKER) == "cancelled"
 
     assert posted(env) == []
+    assert updates(env) == []  # the report is not readable in workspace activity either
     assert env.monitors.get(monitor["id"])["paused_reason"] == reason
     assert env.tasks.get(task["id"])["state"] == "cancelled"
 
@@ -1008,7 +1010,7 @@ def test_private_general_the_owner_cannot_read_pauses_the_monitor(mon):
 
     assert run_task(task, env.monitor_deps(ScriptedModel(finish(REPORT))), WORKER) == "cancelled"
 
-    assert posted(env) == []
+    assert posted(env) == [] and updates(env) == []
     reason = "You are no longer a member of this workspace."
     assert env.monitors.get(monitor["id"])["paused_reason"] == reason
 

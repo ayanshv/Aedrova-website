@@ -1562,6 +1562,8 @@ class _Run:
         elif self.conversation is not None:
             self.conversation["final"] = {"text": text, "kind": kind}
         self._save()  # fenced: a cancelled task records nothing more
+        self._post_monitor_report(text)
+        # Only a posted update is readable in activity (and becomes the next one's previous).
         self._record(
             "monitor_update",
             text,
@@ -1570,7 +1572,6 @@ class _Run:
             visible_to="workspace",
             once=True,
         )
-        self._post_monitor_report(text)
         self._record(
             "task_completed",
             "Finished: " + self.task["title"],
