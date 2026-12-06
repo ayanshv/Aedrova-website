@@ -22,6 +22,7 @@ from aedrova_site.bud_tasks import profiles, schedule
 from aedrova_site.bud_tasks.api import _task_view, _Team
 from aedrova_site.bud_tasks.authority import NOT_MEMBER
 from aedrova_site.bud_tasks.monitors import (
+    ADMIN_STOP_ONLY,
     GOALS_LIMIT,
     MAX_SOURCES,
     PROVIDER_LIMIT,
@@ -259,6 +260,8 @@ def install(app, service, store, identity, signed_in, is_admin):
         if any(value is None for value in fields.values()):
             return _invalid("Leave out a field you are not changing.")
         enabled = fields.pop("enabled", None)
+        if admin and (fields or enabled is not False):  # an admin may only stop it
+            raise Denied(ADMIN_STOP_ONLY)
         try:
             if "sources" in fields:
                 fields["sources"] = _sources([source.model_dump() for source in fields["sources"]])

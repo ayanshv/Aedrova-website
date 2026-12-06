@@ -209,6 +209,33 @@ def test_admin_sees_and_disables(env):
     assert back.json()["monitor"]["enabled"] is True
 
 
+def test_admin_can_only_stop_or_delete_a_teammates_daily_update(env):
+    e = env
+    theirs = made(e, e.member)
+    path = f"/api/buds/monitors/{theirs['id']}"
+    only = "Only the person who set this up can change it."
+    for change in (
+        {"goals": "Admin wording"},
+        {"local_time": "07:00"},
+        {"tz": "Asia/Tokyo"},
+        {"days": "weekdays"},
+        {"enabled": True},
+        {"goals": "Admin wording", "enabled": False},
+    ):
+        refused = call(e, "PATCH", path, e.admin, json=change)
+        assert refused.status_code == 403, refused.text
+        assert refused.json() == {"error": only}
+    kept = e.monitors.get(theirs["id"])
+    assert kept["goals"] == theirs["goals"] and kept["tz"] == "UTC" and kept["enabled"] is True
+    stopped = call(e, "PATCH", path, e.admin, json={"enabled": False})
+    assert stopped.status_code == 200 and stopped.json()["monitor"]["enabled"] is False
+    assert call(e, "PATCH", path, e.admin, json={"enabled": True}).status_code == 403
+    # The person who set it up can still change it and turn it back on.
+    back = call(e, "PATCH", path, e.member, json={"enabled": True, "goals": "Builds only"})
+    assert back.status_code == 200 and back.json()["monitor"]["goals"] == "Builds only"
+    assert call(e, "DELETE", path, e.admin).json() == {"deleted": True}
+
+
 def test_patch_recomputes_next_run_for_new_tz(env):
     e = env
     monitor = made(e)

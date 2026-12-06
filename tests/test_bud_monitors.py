@@ -148,10 +148,20 @@ def test_only_owner_or_admin_can_change(monitors):
     with pytest.raises(Denied):
         monitors.delete(monitor["id"], stranger)
     assert monitors.get(monitor["id"])["goals"] == "Open pull requests and failing builds"
-    assert monitors.update(monitor["id"], admin, goals="Admin edit", is_admin=True)["goals"] == (
-        "Admin edit"
-    )
+    # An admin can only stop someone else's daily update (or delete it), never change it.
+    only = "Only the person who set this up can change it."
+    for change in ({"goals": "Admin edit"}, {"enabled": True}, {"goals": "x", "enabled": False}):
+        with pytest.raises(Denied) as refused:
+            monitors.update(monitor["id"], admin, is_admin=True, **change)
+        assert str(refused.value) == only
+    assert monitors.get(monitor["id"])["goals"] == "Open pull requests and failing builds"
+    assert monitors.update(monitor["id"], admin, is_admin=True, enabled=False)["enabled"] is False
+    with pytest.raises(Denied):
+        monitors.set_enabled(monitor["id"], admin, True, is_admin=True)
     assert monitors.set_enabled(monitor["id"], admin, False, is_admin=True)["enabled"] is False
+    # An admin's own daily update is theirs to change.
+    own = new_monitor(monitors, owner=admin)
+    assert monitors.update(own["id"], admin, goals="Mine", is_admin=True)["goals"] == "Mine"
     assert monitors.set_enabled(monitor["id"], owner, True)["enabled"] is True
     deleted = monitors.delete(monitor["id"], admin, is_admin=True)
     assert deleted["id"] == monitor["id"]

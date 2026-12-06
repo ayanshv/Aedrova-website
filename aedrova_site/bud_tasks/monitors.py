@@ -30,6 +30,15 @@ DUPLICATES = (
 )
 
 
+ADMIN_STOP_ONLY = "Only the person who set this up can change it."
+
+
+def _stop_only(monitor, user, enabled, fields):
+    """An admin acting on someone else's daily update may only turn it off (or delete it)."""
+    if monitor["owner"] != user and (fields or enabled is not False):
+        raise Denied(ADMIN_STOP_ONLY)
+
+
 class MonitorExists(Exception):
     """This person already has a daily update for this Bud; ``id`` is that one."""
 
@@ -294,6 +303,7 @@ class MonitorStore:
         checked = {field: _check(field, value) for field, value in fields.items()}
         with self.store.tx() as db:
             monitor = self._owned(db, monitor_id, user, is_admin)
+            _stop_only(monitor, user, enabled, checked)
             merged = {**monitor, **checked}
             _refuse_credentials(merged["goals"], merged["sources"])
             changes = dict(checked)
@@ -317,6 +327,7 @@ class MonitorStore:
         Turning on a monitor that is already on and not paused changes nothing."""
         with self.store.tx() as db:
             monitor = self._owned(db, monitor_id, user, is_admin)
+            _stop_only(monitor, user, bool(enabled), {})
             if not enabled:
                 return self._set(db, monitor_id, enabled=0)
             if monitor["enabled"] and monitor["paused_reason"] is None:
