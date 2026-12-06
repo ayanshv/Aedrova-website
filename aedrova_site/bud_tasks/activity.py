@@ -26,6 +26,10 @@ KINDS = (
     "build_completed",
     "build_failed",
     "monitor_update",
+    "handoff_offered",
+    "duplicate_avoided",
+    "delegated",
+    "part_done",
 )
 DAY = 86400
 ACTOR_KINDS = ("main", "bud", "person")

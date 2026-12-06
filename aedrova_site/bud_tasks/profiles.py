@@ -181,7 +181,7 @@ def _key(prefix):
 
 
 def profile(bud_row):
-    """dict(specialization, strengths, limitations) for a Bud row from the backend."""
+    """dict(specialization, strengths, limitations, best_for) for a Bud row from the backend."""
     stored = str((bud_row or {}).get("role") or "").strip()
     prefix, separator, purpose = stored.partition(" · ")
     key = _key(prefix)
@@ -190,6 +190,7 @@ def profile(bud_row):
             "specialization": stored or "General",
             "strengths": GENERIC["strengths"],
             "limitations": GENERIC["limitations"],
+            "best_for": GENERIC["best_for"],
         }
     role = ROLES[key]
     purpose = purpose.strip() if separator else ""
@@ -197,6 +198,7 @@ def profile(bud_row):
         "specialization": role["label"] + (": " + purpose if purpose else ""),
         "strengths": role["strengths"],
         "limitations": role["limitations"],
+        "best_for": role["best_for"],
     }
 
 
@@ -218,8 +220,10 @@ def _label(stored):
     return ROLES[key]["label"], ROLES[key]["best_for"]
 
 
-def roster_text(team, me):
-    """One line per other Bud in the workspace, then the main agent, for choosing who fits."""
+def roster_text(team, me, *, with_ids=False):
+    """One line per other Bud in the workspace, then the main agent, for choosing who fits.
+
+    ``with_ids`` starts each line with the id to name it by ("main" for the main agent)."""
     mine = str(me.get("id") if isinstance(me, dict) else me)
     lines = []
     for bud in team or ():
@@ -227,6 +231,7 @@ def roster_text(team, me):
             continue
         label, best_for = _label(str(bud.get("role") or "").strip())
         name = clean(bud.get("name"), NAME_LIMIT) or "Unnamed Bud"
-        lines.append(f"{name} ({clean(label, LABEL_LIMIT)}): " + ", ".join(best_for))
-    lines.append(MAIN_AGENT)
+        line = f"{name} ({clean(label, LABEL_LIMIT)}): " + ", ".join(best_for)
+        lines.append(f"{clean(bud.get('id'), NAME_LIMIT)}: {line}" if with_ids else line)
+    lines.append("main: " + MAIN_AGENT if with_ids else MAIN_AGENT)
     return "\n".join(lines)
