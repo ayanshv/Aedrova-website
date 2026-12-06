@@ -37,6 +37,9 @@ TASK_FIELDS = (
     "error",
     "origin",
     "reply_to",
+    "fit",
+    "topic",
+    "handoff",
     "created",
     "updated",
 )

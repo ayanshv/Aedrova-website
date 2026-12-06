@@ -359,3 +359,243 @@ def test_approval_and_defer_reset_attempts(tasks):
     tasks.lease("worker-a")
     tasks.request_approval(task["id"], 1, "Create page", worker_id="worker-a")
     assert tasks.get(task["id"])["attempts"] == 0
+
+
+def leased_parent(tasks, worker="worker-p"):
+    parent = new_task(tasks)
+    assert tasks.lease(worker)["id"] == parent["id"]
+    tasks.transition(parent["id"], "running", worker_id=worker)
+    return parent
+
+
+def parts(count):
+    return [
+        {"dot": str(uuid4()), "request": f"Part {n} of the work", "title": f"Part {n}"}
+        for n in range(count)
+    ]
+
+
+def test_children_created_and_parent_waits(tasks):
+    parent = leased_parent(tasks)
+    children = tasks.create_children(parent["id"], parts(2), worker_id="worker-p")
+    assert len(children) == 2
+    for child in children:
+        assert child["origin"] == "delegation"
+        assert child["parent_id"] == parent["id"]
+        assert child["reply_to"] is None
+        assert child["state"] == "assigned"
+        assert child["workspace"] == parent["workspace"]
+        assert child["billing_workspace"] == parent["billing_workspace"]
+        assert child["assigned_by"] == parent["assigned_by"]
+    assert {c["title"] for c in children} == {"Part 0", "Part 1"}
+    waiting = tasks.get(parent["id"])
+    assert waiting["state"] == "waiting_for_children"
+    assert waiting["lease_owner"] is None and waiting["lease_until"] is None
+    assert {c["id"] for c in tasks.children(parent["id"])} == {c["id"] for c in children}
+    assert tasks.children(children[0]["id"]) == []
+    leased = {tasks.lease("worker-a")["id"], tasks.lease("worker-b")["id"]}
+    assert leased == {c["id"] for c in children}  # the waiting parent is never leased
+    assert tasks.lease("worker-c") is None
+
+
+def test_create_children_is_fenced_and_needs_a_running_parent(tasks):
+    parent = leased_parent(tasks)
+    with pytest.raises(LeaseLost):
+        tasks.create_children(parent["id"], parts(1), worker_id="worker-other")
+    assert tasks.children(parent["id"]) == []
+    assert tasks.get(parent["id"])["state"] == "running"
+    with pytest.raises(ValueError):
+        tasks.transition(parent["id"], "waiting_for_children", worker_id="worker-p")
+
+
+def test_wake_parents_after_all_children_terminal(tasks):
+    parent = leased_parent(tasks)
+    first, second = tasks.create_children(parent["id"], parts(2), worker_id="worker-p")
+    tasks.transition(first["id"], "running")
+    tasks.transition(first["id"], "completed", result={"summary": "One"})
+    assert tasks.wake_parents() == 0
+    tasks.transition(second["id"], "failed", error="Could not finish")
+    assert tasks.wake_parents() == 1
+    woken = tasks.get(parent["id"])
+    assert woken["state"] == "running"
+    assert woken["children_done"] == 2
+    assert tasks.wake_parents() == 0
+    assert tasks.lease("worker-q")["id"] == parent["id"]
+
+
+def test_parent_not_woken_while_a_child_runs(tasks):
+    parent = leased_parent(tasks)
+    first, second = tasks.create_children(parent["id"], parts(2), worker_id="worker-p")
+    tasks.transition(first["id"], "cancelled")
+    tasks.transition(second["id"], "running")
+    assert tasks.wake_parents() == 0
+    assert tasks.get(parent["id"])["state"] == "waiting_for_children"
+    tasks.transition(second["id"], "awaiting_approval")
+    assert tasks.wake_parents() == 0
+
+
+def test_waiting_parent_cannot_be_resumed_by_transition(tasks):
+    parent = leased_parent(tasks)
+    tasks.create_children(parent["id"], parts(1), worker_id="worker-p")
+    with pytest.raises(ValueError):
+        tasks.transition(parent["id"], "running")
+    with pytest.raises(ValueError):
+        tasks.transition(parent["id"], "completed")
+
+
+def test_cancel_parent_cancels_children(tasks):
+    parent = leased_parent(tasks)
+    first, second, third = tasks.create_children(parent["id"], parts(3), worker_id="worker-p")
+    tasks.transition(first["id"], "running")
+    tasks.transition(first["id"], "completed", result={"summary": "Done"})
+    tasks.transition(second["id"], "running")
+    approval = tasks.request_approval(second["id"], 1, "Publish the post")
+    tasks.lease("worker-c")
+    tasks.cancel(parent["id"], parent["assigned_by"])
+    assert tasks.get(parent["id"])["state"] == "cancelled"
+    assert tasks.get(first["id"])["state"] == "completed"
+    assert tasks.get(second["id"])["state"] == "cancelled"
+    held = tasks.get(third["id"])
+    assert held["state"] == "cancelled" and held["lease_owner"] is None
+    assert tasks.pending_approval(second["id"]) is None
+    with pytest.raises(ValueError):
+        tasks.decide(approval["id"], parent["assigned_by"], True)
+    with pytest.raises(LeaseLost):
+        tasks.start_step(third["id"], "x", {}, worker_id="worker-c")
+
+
+def test_cancelled_parent_never_woken(tasks):
+    parent = leased_parent(tasks)
+    (child,) = tasks.create_children(parent["id"], parts(1), worker_id="worker-p")
+    tasks.lease("worker-c")
+    tasks.cancel(parent["id"], parent["assigned_by"])
+    with pytest.raises(LeaseLost):
+        tasks.transition(child["id"], "completed", worker_id="worker-c")
+    assert tasks.wake_parents() == 0
+    assert tasks.get(parent["id"])["state"] == "cancelled"
+
+
+def test_child_cannot_create_children(tasks):
+    parent = leased_parent(tasks)
+    (child,) = tasks.create_children(parent["id"], parts(1), worker_id="worker-p")
+    assert tasks.lease("worker-c")["id"] == child["id"]
+    tasks.transition(child["id"], "running", worker_id="worker-c")
+    with pytest.raises(ValueError):
+        tasks.create_children(child["id"], parts(1), worker_id="worker-c")
+    assert tasks.children(child["id"]) == []
+    assert tasks.get(child["id"])["state"] == "running"
+
+
+def test_more_than_four_parts_refused(tasks):
+    parent = leased_parent(tasks)
+    with pytest.raises(ValueError):
+        tasks.create_children(parent["id"], parts(5), worker_id="worker-p")
+    with pytest.raises(ValueError):
+        tasks.create_children(parent["id"], [], worker_id="worker-p")
+    with pytest.raises(ValueError):
+        tasks.create_children(parent["id"], [{"dot": str(uuid4())}], worker_id="worker-p")
+    assert tasks.children(parent["id"]) == []
+    assert tasks.get(parent["id"])["state"] == "running"
+    assert len(tasks.create_children(parent["id"], parts(4), worker_id="worker-p")) == 4
+
+
+def test_claim_topic_is_exclusive_and_released_on_terminal(tasks):
+    workspace = str(uuid4())
+    first = new_task(tasks, workspace=workspace)
+    second = new_task(tasks, workspace=workspace)
+    elsewhere = new_task(tasks)
+    assert tasks.claim_topic(first["id"], "  Q3 Revenue   Report! ", worker_id=None) is None
+    assert tasks.get(first["id"])["topic"] == "q3-revenue-report"
+    assert tasks.claim_topic(first["id"], "q3 revenue report", worker_id=None) is None
+    holder = tasks.claim_topic(second["id"], "Q3-revenue report", worker_id=None)
+    assert holder["id"] == first["id"]
+    assert tasks.get(second["id"])["topic"] is None
+    assert tasks.claim_topic(elsewhere["id"], "q3 revenue report", worker_id=None) is None
+    tasks.transition(first["id"], "running")
+    tasks.transition(first["id"], "completed", result={"summary": "Done"})
+    assert tasks.claim_topic(second["id"], "q3 revenue report", worker_id=None) is None
+    assert tasks.get(second["id"])["topic"] == "q3-revenue-report"
+
+
+def test_claim_topic_normalises_limits_and_is_fenced(tasks):
+    task = new_task(tasks)
+    assert tasks.claim_topic(task["id"], "!!! ---", worker_id=None) is None
+    assert tasks.get(task["id"])["topic"] is None
+    tasks.claim_topic(task["id"], "word " * 40, worker_id=None)
+    topic = tasks.get(task["id"])["topic"]
+    assert len(topic) <= 80 and not topic.endswith("-") and topic.startswith("word-word")
+    tasks.lease("worker-a")
+    with pytest.raises(LeaseLost):
+        tasks.claim_topic(task["id"], "other", worker_id="worker-b")
+
+
+def test_set_fit_validates_and_is_fenced(tasks):
+    task = new_task(tasks)
+    tasks.lease("worker-a")
+    tasks.set_fit(task["id"], "collaborative", worker_id="worker-a")
+    assert tasks.get(task["id"])["fit"] == "collaborative"
+    with pytest.raises(ValueError):
+        tasks.set_fit(task["id"], "great", worker_id="worker-a")
+    with pytest.raises(LeaseLost):
+        tasks.set_fit(task["id"], "capable", worker_id="worker-b")
+    assert tasks.get(task["id"])["fit"] == "collaborative"
+
+
+def test_set_handoff_round_trip_and_validation(tasks):
+    task = new_task(tasks)
+    tasks.lease("worker-a")
+    dot = str(uuid4())
+    tasks.set_handoff(
+        task["id"], {"target": dot, "request": "Draft the post"}, worker_id="worker-a"
+    )
+    assert tasks.get(task["id"])["handoff"] == {
+        "target": dot,
+        "request": "Draft the post",
+        "context": "",
+    }
+    main = {"target": "main", "request": "Build it", "context": "Found the bug in x.py"}
+    tasks.set_handoff(task["id"], main, worker_id="worker-a")
+    assert tasks.get(task["id"])["handoff"] == main
+    assert tasks.listing(task["workspace"], task["assigned_by"])[0]["handoff"] == main
+    for bad in (
+        {"target": "someone", "request": "x"},
+        {"target": "main", "request": "x" * 4001},
+        {"target": "main", "request": "x", "context": "y" * 2001},
+        {"target": "main", "request": "x", "extra": 1},
+        {"target": "main"},
+        "main",
+    ):
+        with pytest.raises(ValueError):
+            tasks.set_handoff(task["id"], bad, worker_id="worker-a")
+    with pytest.raises(Denied, match="credentials"):
+        tasks.set_handoff(
+            task["id"],
+            {"target": "main", "request": "ghp_" + "a" * 36},
+            worker_id="worker-a",
+        )
+    with pytest.raises(LeaseLost):
+        tasks.set_handoff(task["id"], main, worker_id="worker-b")
+
+
+def test_new_columns_are_added_to_an_existing_table(tmp_path):
+    from sqlalchemy import text
+
+    store = Store(f"sqlite:///{tmp_path / 'old.db'}", Fernet.generate_key().decode())
+    with store.tx() as db:
+        db.execute(
+            text(
+                "CREATE TABLE bud_tasks (id TEXT PRIMARY KEY, workspace TEXT NOT NULL, "
+                "dot TEXT NOT NULL, assigned_by TEXT NOT NULL, parent_id TEXT, "
+                "title TEXT NOT NULL, request TEXT NOT NULL, state TEXT NOT NULL "
+                "DEFAULT 'assigned', plan TEXT, result TEXT, error TEXT, attempts INTEGER "
+                "NOT NULL DEFAULT 0, lease_owner TEXT, lease_until BIGINT, created BIGINT "
+                "NOT NULL, updated BIGINT NOT NULL, origin TEXT NOT NULL DEFAULT 'chat', "
+                "billing_workspace TEXT NOT NULL, reply_to TEXT, conversation TEXT, "
+                "retry_after BIGINT)"
+            )
+        )
+    tasks = TaskStore(store)
+    TaskStore(store)
+    task = new_task(tasks)
+    assert task["fit"] is None and task["topic"] is None and task["handoff"] is None
+    assert task["children_done"] is None
