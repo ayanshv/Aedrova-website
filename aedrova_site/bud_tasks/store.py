@@ -346,10 +346,14 @@ class TaskStore:
         with self.store.tx(write=False) as db:
             return self._get(db, task_id)
 
-    def listing(self, workspace, user, *, dot=None, limit=50, everyone=False):
-        """The user's tasks in a workspace, or every task there when ``everyone`` (admins)."""
+    def listing(self, workspace, user, *, dot=None, limit=50, everyone=False, top_level=False):
+        """The user's tasks in a workspace, or every task there when ``everyone`` (admins).
+
+        ``top_level`` leaves out delegated parts (tasks with a parent)."""
         query = f"SELECT {TASK_COLUMNS} FROM bud_tasks WHERE workspace=:w"
         params = {"w": workspace, "limit": max(1, min(int(limit), 200))}
+        if top_level:
+            query += " AND parent_id IS NULL"
         if not everyone:
             query += " AND assigned_by=:u"
             params["u"] = user

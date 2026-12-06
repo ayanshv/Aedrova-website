@@ -45,6 +45,8 @@ TASK_FIELDS = (
 )
 STEP_FIELDS = ("seq", "tool", "state", "summary", "external_ref")
 APPROVAL_FIELDS = ("id", "step", "preview", "state", "created")
+CHILD_FIELDS = ("id", "dot", "title", "state")
+HANDOFF_GONE = "That Bud is no longer in this workspace."
 ACTIVITY_FIELDS = (
     "id",
     "actor_kind",
@@ -91,6 +93,41 @@ def _conflict(error):
     return JSONResponse({"error": str(error)}, status_code=409)
 
 
+class _Team:
+    """The workspace's Bud names, fetched from the backend at most once per request."""
+
+    def __init__(self, authority, workspace):
+        self.authority, self.workspace, self.names = authority, workspace, None
+
+    def name(self, bud):
+        if self.names is None:
+            self.names = {b["id"]: b["name"] for b in self.authority.team(self.workspace)}
+        return self.names.get(str(bud))
+
+    def has(self, bud):
+        self.name(bud)
+        return str(bud) in self.names
+
+
+def _task_view(task, team):
+    """Public task fields; a hand-off to a Bud no longer in the workspace loses its target."""
+    view = _pick(task, TASK_FIELDS)
+    handoff = view.get("handoff")
+    if isinstance(handoff, dict):
+        handoff = {key: handoff.get(key) for key in ("target", "request", "context")}
+        target = handoff["target"]
+        if target != "main":
+            if target is not None and team.has(target):
+                view["handoff_name"] = team.name(target)
+            else:
+                handoff["target"] = None
+                view["handoff_note"] = HANDOFF_GONE
+        view["handoff"] = handoff
+    elif handoff is not None:
+        view["handoff"] = None
+    return view
+
+
 def _title(body):
     if body.title and body.title.strip():
         return body.title.strip()
@@ -121,14 +158,26 @@ def install(app, config, store, identity, auth):
         except LookupError:
             raise HTTPException(404) from None
         user = identity.require(token, task["workspace"])["id"]
-        if task["assigned_by"] != user and not is_admin(task["workspace"], user):
+        owner = task["assigned_by"]
+        if task["parent_id"] is not None:  # a delegated part follows its parent's visibility
+            try:
+                owner = service.tasks.get(task["parent_id"])["assigned_by"]
+            except LookupError:
+                raise HTTPException(404) from None
+        if owner != user and not is_admin(task["workspace"], user):
             raise HTTPException(404)
         return task, user
 
     def detail(task_id):
         task = service.tasks.get(task_id)
+        team = _Team(service.authority, task["workspace"])
+        children = service.tasks.children(task_id)
         return {
-            "task": _pick(task, TASK_FIELDS),
+            "task": _task_view(task, team),
+            "children": [
+                {**_pick(child, CHILD_FIELDS), "name": team.name(child["dot"])}
+                for child in children
+            ],
             "steps": [_pick(step, STEP_FIELDS) for step in service.tasks.steps(task_id)],
             "approval": _pick(service.tasks.pending_approval(task_id), APPROVAL_FIELDS),
         }
@@ -162,7 +211,7 @@ def install(app, config, store, identity, auth):
             reply_to=str(body.question),
         )
         if not created:
-            return {"task": _pick(task, TASK_FIELDS)}
+            return {"task": _task_view(task, _Team(service.authority, workspace))}
         service.activity.record(
             workspace,
             "person",
@@ -184,8 +233,10 @@ def install(app, config, store, identity, auth):
             user,
             dot=str(dot) if dot else None,
             everyone=is_admin(workspace, user),
+            top_level=True,
         )
-        return {"items": [_pick(row, TASK_FIELDS) for row in rows]}
+        team = _Team(service.authority, workspace)
+        return {"items": [_task_view(row, team) for row in rows]}
 
     @app.get("/api/buds/tasks/{task_id}")
     def read(request: Request, task_id: UUID):
