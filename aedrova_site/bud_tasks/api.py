@@ -214,6 +214,10 @@ def install(app, config, store, identity, auth):
 
     monitor_api.install(app, service, store, identity, signed_in, is_admin)
 
+    from aedrova_site.bud_tasks import device_api
+
+    device_api.install(app, service, store, identity, signed_in)
+
     @app.get("/api/buds/features")
     def features(request: Request):
         identity.user(auth(request))

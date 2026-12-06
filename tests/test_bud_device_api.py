@@ -1,0 +1,154 @@
+"""Device channel API: heartbeat, claim and result, over SQLite with a fake identity."""
+
+from uuid import uuid4
+
+import pytest
+from test_bud_task_api import assign, call
+from test_bud_task_api import env as task_env  # noqa: F401  (fixture)
+
+DEVICE = "device-owner-1"
+
+
+@pytest.fixture
+def env(task_env):  # noqa: F811
+    e = task_env
+    e.devices = e.app.state.bud_tasks.devices
+    return e
+
+
+def task_for(e, user, title="Check the pricing page"):
+    response = assign(e, user, title=title)
+    assert response.status_code == 200, response.text
+    return response.json()["task"]
+
+
+def enqueue(e, task, action="open", args=None, key=None):
+    return e.devices.enqueue(
+        task["id"],
+        task["workspace"],
+        task["assigned_by"],
+        action,
+        {"url": "https://example.com/"} if args is None else args,
+        key or str(uuid4()),
+    )
+
+
+def claim(e, user, device=DEVICE):
+    return call(e, "POST", "/api/buds/device/claim", user, json={"device_id": device})
+
+
+def result(e, user, step_id, device=DEVICE, ok=True, text="Example Domain"):
+    return call(
+        e,
+        "POST",
+        f"/api/buds/device/steps/{step_id}/result",
+        user,
+        json={"device_id": device, "ok": ok, "result": text},
+    )
+
+
+def test_heartbeat_marks_online(env):
+    e = env
+    assert e.devices.online(e.owner) is False
+    response = call(e, "POST", "/api/buds/device/heartbeat", e.owner, json={"device_id": DEVICE})
+    assert response.status_code == 200 and response.json() == {"ok": True}
+    assert e.devices.online(e.owner) is True and e.devices.online(e.member) is False
+    for bad in (
+        {"device_id": "short"},
+        {"device_id": "a b c d e f g"},
+        {},
+        {"device_id": DEVICE, "x": 1},
+    ):
+        assert call(e, "POST", "/api/buds/device/heartbeat", e.owner, json=bad).status_code == 422
+
+
+def test_claim_returns_only_the_callers_steps(env):
+    e = env
+    mine = task_for(e, e.owner, title="  Check   the pricing page  ")
+    step = enqueue(e, mine)
+    for outsider in (e.member, e.admin, e.outsider):
+        response = claim(e, outsider, "device-outsider")
+        assert response.status_code == 200 and response.json() == {"step": None}
+    response = claim(e, e.owner)
+    assert response.status_code == 200, response.text
+    assert response.json() == {
+        "step": {
+            "id": step["id"],
+            "action": "open",
+            "args": {"url": "https://example.com/"},
+            "task_title": "Check the pricing page",
+        }
+    }
+    assert claim(e, e.owner, "device-owner-2").json() == {"step": None}
+
+
+def test_result_flow_and_other_device_refused(env):
+    e = env
+    step = enqueue(e, task_for(e, e.owner))
+    path_id = step["id"]
+    assert result(e, e.owner, path_id).status_code == 409  # not claimed
+    claim(e, e.owner)
+    assert result(e, e.owner, path_id, device="device-owner-2").status_code == 409
+    assert result(e, e.member, path_id, device="device-member-1").status_code == 404
+    assert result(e, e.owner, str(uuid4())).status_code == 404
+    done = result(e, e.owner, path_id)
+    assert done.status_code == 200 and done.json() == {"ok": True}
+    again = result(e, e.owner, path_id, ok=False, text="changed")
+    assert again.status_code == 200
+    stored = e.devices.get(path_id)
+    assert stored["state"] == "done" and stored["result"] == "Example Domain"
+    assert result(e, e.owner, path_id, text="x" * 12_001).status_code == 422
+    strict = call(
+        e,
+        "POST",
+        f"/api/buds/device/steps/{path_id}/result",
+        e.owner,
+        json={"device_id": DEVICE, "ok": "yes", "result": ""},
+    )
+    assert strict.status_code == 422
+
+
+def test_rate_limits(env):
+    e = env
+    for _ in range(4):
+        response = call(
+            e, "POST", "/api/buds/device/heartbeat", e.owner, json={"device_id": DEVICE}
+        )
+        assert response.status_code == 200
+    limited = call(e, "POST", "/api/buds/device/heartbeat", e.owner, json={"device_id": DEVICE})
+    assert limited.status_code == 429
+    # A second device of the same person still has its own heartbeat budget.
+    other = call(
+        e, "POST", "/api/buds/device/heartbeat", e.owner, json={"device_id": "device-owner-2"}
+    )
+    assert other.status_code == 200
+
+    for _ in range(30):
+        assert claim(e, e.member, "device-member-1").status_code == 200
+    assert claim(e, e.member, "device-member-1").status_code == 429
+
+
+def test_flag_off_404(env):
+    e = env
+    step = enqueue(e, task_for(e, e.owner))
+    e.app.state.config.bud_tasks_enabled = False
+    missing = e.client.get("/api/does-not-exist")
+    for url, body in (
+        ("/api/buds/device/heartbeat", {"device_id": DEVICE}),
+        ("/api/buds/device/claim", {"device_id": DEVICE}),
+        (
+            f"/api/buds/device/steps/{step['id']}/result",
+            {"device_id": DEVICE, "ok": True, "result": ""},
+        ),
+    ):
+        response = call(e, "POST", url, e.owner, json=body)
+        assert response.status_code == missing.status_code == 404, url
+        assert response.json() == missing.json()
+    assert e.devices.get(step["id"])["state"] == "pending"
+    assert e.devices.online(e.owner) is False
+
+
+def test_anonymous_refused(env):
+    e = env
+    response = e.client.post("/api/buds/device/claim", json={"device_id": DEVICE})
+    assert response.status_code in (401, 403)
