@@ -54,6 +54,8 @@ from types import SimpleNamespace
 from typing import NoReturn
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
+from sqlalchemy.exc import SQLAlchemyError
+
 from aedrova_site import bud_tools
 from aedrova_site.bud_providers import CATALOG
 from aedrova_site.bud_tasks import profiles, schedule
@@ -99,6 +101,7 @@ NOT_COMPLETED = "The previous attempt did not complete."
 NOT_CONFIRMED = "Could not be confirmed."
 DECLINED_STEP = "Declined"
 STILL_UNAVAILABLE = "The AI service was unavailable. Try again later."
+GENERAL_UNREACHABLE = "#general could not be reached, so this update was not posted."
 RETRY_BACKOFF = (60, 300, 900)  # seconds before the 1st, 2nd and 3rd retry
 MAX_UNAVAILABLE = 3  # the 3rd unavailable answer in a row fails the task
 CONVERSATION_LIMIT = 256 * 1024
@@ -676,12 +679,13 @@ class _Run:
         except Exception:
             return state
 
-    def _retry_later(self):
-        """A transient model outage: keep the task, release it, try again after a backoff."""
-        failures = self.conversation.get("unavailable", 0) + 1
+    def _retry_later(self, counter="unavailable", gives_up=STILL_UNAVAILABLE):
+        """A transient outage (the model, or #general's database): keep the task, release it,
+        try again after a backoff; the 3rd in a row fails it with ``gives_up``."""
+        failures = self.conversation.get(counter, 0) + 1
         if failures >= MAX_UNAVAILABLE:
-            self._end("failed", STILL_UNAVAILABLE)
-        self.conversation["unavailable"] = failures
+            self._end("failed", gives_up)
+        self.conversation[counter] = failures
         self._save()
         self.tasks.defer(
             self.id, self.tasks.now() + RETRY_BACKOFF[failures - 1], worker_id=self.worker
@@ -1601,6 +1605,9 @@ class _Run:
             self._end("failed", reason)
         except ValueError as error:
             self._end("failed", str(error))
+        except SQLAlchemyError as error:  # not a refusal: the database may be back shortly
+            LOG.warning("Bud task %s: #general could not be reached (%s)", self.id, _kind(error))
+            self._retry_later("post_failures", GENERAL_UNREACHABLE)
 
     # ------------------------------------------------------------------ function calls
 

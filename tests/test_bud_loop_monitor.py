@@ -1055,3 +1055,59 @@ def test_monitor_task_cannot_call_builtins_it_was_not_offered(mon):
     assert outputs(model.calls[1]) == ["Not done: a daily update cannot use record_finding."]
     rows = env.activity.recent(env.workspace, env.user, limit=50)
     assert "finding" not in [row["kind"] for row in rows]
+
+
+def flaky_general(env, failures):
+    """#general's database answers ``failures`` times with an error that is not a refusal."""
+    from sqlalchemy.exc import OperationalError
+
+    real = env.functions.post_bud_monitor_report
+    left = [failures]
+
+    def post(**params):
+        if left[0] > 0:
+            left[0] -= 1
+            env.functions.report_calls.append(params["id"])
+            raise OperationalError("SELECT public.post_bud_monitor_report", {}, Exception("down"))
+        return real(**params)
+
+    env.functions.post_bud_monitor_report = post
+
+
+def test_database_error_posting_retries_later_with_the_same_update(mon):
+    env = mon
+    page, _ = read("notion.read_page", "Page")
+    env.toolset.available.append((page, NOTION))
+    flaky_general(env, 1)
+    model = ScriptedModel(finish(REPORT))
+    task = env.monitor_task(env.monitor())
+
+    assert run_task(task, env.monitor_deps(model), WORKER) == "retry"
+    waiting = env.tasks.get(task["id"])
+    assert waiting["state"] == "running" and waiting["retry_after"] == int(env.clock.now) + 60
+    assert posted(env) == [] and updates(env) == []
+    env.clock.now += 61
+    again = env.tasks.lease(WORKER)
+
+    assert run_task(again, env.monitor_deps(model), WORKER) == "completed"
+    assert len(model.calls) == 1  # the saved update was posted, not written again
+    assert posted(env) == [REPORT]
+    assert [u["summary"] for u in updates(env)] == [REPORT]
+
+
+def test_general_that_stays_unreachable_fails_plainly_after_three_tries(mon):
+    env = mon
+    flaky_general(env, 10)
+    model = ScriptedModel(finish(REPORT))
+    task = env.monitor_task(env.monitor())
+    states, leased = [], task
+    for _ in range(3):
+        assert leased is not None and leased["id"] == task["id"]
+        states.append(run_task(leased, env.monitor_deps(model), WORKER))
+        env.clock.now += 3600
+        leased = env.tasks.lease(WORKER)
+    assert states == ["retry", "retry", "failed"]
+    failed = env.tasks.get(task["id"])
+    assert failed["error"] == "#general could not be reached, so this update was not posted."
+    assert posted(env) == [] and updates(env) == []
+    assert len(model.calls) == 1
