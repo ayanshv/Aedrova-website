@@ -234,6 +234,7 @@ EARLIER_LEFT_OUT = (
 COULD_NOT_CHECK = "Could not check: {label}"
 NOT_FOR_MONITOR = "Not done: a daily update cannot ask other Buds. Do it yourself."
 MONITOR_BUILTINS = ("activity_search", "finish")
+NOT_A_MONITOR_BUILTIN = "Not done: a daily update cannot use {name}."
 PREVIOUS_LIMIT = 3000
 NOTES_SHOWN = 5
 DAY = 86400
@@ -1623,6 +1624,8 @@ class _Run:
         if name == "delegate":
             return self._delegate(call_id, args)
         if name in SCHEMAS:
+            if self.monitor is not None and name not in MONITOR_BUILTINS:
+                return NOT_A_MONITOR_BUILTIN.format(name=name)
             try:
                 args = validate(SCHEMAS[name], args)
             except Denied as error:

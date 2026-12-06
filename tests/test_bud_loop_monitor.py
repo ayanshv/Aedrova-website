@@ -1035,3 +1035,21 @@ def test_manual_run_of_a_paused_monitor_cancels(mon):
     task = env.monitor_task(monitor, date="manual:1800000000")
     assert run_task(task, env.monitor_deps(model), WORKER) == "cancelled"
     assert model.calls == [] and posted(env) == []
+
+
+def test_monitor_task_cannot_call_builtins_it_was_not_offered(mon):
+    env = mon
+    page, _ = read("notion.read_page", "Page", {"title": "Roadmap"})
+    env.toolset.available.append((page, NOTION))
+    monitor = env.monitor()
+    model = ScriptedModel(
+        call("record_finding", {"summary": "Saved from a daily update"}),
+        finish(TITLE + "\n" + COVERED + "\nNo changes since the last update."),
+    )
+    task = env.monitor_task(monitor)
+
+    assert run_task(task, env.monitor_deps(model), WORKER) == "completed"
+
+    assert outputs(model.calls[1]) == ["Not done: a daily update cannot use record_finding."]
+    rows = env.activity.recent(env.workspace, env.user, limit=50)
+    assert "finding" not in [row["kind"] for row in rows]
