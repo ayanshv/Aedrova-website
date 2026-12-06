@@ -502,7 +502,7 @@ def _result_values(output):
     body = output.split(UNTRUSTED, 1)[-1]
     try:
         data = json.loads(body)
-    except ValueError:
+    except (ValueError, RecursionError):  # not JSON, cut short, or nested too deeply
         return _text_values(body)
     values, stack = [], [data]
     while stack and len(values) < 10_000:
@@ -520,7 +520,7 @@ def _result_values(output):
         elif isinstance(item, str):
             try:
                 nested = json.loads(item) if item.strip()[:1] in ("{", "[") else None
-            except ValueError:
+            except (ValueError, RecursionError):
                 nested = None
             if isinstance(nested, (dict, list)):
                 stack.append(nested)
@@ -1494,23 +1494,31 @@ class _Run:
                 found.append(index)
         return found
 
-    def _grounded(self, report):
-        """(report, problem): money figures and percentages under "Confirmed" must come from
-        this run's tools.
-
-        The first time, the unconfirmed figures go back to the model. After that the report is
-        kept exactly as written and one note naming them is added at the end."""
+    def _unconfirmed(self, report):
+        """Money figures and percentages under "Confirmed" that no known figure supports."""
         lines = report.splitlines()
         indexes = self._confirmed_lines(report)
         if not indexes:
-            return report, None
+            return []
         known = self._known_figures()
         unconfirmed = []
         for index in indexes:
             for figure in _figures(lines[index], money_only=True):
                 if not self._confirmed(figure, known):
                     unconfirmed.append(figure[0])
-        figures = list(dict.fromkeys(unconfirmed))
+        return list(dict.fromkeys(unconfirmed))
+
+    def _grounded(self, report):
+        """(report, problem): money figures and percentages under "Confirmed" must come from
+        this run's tools.
+
+        The first time, the unconfirmed figures go back to the model. After that the report is
+        kept exactly as written and one note naming them is added at the end."""
+        try:
+            figures = self._unconfirmed(report)
+        except Exception as error:  # the check helps; it must never stop the report
+            LOG.warning("Bud task %s: the figure check was skipped (%s)", self.id, _kind(error))
+            return report, None
         if not figures:
             return report, None
         if not self.conversation.get("figures_sent_back"):

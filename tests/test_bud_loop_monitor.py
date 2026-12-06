@@ -14,6 +14,7 @@ from test_bud_loop import TOKEN, WORKER, ScriptedModel, call, finish
 from test_bud_model import USAGE
 from test_bud_model import config as model_config
 
+from aedrova_site.bud_tasks import loop as loop_module
 from aedrova_site.bud_tasks.loop import run_task
 from aedrova_site.bud_tasks.model import BudModel, TaskLimit
 from aedrova_site.bud_tasks.monitors import MonitorStore
@@ -826,3 +827,30 @@ def test_one_dot_and_three_digits_reads_either_way(mon, returned):
     truthful = framed("Confirmed: The rate is €1.200 and the count 1.200 units.")
     model, report = figure_run(mon, {"value": returned}, truthful)
     assert report == truthful and len(model.calls) == 2
+
+
+def test_deeply_nested_tool_json_still_finishes_the_report(mon, monkeypatch):
+    deep = "[" * 100_000 + "]" * 100_000
+    monkeypatch.setattr(loop_module, "_payload", lambda result: deep)
+    body = framed("Confirmed: The page is unchanged.")
+    model, report = figure_run(mon, {"a": 1}, body)
+    assert report == body and len(model.calls) == 2
+
+
+def test_deeply_nested_json_string_in_a_value_still_finishes_the_report(mon, monkeypatch):
+    monkeypatch.setattr(loop_module, "OUTPUT_LIMIT", 1_000_000)  # keep the string whole
+    body = framed("Confirmed: The page is unchanged.")
+    model, report = figure_run(mon, {"raw": "[" * 100_000 + "]" * 100_000}, body)
+    assert report == body and len(model.calls) == 2
+
+
+def test_an_error_in_the_figure_check_skips_it_and_logs_only_the_type(mon, monkeypatch, caplog):
+    def broken(output):
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr(loop_module, "_result_values", broken)
+    body = framed("Confirmed: Balance $9,999.")
+    model, report = figure_run(mon, {"a": 1}, body)
+    assert report == body and len(model.calls) == 2
+    assert any("RuntimeError" in r.getMessage() for r in caplog.records)
+    assert all("secret detail" not in r.getMessage() for r in caplog.records)
