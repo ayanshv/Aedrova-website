@@ -31,6 +31,7 @@ class Functions:
     def __init__(self):
         self.roles, self.buds, self.replies = {}, {}, []
         self.reports, self.report_calls, self.no_general = {}, [], set()
+        self.private_general = set()
 
     def post_bud_monitor_report(self, id, workspace, dot, owner, body, avatar):
         """Mirrors public.post_bud_monitor_report: checks in order, idempotent by id."""
@@ -43,7 +44,9 @@ class Functions:
         if bud is None or bud["workspace_id"] != workspace:
             raise Denied(REFUSALS["P0002"])
         if workspace in self.no_general:
-            raise Denied(REFUSALS["P0003"])
+            raise Denied(REFUSALS["AB404"])
+        if (workspace, owner) in self.private_general:  # a private #general they cannot read
+            raise Denied(REFUSALS["42501"])
         existing = self.reports.get(id)
         if existing is not None:
             if existing["body"] != body:

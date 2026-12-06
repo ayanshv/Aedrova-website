@@ -172,7 +172,7 @@ class PgError(Exception):
         ("22023", "This reply could not be posted. Remove any credentials and keep it shorter."),
         ("55000", "The question for this reply is no longer available."),
         ("23505", "This reply was already posted differently."),
-        ("P0003", "This workspace has no #general conversation to post in."),
+        ("AB404", "This workspace has no #general conversation to post in."),
     ],
 )
 def test_database_refusals_become_denials(sqlstate, message):
@@ -182,6 +182,8 @@ def test_database_refusals_become_denials(sqlstate, message):
 
 def test_unexpected_database_errors_are_not_denials():
     assert denial(DBAPIError("SELECT 1", {}, PgError("40001"))) is None
+    # Postgres's built-in too_many_rows must never read as "no #general".
+    assert denial(DBAPIError("SELECT 1", {}, PgError("P0003"))) is None
 
 
 class RecordingStore:

@@ -960,3 +960,16 @@ def test_lost_access_pauses_the_monitor_and_ends_quietly(mon, revoke, reason):
     assert posted(env) == []
     assert env.monitors.get(monitor["id"])["paused_reason"] == reason
     assert env.tasks.get(task["id"])["state"] == "cancelled"
+
+
+def test_private_general_the_owner_cannot_read_pauses_the_monitor(mon):
+    env = mon
+    monitor = env.monitor()
+    env.functions.private_general.add((env.workspace, env.user))
+    task = env.monitor_task(monitor)
+
+    assert run_task(task, env.monitor_deps(ScriptedModel(finish(REPORT))), WORKER) == "cancelled"
+
+    assert posted(env) == []
+    reason = "You are no longer a member of this workspace."
+    assert env.monitors.get(monitor["id"])["paused_reason"] == reason

@@ -29,7 +29,7 @@ REFUSALS = {
     "22023": "This reply could not be posted. Remove any credentials and keep it shorter.",
     "55000": QUESTION_GONE,
     "23505": ALREADY_POSTED,
-    "P0003": NO_GENERAL,
+    "AB404": NO_GENERAL,  # custom class: P0003 is Postgres's too_many_rows
 }
 CASTS = {"body": "text", "avatar": "jsonb"}
 

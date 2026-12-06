@@ -1575,6 +1575,8 @@ class _Run:
             if reason == ALREADY_POSTED:  # this update is already in #general
                 return
             if reason in (NOT_MEMBER, GONE):
+                # A resume after the owner lost access pauses even if the post already exists:
+                # that post stays in #general, and later runs must stop for the same reason.
                 try:
                     self.deps.monitors.pause(self.monitor["id"], reason)
                 except LookupError:  # the update was deleted meanwhile
