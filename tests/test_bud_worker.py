@@ -169,14 +169,29 @@ def test_idle_sleep_is_interrupted_by_the_flag(monkeypatch):
     assert finished.is_set()
 
 
-def test_main_exits_cleanly_when_tasks_are_off(monkeypatch, caplog):
+def test_main_idles_until_sigterm_when_tasks_are_off(monkeypatch, caplog):
+    """Render restarts a worker that exits, so with the flag off it waits for SIGTERM."""
+    import os
+
     monkeypatch.delenv("AEDROVA_BUD_TASKS_ENABLED", raising=False)
 
     def build(config):
         raise AssertionError("no dependencies are built while tasks are off")
 
-    with caplog.at_level(logging.INFO, logger=bud_worker.LOG.name):
-        assert bud_worker.main(build=build) == 0
+    returned = threading.Event()
+    timer = threading.Timer(0.3, lambda: os.kill(os.getpid(), signal.SIGTERM))
+    previous = {n: signal.getsignal(n) for n in (signal.SIGTERM, signal.SIGINT)}
+    try:
+        timer.start()
+        with caplog.at_level(logging.INFO, logger=bud_worker.LOG.name):
+            code = bud_worker.main(build=build)
+        returned.set()
+    finally:
+        timer.cancel()
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+    assert code == 0 and returned.is_set()
+    assert not timer.is_alive() and timer.finished.is_set()
     assert len([r for r in caplog.records if r.name == bud_worker.LOG.name]) == 1
 
 
