@@ -419,29 +419,27 @@ def test_detail_includes_children_and_fit(env):
     body = detail.json()
     assert body["task"]["fit"] == "collaborative" and body["task"]["parent_id"] is None
     assert body["task"]["handoff"] is None and "handoff_note" not in body["task"]
+    # Parts created in the same second tie on `created`, so the order is children()'s own.
+    names = {e.dot: "Builder", helper: "Reviewer"}
     assert body["children"] == [
         {
-            "id": children[0]["id"],
-            "dot": e.dot,
-            "title": "Draft",
+            "id": c["id"],
+            "dot": c["dot"],
+            "title": c["title"],
             "state": "assigned",
-            "name": "Builder",
-        },
-        {
-            "id": children[1]["id"],
-            "dot": helper,
-            "title": "Review",
-            "state": "assigned",
-            "name": "Reviewer",
-        },
+            "name": names[c["dot"]],
+        }
+        for c in e.tasks.children(parent["id"])
     ]
+    assert {c["title"] for c in body["children"]} == {"Draft", "Review"}
     assert len(e.functions.team_calls) <= 1
-    child = call(e, "GET", f"/api/buds/tasks/{children[1]['id']}", e.owner).json()
+    review = [c for c in children if c["dot"] == helper][0]
+    child = call(e, "GET", f"/api/buds/tasks/{review['id']}", e.owner).json()
     assert child["task"]["parent_id"] == parent["id"] and child["children"] == []
     # A Bud deleted since the split has no name.
     e.functions.buds[helper]["deleted"] = True
     again = call(e, "GET", f"/api/buds/tasks/{parent['id']}", e.owner).json()
-    assert [c["name"] for c in again["children"]] == ["Builder", None]
+    assert {c["dot"]: c["name"] for c in again["children"]} == {e.dot: "Builder", helper: None}
 
 
 def test_handoff_to_deleted_bud_is_nulled_with_note(env):
@@ -507,3 +505,45 @@ def test_member_cannot_read_others_children(env):
         assert call(e, "GET", path, e.owner).status_code == 200
     assert call(e, "GET", f"/api/buds/tasks/{parent['id']}", e.member).status_code == 404
     assert e.tasks.get(children[0]["id"])["state"] == "assigned"
+
+
+def test_team_failure_fails_closed(env):
+    e = env
+    parent, children, _ = delegated(e)
+    other = str(uuid4())
+    task = assign(e).json()["task"]
+    worker = running(e, task["id"])
+    e.tasks.set_handoff(task["id"], {"target": other, "request": "Design it"}, worker_id=worker)
+
+    def broken(**_kwargs):
+        raise RuntimeError("secret backend detail")
+
+    e.functions.bud_team_for_backend = broken
+    detail = call(e, "GET", f"/api/buds/tasks/{parent['id']}", e.owner)
+    assert detail.status_code == 200, detail.text
+    assert [c["name"] for c in detail.json()["children"]] == [None, None]
+    assert {c["id"] for c in detail.json()["children"]} == {c["id"] for c in children}
+    shown = call(e, "GET", f"/api/buds/tasks/{task['id']}", e.owner)
+    assert shown.status_code == 200, shown.text
+    view = shown.json()["task"]
+    assert view["handoff"]["target"] is None and "handoff_name" not in view
+    assert view["handoff_note"] == "Could not check this Bud right now."
+    assert "secret" not in shown.text
+    listing = call(e, "GET", "/api/buds/tasks", e.owner, params={"workspace": e.workspace})
+    assert listing.status_code == 200
+    noted = [t for t in listing.json()["items"] if t["id"] == task["id"]][0]
+    assert noted["handoff_note"] == "Could not check this Bud right now."
+
+
+def test_admin_sees_child_and_handoff_name(env):
+    e = env
+    other = str(uuid4())
+    e.functions.buds[other] = {"id": other, "workspace_id": e.workspace, "name": "Designer"}
+    parent, children, _ = delegated(e, user=e.member)
+    seen = call(e, "GET", f"/api/buds/tasks/{children[0]['id']}", e.admin)
+    assert seen.status_code == 200 and seen.json()["task"]["parent_id"] == parent["id"]
+    task = assign(e, user=e.member).json()["task"]
+    worker = running(e, task["id"])
+    e.tasks.set_handoff(task["id"], {"target": other, "request": "Design it"}, worker_id=worker)
+    shown = call(e, "GET", f"/api/buds/tasks/{task['id']}", e.admin).json()["task"]
+    assert shown["handoff_name"] == "Designer" and shown["handoff"]["target"] == other

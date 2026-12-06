@@ -8,6 +8,7 @@ the app can find the task again for a question after the chat was closed. While
 answers exactly like a route that does not exist.
 """
 
+import logging
 from types import SimpleNamespace
 from typing import Annotated, Literal
 from urllib.parse import urlencode
@@ -47,6 +48,8 @@ STEP_FIELDS = ("seq", "tool", "state", "summary", "external_ref")
 APPROVAL_FIELDS = ("id", "step", "preview", "state", "created")
 CHILD_FIELDS = ("id", "dot", "title", "state")
 HANDOFF_GONE = "That Bud is no longer in this workspace."
+HANDOFF_UNCHECKED = "Could not check this Bud right now."
+log = logging.getLogger(__name__)
 ACTIVITY_FIELDS = (
     "id",
     "actor_kind",
@@ -94,14 +97,20 @@ def _conflict(error):
 
 
 class _Team:
-    """The workspace's Bud names, fetched from the backend at most once per request."""
+    """The workspace's Bud names, fetched from the backend at most once per request.
+
+    A failed fetch fails closed: no names, and ``failed`` set so hand-offs are not shown."""
 
     def __init__(self, authority, workspace):
-        self.authority, self.workspace, self.names = authority, workspace, None
+        self.authority, self.workspace, self.names, self.failed = authority, workspace, None, False
 
     def name(self, bud):
         if self.names is None:
-            self.names = {b["id"]: b["name"] for b in self.authority.team(self.workspace)}
+            try:
+                self.names = {b["id"]: b["name"] for b in self.authority.team(self.workspace)}
+            except Exception as error:
+                log.warning("Bud team lookup failed: %s", type(error).__name__)
+                self.names, self.failed = {}, True
         return self.names.get(str(bud))
 
     def has(self, bud):
@@ -111,6 +120,7 @@ class _Team:
 
 def _task_view(task, team):
     """Public task fields; a hand-off to a Bud no longer in the workspace loses its target."""
+    # A stored hand-off that is not an object (malformed) is returned as null, never raw.
     view = _pick(task, TASK_FIELDS)
     handoff = view.get("handoff")
     if isinstance(handoff, dict):
@@ -121,7 +131,7 @@ def _task_view(task, team):
                 view["handoff_name"] = team.name(target)
             else:
                 handoff["target"] = None
-                view["handoff_note"] = HANDOFF_GONE
+                view["handoff_note"] = HANDOFF_UNCHECKED if team.failed else HANDOFF_GONE
         view["handoff"] = handoff
     elif handoff is not None:
         view["handoff"] = None
@@ -221,7 +231,7 @@ def install(app, config, store, identity, auth):
             task=task["id"],
             visible_to="user:" + user,
         )
-        return {"task": _pick(task, TASK_FIELDS)}
+        return {"task": _task_view(task, _Team(service.authority, workspace))}
 
     @app.get("/api/buds/tasks")
     def listing(request: Request, workspace: UUID, dot: UUID | None = None):
