@@ -673,7 +673,7 @@ def test_write_tools_follow_the_provider_write_flag(provider, resource):
     assert not writes & listed
     assert actions(off.row, off.dots.config) == "none"
 
-    on = FakeConnections(provider, resource, "", Config(**{flag: True}))
+    on = FakeConnections(provider, resource, "", Config(**{flag: True}, bud_tasks_enabled=True))
     result = toolset(on, dot, "u")
     blocked = {b["name"]: b for b in result.blocked}
     assert writes <= set(blocked)

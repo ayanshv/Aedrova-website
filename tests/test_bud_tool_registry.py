@@ -342,6 +342,7 @@ def test_validate_rejects_extra_and_wrong_types():
 def test_listing_reports_reconnect_for_missing_write_scopes(connections, isolated):
     service, dot, user = connections
     connect_figma(service, dot)
+    service.dots.config.bud_tasks_enabled = True
     assert service.listing(dot, user)[0]["actions"] == "none"
     register(write_tool())
     assert service.listing(dot, user)[0]["actions"] == "reconnect"
