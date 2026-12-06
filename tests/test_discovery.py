@@ -64,6 +64,7 @@ def test_public_crawl_rules_allow_discovery_not_private_routes(public_client):
         "Google-Extended",
         "GPTBot",
         "ClaudeBot",
+        "PerplexityBot",
     ]:
         assert parser.can_fetch(agent, "https://aedrova.com/product")
         for path in [
@@ -234,3 +235,12 @@ def test_home_founders_match_visible_team_summary(public_client):
     for person in organization["founder"]:
         assert person["name"] in body
     assert 'href="/team"' in body
+
+
+def test_llms_txt_is_public_and_points_to_public_pages(public_client):
+    response = public_client.get("/llms.txt")
+    assert response.status_code == 200
+    assert "x-robots-tag" not in response.headers
+    assert response.text.startswith("# Aedrova")
+    assert "https://aedrova.com/product" in response.text
+    assert "/account" not in response.text

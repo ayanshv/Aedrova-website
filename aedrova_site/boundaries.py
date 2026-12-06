@@ -146,6 +146,7 @@ class ResponseHeaders:
                         *discovery.PUBLIC_PAGES,
                         *discovery.PUBLIC_ICONS,
                         "/robots.txt",
+                        "/llms.txt",
                         "/sitemap.xml",
                     }
                 ):
