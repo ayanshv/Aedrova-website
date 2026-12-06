@@ -546,3 +546,64 @@ def test_admin_sees_child_and_handoff_name(env):
     e.tasks.set_handoff(task["id"], {"target": other, "request": "Design it"}, worker_id=worker)
     shown = call(e, "GET", f"/api/buds/tasks/{task['id']}", e.admin).json()["task"]
     assert shown["handoff_name"] == "Designer" and shown["handoff"]["target"] == other
+
+
+def part_awaiting(e, user=None):
+    """A split task whose second part (another Bud) asks for approval."""
+    parent, children, helper = delegated(e, user=user)
+    review = children[1]
+    worker = running(e, review["id"])
+    approval = e.tasks.request_approval(review["id"], 1, "Comment on the PR", worker_id=worker)
+    return parent, review, approval
+
+
+def test_parent_detail_shows_a_part_approval_with_its_bud(env):
+    e = env
+    parent, review, approval = part_awaiting(e)
+    path = f"/api/buds/tasks/{parent['id']}"
+    for user in (e.owner, e.admin):
+        body = call(e, "GET", path, user).json()
+        assert body["task"]["state"] == "waiting_for_children"
+        assert body["approval"] == {
+            "id": approval["id"],
+            "step": 1,
+            "preview": "Comment on the PR",
+            "state": "pending",
+            "created": approval["created"],
+            "task": review["id"],
+            "name": "Reviewer",
+        }
+    assert call(e, "GET", path, e.member).status_code == 404
+    assert call(e, "GET", path, e.outsider).status_code == 403
+    # The part's own detail still shows its approval in the usual shape.
+    own = call(e, "GET", f"/api/buds/tasks/{review['id']}", e.owner).json()["approval"]
+    assert own["id"] == approval["id"] and "task" not in own
+
+
+def test_no_part_approval_once_the_part_is_cancelled(env):
+    e = env
+    parent, review, _ = part_awaiting(e)
+    # A cancelled part's approval is cancelled with it, so the parent shows none.
+    e.tasks.cancel(review["id"], e.owner)
+    body = call(e, "GET", f"/api/buds/tasks/{parent['id']}", e.owner).json()
+    assert body["approval"] is None
+
+
+def test_part_approval_decided_through_the_parent_view(env):
+    e = env
+    parent, review, approval = part_awaiting(e)
+    path = f"/api/buds/approvals/{approval['id']}"
+    assert call(e, "POST", path, e.member, json={"approve": True}).status_code == 403
+    assert call(e, "POST", path, e.outsider, json={"approve": True}).status_code == 403
+    assert e.tasks.approval(approval["id"])["state"] == "pending"
+    approved = call(e, "POST", path, e.owner, json={"approve": True})
+    assert approved.status_code == 200, approved.text
+    assert e.tasks.approval(approval["id"])["decided_by"] == e.owner
+    assert e.tasks.get(review["id"])["state"] == "running"
+    after = call(e, "GET", f"/api/buds/tasks/{parent['id']}", e.owner).json()
+    assert after["approval"] is None
+
+    _, _, by_admin = part_awaiting(e)
+    path = f"/api/buds/approvals/{by_admin['id']}"
+    assert call(e, "POST", path, e.admin, json={"approve": False}).status_code == 200
+    assert e.tasks.approval(by_admin["id"])["state"] == "rejected"

@@ -182,6 +182,9 @@ def install(app, config, store, identity, auth):
         task = service.tasks.get(task_id)
         team = _Team(service.authority, task["workspace"])
         children = service.tasks.children(task_id)
+        approval = _pick(service.tasks.pending_approval(task_id), APPROVAL_FIELDS)
+        if approval is None:
+            approval = part_approval(children, team)
         return {
             "task": _task_view(task, team),
             "children": [
@@ -189,8 +192,23 @@ def install(app, config, store, identity, auth):
                 for child in children
             ],
             "steps": [_pick(step, STEP_FIELDS) for step in service.tasks.steps(task_id)],
-            "approval": _pick(service.tasks.pending_approval(task_id), APPROVAL_FIELDS),
+            "approval": approval,
         }
+
+    def part_approval(children, team):
+        """A waiting parent shows its first part's pending approval, with that part's id and
+        Bud name, so the person can decide it from the task they assigned."""
+        for child in children:
+            if child["state"] != "awaiting_approval":
+                continue
+            pending = service.tasks.pending_approval(child["id"])
+            if pending is not None:
+                return {
+                    **_pick(pending, APPROVAL_FIELDS),
+                    "task": child["id"],
+                    "name": team.name(child["dot"]),
+                }
+        return None
 
     @app.get("/api/buds/features")
     def features(request: Request):
@@ -270,6 +288,7 @@ def install(app, config, store, identity, auth):
             raise HTTPException(404)
         task = service.tasks.get(approval["task"])
         user = identity.require(token, task["workspace"])["id"]
+        # A delegated part carries its parent's assigner, so the same people decide its steps.
         if not service.authority.can_approve(task["workspace"], user, task["assigned_by"]):
             raise Denied("Only the person who assigned this task or a workspace admin can decide.")
         try:
