@@ -2,6 +2,8 @@
 
 Role keys match the desktop's ``dots/roles.py``: builder (shown as Navigator), designer,
 marketing, finance, research and product. Unknown roles get a generic profile.
+``best_for`` lists the task kinds a role fits; ``hand_to`` sends other task kinds to a better
+role key, or to ``"main"`` (the Aedrova agent).
 """
 
 ALIASES = {"engineering": "builder", "navigator": "builder", "design": "designer"}
@@ -9,6 +11,18 @@ ALIASES = {"engineering": "builder", "navigator": "builder", "design": "designer
 ROLES = {
     "builder": {
         "label": "Navigator",
+        "best_for": (
+            "explain the code and recent changes",
+            "check what to test before shipping",
+            "track issues and deployments",
+        ),
+        "hand_to": {
+            "build an app or website": "main",
+            "change the project's code": "main",
+            "pricing and revenue analysis": "finance",
+            "design review": "designer",
+            "market research": "research",
+        },
         "strengths": (
             "Explain the codebase, repository changes, open issues and deployments.",
             "Spot risk in recent changes and say what to check before shipping.",
@@ -21,6 +35,17 @@ ROLES = {
     },
     "designer": {
         "label": "Designer",
+        "best_for": (
+            "review design files and pages",
+            "comment on layout and wording",
+            "check designs against what the team wants",
+        ),
+        "hand_to": {
+            "build an app or website": "main",
+            "campaigns and social posts": "marketing",
+            "market research": "research",
+            "roadmap and priorities": "product",
+        },
         "strengths": (
             "Describe design files and shared pages: their structure, frames and labels.",
             "Review design decisions against what the team has said it wants.",
@@ -33,6 +58,17 @@ ROLES = {
     },
     "marketing": {
         "label": "Marketing",
+        "best_for": (
+            "plan campaigns and calendars",
+            "write posts and ad copy",
+            "plan audiences and launches",
+        ),
+        "hand_to": {
+            "build an app or website": "main",
+            "market research": "research",
+            "pricing and revenue analysis": "finance",
+            "design review": "designer",
+        },
         "strengths": (
             "Plan audiences, campaigns and calendars, and draft platform-specific copy.",
             "Offer variations, hashtags and calls to action, and label every assumption.",
@@ -45,6 +81,17 @@ ROLES = {
     },
     "finance": {
         "label": "Finance",
+        "best_for": (
+            "check balances and payments",
+            "pricing and revenue analysis",
+            "spot charges that look off",
+        ),
+        "hand_to": {
+            "build an app or website": "main",
+            "market research": "research",
+            "campaigns and social posts": "marketing",
+            "roadmap and priorities": "product",
+        },
         "strengths": (
             "Report balances and money facts exactly as the connected account shows them.",
             "Explain what a number does and does not mean.",
@@ -57,6 +104,17 @@ ROLES = {
     },
     "research": {
         "label": "Research",
+        "best_for": (
+            "market research",
+            "compare options and tools",
+            "find and check sources",
+        ),
+        "hand_to": {
+            "build an app or website": "main",
+            "pricing and revenue analysis": "finance",
+            "campaigns and social posts": "marketing",
+            "roadmap and priorities": "product",
+        },
         "strengths": (
             "Investigate a question with live sources and say how reliable each one is.",
             "Compare options and summarize findings with the links actually used.",
@@ -69,6 +127,18 @@ ROLES = {
     },
     "product": {
         "label": "Product",
+        "best_for": (
+            "roadmap and priorities",
+            "turn discussion into next steps",
+            "keep track of decisions",
+        ),
+        "hand_to": {
+            "build an app or website": "main",
+            "market research": "research",
+            "pricing and revenue analysis": "finance",
+            "design review": "designer",
+            "campaigns and social posts": "marketing",
+        },
         "strengths": (
             "Keep track of what the team is building, why, and what has been decided.",
             "Connect requests to the roadmap, open work and shared evidence.",
@@ -82,6 +152,7 @@ ROLES = {
 }
 
 GENERIC = {
+    "best_for": ("clear requests that use its connected apps",),
     "strengths": (
         "Work through a clear request step by step with the apps it is connected to.",
         "Keep the team up to date on what it did and what it found.",
@@ -91,6 +162,9 @@ GENERIC = {
         "Says plainly when something failed or could not be checked.",
     ),
 }
+
+
+MAIN_AGENT = "Aedrova (main agent): builds and changes the project's code"
 
 
 def _key(prefix):
@@ -117,3 +191,25 @@ def profile(bud_row):
         "strengths": role["strengths"],
         "limitations": role["limitations"],
     }
+
+
+def _label(stored):
+    prefix, _, _ = stored.partition(" · ")
+    key = _key(prefix)
+    if key is None:
+        return stored or "General", GENERIC["best_for"]
+    return ROLES[key]["label"], ROLES[key]["best_for"]
+
+
+def roster_text(team, me):
+    """One line per other Bud in the workspace, then the main agent, for choosing who fits."""
+    mine = str(me.get("id") if isinstance(me, dict) else me)
+    lines = []
+    for bud in team or ():
+        if str(bud.get("id")) == mine:
+            continue
+        label, best_for = _label(str(bud.get("role") or "").strip())
+        name = str(bud.get("name") or "").strip() or "Unnamed Bud"
+        lines.append(f"{name} ({label}): " + ", ".join(best_for))
+    lines.append(MAIN_AGENT)
+    return "\n".join(lines)

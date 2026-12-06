@@ -12,7 +12,15 @@ class FakeFunctions:
     """Stands in for the Supabase backend functions on SQLite."""
 
     def __init__(self):
-        self.roles, self.buds, self.messages = {}, {}, {}
+        self.roles, self.buds, self.messages, self.team_calls = {}, {}, {}, []
+
+    def bud_team_for_backend(self, workspace):
+        self.team_calls.append(workspace)
+        return [
+            {"id": bud["id"], "name": bud["name"], "role": bud.get("role")}
+            for bud in self.buds.values()
+            if bud["workspace_id"] == workspace and not bud.get("deleted")
+        ]
 
     def bud_task_authority(self, workspace, user, dot):
         bud = self.buds.get(dot)
@@ -219,3 +227,21 @@ def test_post_reply_refuses_a_task_without_a_question(setup):
         with pytest.raises(ValueError, match="no question"):
             authority.post_reply(missing, "Done")
     assert functions.messages == {}
+
+
+def test_team_uses_backend_function_and_hides_deleted(setup):
+    authority, functions, workspace, _, dot = setup
+    gone, elsewhere = str(uuid4()), str(uuid4())
+    functions.buds[dot]["role"] = "builder"
+    functions.buds[gone] = {"id": gone, "workspace_id": workspace, "name": "Old", "deleted": True}
+    functions.buds[elsewhere] = {"id": elsewhere, "workspace_id": str(uuid4()), "name": "Other"}
+    assert authority.team(workspace) == [{"id": dot, "name": "Builder", "role": "builder"}]
+    assert functions.team_calls == [workspace]
+
+    store = RecordingStore([{"id": dot, "name": "Builder", "role": "builder"}])
+    assert Authority(store).team(workspace) == [{"id": dot, "name": "Builder", "role": "builder"}]
+    sql, params, write = store.calls[-1]
+    assert sql == "SELECT public.bud_team_for_backend(CAST(:workspace AS uuid))"
+    assert params == {"workspace": workspace} and write is False
+    store.answer = None
+    assert Authority(store).team(workspace) == []

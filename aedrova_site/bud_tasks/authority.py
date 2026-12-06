@@ -1,8 +1,9 @@
 """Who may run, approve and receive a Bud task, checked against the app's Supabase data.
 
-The worker has no user session, so it asks two security-definer functions granted only to
-the backend's database role: ``public.bud_task_authority`` and ``public.post_bud_task_reply``
-(desktop migration ``202612050001_bud_tasks_backend.sql``). SQLite tests inject ``functions``.
+The worker has no user session, so it asks security-definer functions granted only to the
+backend's database role: ``public.bud_task_authority`` and ``public.post_bud_task_reply``
+(desktop migration ``202612050001_bud_tasks_backend.sql``) and ``public.bud_team_for_backend``
+(``202612060001_bud_team_backend.sql``). SQLite tests inject ``functions``.
 """
 
 from uuid import NAMESPACE_URL, uuid5
@@ -67,6 +68,15 @@ class Authority:
             {"workspace": workspace, "user": user, "dot": dot},
             write=False,
         )
+
+    def team(self, workspace):
+        """The workspace's non-deleted Buds as [{id, name, role}], from the backend."""
+        found = self._call("bud_team_for_backend", {"workspace": workspace}, write=False)
+        return [
+            {"id": str(bud.get("id")), "name": bud.get("name"), "role": bud.get("role")}
+            for bud in found or ()
+            if isinstance(bud, dict) and bud.get("id")
+        ]
 
     def check(self, workspace, user, dot):
         found = self._authority(workspace, user, dot)
