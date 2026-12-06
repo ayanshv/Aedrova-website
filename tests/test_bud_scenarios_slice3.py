@@ -935,8 +935,9 @@ def test_timezone_change_after_the_run_does_not_repeat_today(env):
     hawaii_today = at("2026-12-10 09:00", "Pacific/Honolulu")
     hawaii_friday = at("2026-12-11 09:00", "Pacific/Honolulu")
     assert changed["tz"] == "Pacific/Honolulu"
-    # The schedule shows 09:00 Honolulu time today, but that date has already had its update.
-    assert changed["next_run"] == iso(hawaii_today) == "2026-12-10T19:00:00Z"
+    # 2026-12-10 already had its update, so the schedule shows Friday 09:00 Honolulu time.
+    assert changed["next_run"] == iso(hawaii_friday) == "2026-12-11T19:00:00Z"
+    assert stored(e, monitor["id"])["next_run"] == hawaii_friday
 
     assert e.run(hawaii_today, model) is False
     assert len(monitor_tasks(e)) == 1 and len(posts(e)) == 1

@@ -18,6 +18,8 @@ PROVIDER_LIMIT = 40
 RESOURCE_LIMIT = 200
 REASON_LIMIT = 300
 STATUS_LIMIT = 40
+RAN = ("created", "posted")  # a recorded run with these statuses had its update
+MAX_SKIPPED_DATES = 3
 EDITABLE = ("goals", "sources", "local_time", "tz", "days")
 SCHEDULE_FIELDS = ("local_time", "tz", "days")
 LOG = logging.getLogger("aedrova.bud_monitors")
@@ -153,6 +155,28 @@ class MonitorStore:
         run = schedule.next_run(monitor["local_time"], monitor["tz"], monitor["days"], after)
         return int(run.timestamp())
 
+    def _next_open(self, db, monitor, after):
+        """The next run whose local date has not already had its update.
+
+        After today's run, moving the time later or changing the timezone could land on a
+        date that already ran: that run would be refused, so the schedule would show a time
+        that never posts. A date counts as done when it has a claimed run, or when it is on
+        or before the last recorded date and that run created its task."""
+        done_through = None
+        if monitor.get("last_status") in RAN and monitor.get("last_local_date"):
+            done_through = monitor["last_local_date"]
+        run = self._next(monitor, after)
+        for _ in range(MAX_SKIPPED_DATES):
+            date = schedule.local_date(run, monitor["tz"])
+            claimed = db.execute(
+                text("SELECT 1 FROM bud_monitor_runs WHERE monitor_id=:m AND local_date=:d"),
+                {"m": monitor["id"], "d": date},
+            ).first()
+            if claimed is None and (done_through is None or date > done_through):
+                return run
+            run = self._next(monitor, run)
+        return run
+
     def _get(self, db, monitor_id, *, lock=False):
         suffix = " FOR UPDATE" if lock and self.postgres else ""
         row = (
@@ -282,7 +306,7 @@ class MonitorStore:
                 changes.update(enabled=1, paused_reason=None)
                 reschedule = True
             if reschedule:
-                changes["next_run"] = self._next(merged, self.now())
+                changes["next_run"] = self._next_open(db, merged, self.now())
             if not changes:
                 return monitor
             return self._set(db, monitor_id, **changes)
@@ -302,7 +326,7 @@ class MonitorStore:
                 monitor_id,
                 enabled=1,
                 paused_reason=None,
-                next_run=self._next(monitor, self.now()),
+                next_run=self._next_open(db, monitor, self.now()),
             )
 
     def delete(self, monitor_id, user, *, is_admin=False):

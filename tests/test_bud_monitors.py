@@ -281,8 +281,51 @@ def test_moving_the_time_later_today_does_not_rerun_today(monitors):
     assert monitors.claim_run(monitor["id"], "2026-12-04", monitor["next_run"]) is True
     monitors.clock_ref.now = epoch(2026, 12, 4, 18)  # 10:00 in Los Angeles, after today's run
     later = monitors.update(monitor["id"], owner, local_time="15:00")
-    assert later["next_run"] == epoch(2026, 12, 4, 23)  # 15:00 PST today
-    assert monitors.claim_run(monitor["id"], "2026-12-04", later["next_run"]) is False
+    # Today already had its run, so the next one shown is tomorrow's, the one that will post.
+    assert later["next_run"] == epoch(2026, 12, 5, 23)  # 15:00 PST on the 5th
+    assert monitors.claim_run(monitor["id"], "2026-12-04", epoch(2026, 12, 4, 23)) is False
+
+
+def test_changing_to_an_earlier_zone_after_todays_run_schedules_tomorrow(monitors):
+    owner = str(uuid4())
+    monitor = new_monitor(monitors, owner=owner)
+    assert monitors.claim_run(monitor["id"], "2026-12-04", monitor["next_run"]) is True
+    monitors.clock_ref.now = epoch(2026, 12, 4, 18)  # 08:00 in Honolulu: 09:00 is still ahead
+    hawaii = monitors.update(monitor["id"], owner, tz="Pacific/Honolulu")
+    assert hawaii["next_run"] == epoch(2026, 12, 5, 19)  # 09:00 HST on the 5th
+    # A date with no run yet is still scheduled today.
+    tokyo = monitors.update(monitor["id"], owner, tz="Asia/Tokyo")
+    assert tokyo["next_run"] == epoch(2026, 12, 5, 0)  # 09:00 JST on the 5th, a new date there
+
+
+def test_a_recorded_run_also_blocks_its_date(monitors):
+    owner = str(uuid4())
+    monitor = new_monitor(monitors, owner=owner)
+    # The day ran (its claim row was removed with an older store), and its date was recorded.
+    monitors.record_run(monitor["id"], "2026-12-04", status="created", task_id="t1")
+    monitors.clock_ref.now = epoch(2026, 12, 4, 18)
+    later = monitors.update(monitor["id"], owner, local_time="15:00")
+    assert later["next_run"] == epoch(2026, 12, 5, 23)
+    # A skipped day did not post, so it does not block anything.
+    other = new_monitor(monitors, owner=owner)
+    monitors.record_run(other["id"], "2026-12-04", status="skipped")
+    moved = monitors.update(other["id"], owner, local_time="15:00")
+    assert moved["next_run"] == epoch(2026, 12, 4, 23)
+
+
+def test_turning_back_on_after_todays_run_schedules_tomorrow(monitors):
+    owner = str(uuid4())
+    monitor = new_monitor(monitors, owner=owner, local_time="15:00")
+    assert monitors.claim_run(monitor["id"], "2026-12-04", monitor["next_run"]) is True
+    monitors.set_enabled(monitor["id"], owner, False)
+    monitors.clock_ref.now = epoch(2026, 12, 4, 18)
+    monitors.update(monitor["id"], owner, tz="America/Denver")  # off: no run is scheduled
+    back = monitors.set_enabled(monitor["id"], owner, True)
+    assert back["next_run"] == epoch(2026, 12, 5, 22)  # 15:00 MST on the 5th, not today
+    again = monitors.update(monitor["id"], owner, enabled=False)
+    assert again["enabled"] is False
+    on = monitors.update(monitor["id"], owner, enabled=True)
+    assert on["next_run"] == epoch(2026, 12, 5, 22)
 
 
 def test_claim_run_is_exclusive_per_local_date(monitors):

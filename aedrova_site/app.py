@@ -630,7 +630,9 @@ def create_app(config=None):
         if config.waitlist_only and not config.beta_password:
             return RedirectResponse("/waitlist", status_code=303)
         return page(
-            request, "download", "Download Aedrova for Mac and Windows",
+            request,
+            "download",
+            "Download Aedrova for Mac and Windows",
             release_ready=config.release_ready,
         )
 
