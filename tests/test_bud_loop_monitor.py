@@ -772,11 +772,11 @@ def test_previous_date_uses_the_monitors_timezone(mon):
     assert "Your previous update (2027-01-14):" in model.calls[0]["instructions"]
 
 
-def test_covered_says_when_earlier_hours_were_left_out(mon):
-    env = mon
+def _covered_after(env, hours_since_previous):
+    """The Covered line of an update whose previous report was ``hours_since_previous`` ago."""
     monitor = env.monitor()
     old = env.clock.now
-    env.clock.now = old - 50 * 3600  # a day was skipped since the previous update
+    env.clock.now = old - hours_since_previous * 3600
     env.activity.record(
         env.workspace,
         "bud",
@@ -793,12 +793,24 @@ def test_covered_says_when_earlier_hours_were_left_out(mon):
 
     assert run_task(task, env.monitor_deps(model), WORKER) == "completed"
 
-    covered = (
-        "Covered: 2027-01-14 08:00 to 2027-01-15 08:00 (UTC), the last 24 hours only; "
+    [covered] = [
+        line for line in model.calls[0]["instructions"].splitlines() if line.startswith("Covered: ")
+    ]
+    assert covered in env.tasks.get(task["id"])["result"]["report"]
+    return covered
+
+
+def test_covered_runs_from_the_previous_update_after_a_skipped_day(mon):
+    # 50 hours since the previous update (a skipped day, or a weekend): all of it is covered.
+    assert _covered_after(mon, 50) == "Covered: 2027-01-13 06:00 to 2027-01-15 08:00 (UTC)"
+
+
+def test_covered_says_when_earlier_hours_were_left_out(mon):
+    # More than 4 days since the previous update: only the last 4 days are covered.
+    assert _covered_after(mon, 5 * 24) == (
+        "Covered: 2027-01-11 08:00 to 2027-01-15 08:00 (UTC), the last 4 days only; "
         "earlier hours since the previous update were not included"
     )
-    assert covered in model.calls[0]["instructions"]
-    assert covered in env.tasks.get(task["id"])["result"]["report"]
 
 
 def test_a_wrong_title_line_is_replaced(mon):

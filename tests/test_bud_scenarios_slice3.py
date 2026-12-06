@@ -60,9 +60,6 @@ NOTICE = (
     "Ledger couldn't run today's update: the team's AI limit is reached. "
     "It will try again tomorrow."
 )
-EARLIER_LEFT_OUT = (
-    ", the last 24 hours only; earlier hours since the previous update were not included"
-)
 DAY = 86400
 
 
@@ -101,6 +98,8 @@ TXNS = [  # amounts in cents, at Los Angeles times
     txn("txn_edge", "charge", 33_000, 987, "2026-12-10 09:00"),
     txn("txn_thu2", "charge", 15_000, 465, "2026-12-10 13:10"),
     txn("txn_thu_refund", "refund", -6_000, 0, "2026-12-10 19:45"),
+    txn("txn_fri", "charge", 10_000, 320, "2026-12-11 15:00"),  # after Friday's update
+    txn("txn_sat", "charge", 25_000, 755, "2026-12-12 12:00"),
     txn("txn_sun", "charge", 20_000, 610, "2026-12-13 18:00"),
 ]
 CREATED = at("2026-12-09 15:00")  # Wednesday afternoon: the daily update is set up
@@ -145,15 +144,16 @@ class Stripe:
         return [(r.method, r.url.raw_path.decode()) for r in self.seen]
 
 
-def windows(end):
-    """The two balance transaction reads ``stripe.revenue`` with days=1 makes at ``end``."""
+def windows(end, days=1):
+    """The two balance transaction reads ``stripe.revenue`` makes at ``end`` for ``days``."""
+    span = days * DAY
     return [
         (
             "GET",
             "/v1/balance_transactions?"
             + urlencode({"created[gte]": low, "created[lt]": high, "limit": 100}),
         )
-        for low, high in ((end - DAY, end), (end - 2 * DAY, end - DAY))
+        for low, high in ((end - span, end), (end - 2 * span, end - span))
     ]
 
 
@@ -226,6 +226,17 @@ def shape(instructions):
     return lines[start + 1], lines[start + 2]
 
 
+def covered_days(covered):
+    """Whole days the Covered line spans, rounded up: how far back to read."""
+    found = re.match(r"Covered: (\S+ \S+) to (\S+ \S+) \(([^)]+)\)", covered)
+    start, end = (at(found[i], found[3]) for i in (1, 2))
+    return max(1, -(-(end - start) // DAY))
+
+
+def before(days):
+    return "the day before" if days == 1 else f"the {days} days before"
+
+
 def previous_update(instructions):
     """(date, net) from the previous update in the instructions, or None."""
     if "<previous>" not in instructions:
@@ -252,12 +263,13 @@ def finance_report(instructions, revenue, *, name_unchecked=True, extra=None):
     else:
         now, then, change = usd["current"], usd["previous"], usd["change"]
         charges, net = change["charges"], change["net"]
+        prior = before(revenue["days"])
         lines += [
             f"Confirmed: Stripe charges {money(now['charges']['amount'])} from "
-            f"{now['charges']['count']} charges, vs {money(then['charges']['amount'])} the day "
-            f"before, {change_words(charges['amount'], charges['percent'])}.",
+            f"{now['charges']['count']} charges, vs {money(then['charges']['amount'])} {prior}, "
+            f"{change_words(charges['amount'], charges['percent'])}.",
             f"Refunds {money(now['refunds']['amount'])} ({now['refunds']['count']}). Net after "
-            f"refunds and fees {money(now['net'])}, vs {money(then['net'])} the day before, "
+            f"refunds and fees {money(now['net'])}, vs {money(then['net'])} {prior}, "
             f"{change_words(net['amount'], net['percent'])}.",
         ]
         earlier = previous_update(instructions)
@@ -272,7 +284,7 @@ def finance_report(instructions, revenue, *, name_unchecked=True, extra=None):
         lines.append(
             "Interpretation: charges "
             + ("rose" if charges["amount"] >= 0 else "fell")
-            + " against the day before; this may be ordinary day-to-day variation."
+            + f" against {prior}; this may be ordinary day-to-day variation."
         )
     lines += [
         "Needs attention: nothing today.",
@@ -282,7 +294,7 @@ def finance_report(instructions, revenue, *, name_unchecked=True, extra=None):
 
 
 def finance(*, name_unchecked=True, extra=None, before_finish=None):
-    """Read Stripe revenue for the last day if offered, then finish with the update.
+    """Read Stripe revenue for the period the update covers, if offered, then finish.
 
     A finish that comes back with a problem is sent again unchanged (a stubborn model)."""
 
@@ -294,7 +306,8 @@ def finance(*, name_unchecked=True, extra=None, before_finish=None):
             again = sent(seen, finishes[-1])
             return call("finish", again, call_id=f"call_finish_{len(finishes) + 1}")
         if "stripe__revenue" in seen["functions"] and "call_revenue" not in made:
-            return call("stripe__revenue", {"days": 1}, call_id="call_revenue")
+            days = covered_days(shape(seen["instructions"])[1])
+            return call("stripe__revenue", {"days": days}, call_id="call_revenue")
         revenue = result_json(done["call_revenue"]) if "call_revenue" in done else None
         report = finance_report(
             seen["instructions"], revenue, name_unchecked=name_unchecked, extra=extra
@@ -327,9 +340,11 @@ def percent(now, then):
     return round((now - then) * 100 / then, 1) if then > 0 else None
 
 
-def expected_report(end, covered, *, previous=None):
-    """The exact update for a run at ``end``, from the fixture alone."""
-    now, then = totals(end - DAY, end), totals(end - 2 * DAY, end - DAY)
+def expected_report(end, covered, *, previous=None, days=1):
+    """The exact update for a run at ``end`` reading ``days``, from the fixture alone."""
+    span = days * DAY
+    now, then = totals(end - span, end), totals(end - 2 * span, end - span)
+    prior = before(days)
     up = now["charges"] >= then["charges"]
     charges = change_words(
         now["charges"] - then["charges"], percent(now["charges"], then["charges"])
@@ -340,10 +355,10 @@ def expected_report(end, covered, *, previous=None):
         f"Ledger — Daily update ({date})",
         covered,
         f"Confirmed: Stripe charges {money(now['charges'])} from {now['count']} charges, vs "
-        f"{money(then['charges'])} the day before, "
+        f"{money(then['charges'])} {prior}, "
         f"{charges}.",
         f"Refunds {money(now['refunds'])} ({now['refund_count']}). Net after refunds and fees "
-        f"{money(now['net'])}, vs {money(then['net'])} the day before, "
+        f"{money(now['net'])}, vs {money(then['net'])} {prior}, "
         f"{net}.",
     ]
     if previous is not None:
@@ -352,7 +367,7 @@ def expected_report(end, covered, *, previous=None):
             f"The previous update ({day}) reported net {earlier}; today's is {money(now['net'])}."
         )
     lines += [
-        f"Interpretation: charges {'rose' if up else 'fell'} against the day before; this may "
+        f"Interpretation: charges {'rose' if up else 'fell'} against {prior}; this may "
         "be ordinary day-to-day variation.",
         "Needs attention: nothing today.",
         f"Sources checked: {SOURCE}. Could not check: none.",
@@ -691,21 +706,47 @@ def test_scenario_e_finance_daily_update_runs_on_schedule_and_compares_with_yest
     for day in ("2026-12-12 09:00", "2026-12-13 09:00", "2026-12-13 23:59"):
         assert e.run(at(day), model) is False
     assert len(monitor_tasks(e)) == 2
-    # Monday runs, compares with Friday, and says the weekend hours were not included.
+    # Monday runs and covers everything since Friday's update (the next test checks figures).
     assert e.run(MONDAY, model) is True
     monday = monitor_tasks(e)[-1]
     assert monday["run_key"] == f"{monitor['id']}:2026-12-14"
-    monday_report = posts(e)[-1]["body"]
-    assert monday_report.splitlines()[:2] == [
+    assert posts(e)[-1]["body"].splitlines()[:2] == [
         "Ledger — Daily update (2026-12-14)",
-        "Covered: 2026-12-13 09:00 to 2026-12-14 09:00 (America/Los_Angeles)" + EARLIER_LEFT_OUT,
+        "Covered: 2026-12-11 09:00 to 2026-12-14 09:00 (America/Los_Angeles)",
     ]
-    assert "The previous update (2026-12-11) reported net $405.48; today's is $193.90." in (
-        monday_report
-    )
-    assert "vs $0.00 the day before, up $200.00 (no earlier figure)." in monday_report
     assert stored(e, monitor["id"])["next_run"] == at("2026-12-15 09:00")
     assert len(posts(e)) == 3
+
+
+def test_monday_update_covers_the_whole_weekend_since_friday(env):
+    e = env
+    e.clock.now = at("2026-12-10 18:00")  # set up on Thursday evening: Friday runs first
+    monitor = e.create()
+    model = PolicyModel(finance())
+    assert e.run(FRIDAY, model) is True
+    friday = posts(e)[-1]["body"]
+    assert stored(e, monitor["id"])["next_run"] == MONDAY
+
+    assert e.run(MONDAY, model) is True
+
+    # The 72 hours since Friday 09:00 are covered whole, with no "left out" note, and the
+    # model read Stripe for those 3 days: Friday afternoon and the weekend's charges count.
+    covered = "Covered: 2026-12-11 09:00 to 2026-12-14 09:00 (America/Los_Angeles)"
+    [monday_task] = [t for t in monitor_tasks(e) if t["run_key"].endswith("2026-12-14")]
+    assert "\n" + covered + "\n" in model.turns(monday_task["id"])[0]["instructions"]
+    assert e.stripe.requests()[2:] == windows(MONDAY, days=3)
+    assert e.stripe.returned[2] == ["txn_sun", "txn_sat", "txn_fri"]
+    net = money(totals(FRIDAY - DAY, FRIDAY)["net"])
+    expected = expected_report(MONDAY, covered, previous=("2026-12-11", net), days=3)
+    assert expected.splitlines()[2:5] == [
+        "Confirmed: Stripe charges $550.00 from 3 charges, vs $2,930.00 the 3 days before, "
+        "down $2,380.00 (81.2%).",
+        "Refunds $0.00 (0). Net after refunds and fees $533.15, vs $2,663.23 the 3 days before, "
+        "down $2,130.08 (80.0%).",
+        f"The previous update (2026-12-11) reported net {net}; today's is $533.15.",
+    ]
+    assert [p["body"] for p in posts(e)] == [friday, expected]
+    assert "not included" not in expected
 
 
 # ---------------------------------------------------------------- failure paths
@@ -908,11 +949,10 @@ def test_timezone_change_after_the_run_does_not_repeat_today(env):
     assert e.run(hawaii_friday, model) is True
     friday = monitor_tasks(e)[-1]
     assert friday["run_key"] == f"{monitor['id']}:2026-12-11"
-    # Thursday's update went out at 07:00 Honolulu time, so the 2 hours before this 24-hour
-    # window are named as not included.
+    # Thursday's update went out at 07:00 Honolulu time: this one covers the 26 hours since.
     assert posts(e)[-1]["body"].splitlines()[:2] == [
         "Ledger — Daily update (2026-12-11)",
-        "Covered: 2026-12-10 09:00 to 2026-12-11 09:00 (Pacific/Honolulu)" + EARLIER_LEFT_OUT,
+        "Covered: 2026-12-10 07:00 to 2026-12-11 09:00 (Pacific/Honolulu)",
     ]
     assert stored(e, monitor["id"])["next_run"] == at("2026-12-14 09:00", "Pacific/Honolulu")
 
