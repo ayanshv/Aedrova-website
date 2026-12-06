@@ -222,10 +222,15 @@ def _label(stored):
     return ROLES[key]["label"], ROLES[key]["best_for"]
 
 
+ON_TEAM_ONLY = " (only if on the team list)"
+
+
 def hand_to_lines(hand_to):
-    """``"- task kind: who"`` per entry; who is "Aedrova (main)" or a role's label."""
+    """``"- task kind: who"`` per entry; who is "Aedrova (main)" or a role's label.
+
+    A role counts only when the workspace has a Bud with it, so role entries say so."""
     return [
-        f"- {kind}: " + ("Aedrova (main)" if key == "main" else ROLES[key]["label"])
+        f"- {kind}: " + ("Aedrova (main)" if key == "main" else ROLES[key]["label"] + ON_TEAM_ONLY)
         for kind, key in (hand_to or {}).items()
         if key == "main" or key in ROLES
     ]
