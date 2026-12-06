@@ -329,3 +329,51 @@ def test_missing_parts_are_named_by_title_for_short_names_and_shared_buds(env):
     assert body.startswith("Here are the totals; also see the notes.")
     assert f"Al's part did not complete (failed): {second}" in body
     assert first not in body
+
+
+def test_part_sharing_its_parents_topic_is_not_a_duplicate(env):
+    task, model = start(env)  # the parent holds "pricing chart"
+    assert approve(env, task, model) == "waiting_for_children"
+    child, state = run_child(
+        env, assess("best_fit", "This is my part.", topic="Pricing chart"), finish("Prices found.")
+    )
+    assert state == "completed"
+    assert env.tasks.get(child["id"])["result"]["report"] == "Prices found."
+    assert entries(env, "duplicate_avoided") == []
+
+
+def test_part_sharing_a_siblings_topic_is_not_a_duplicate(env):
+    task, model = start(env)
+    assert approve(env, task, model) == "waiting_for_children"
+    sibling = env.tasks.lease("worker-sibling")
+    env.tasks.transition(sibling["id"], "running", worker_id="worker-sibling")
+    assert env.tasks.claim_topic(sibling["id"], "price data", worker_id="worker-sibling") is None
+    child, state = run_child(
+        env, assess("best_fit", "This is my part.", topic="price data"), finish("Chart drawn.")
+    )
+    assert child["parent_id"] == sibling["parent_id"] == task["id"]
+    assert state == "completed"
+    assert env.tasks.get(child["id"])["result"]["report"] == "Chart drawn."
+    assert entries(env, "duplicate_avoided") == []
+
+
+def test_part_on_an_unrelated_tasks_topic_points_to_it(env):
+    other = add_bud(env, "Ledger", "Finance · Track spending")
+    holder = env.tasks.create(
+        env.workspace,
+        other,
+        env.user,
+        "Track competitor discounts",
+        title="Discount tracking",
+        billing_workspace=env.workspace,
+    )
+    assert env.tasks.lease("worker-b")["id"] == holder["id"]
+    assert env.tasks.claim_topic(holder["id"], "discounts", worker_id="worker-b") is None
+    task, model = start(env)
+    assert approve(env, task, model) == "waiting_for_children"
+    child, state = run_child(env, assess("best_fit", "Mine.", topic="Discounts"))
+    assert state == "completed"
+    report = env.tasks.get(child["id"])["result"]["report"]
+    assert "Ledger is already working on this (Discount tracking)" in report
+    [avoided] = entries(env, "duplicate_avoided")
+    assert avoided["task"] == child["id"]
