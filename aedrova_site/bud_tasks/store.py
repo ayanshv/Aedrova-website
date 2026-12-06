@@ -308,6 +308,19 @@ class TaskStore:
             )
             return _task(row)
 
+    def by_run_key(self, run_key):
+        """The task made for a monitor run key, or None."""
+        with self.store.tx(write=False) as db:
+            row = (
+                db.execute(
+                    text(f"SELECT {TASK_COLUMNS} FROM bud_tasks WHERE run_key=:key"),
+                    {"key": run_key},
+                )
+                .mappings()
+                .first()
+            )
+        return _task(row) if row is not None else None
+
     def _insert(self, db, values, *, conflict=""):
         db.execute(
             text(

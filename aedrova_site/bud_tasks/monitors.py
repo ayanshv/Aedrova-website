@@ -5,7 +5,7 @@ import logging
 import time
 from uuid import uuid4
 
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 from sqlalchemy.exc import IntegrityError
 
 from aedrova_site.bud_tasks import schedule
@@ -57,7 +57,7 @@ SCHEMA = [
         created BIGINT NOT NULL, updated BIGINT NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS bud_monitor_runs (
         monitor_id TEXT NOT NULL, local_date TEXT NOT NULL, scheduled BIGINT NOT NULL,
-        created BIGINT NOT NULL, PRIMARY KEY (monitor_id, local_date))""",
+        created BIGINT NOT NULL, task_id TEXT, PRIMARY KEY (monitor_id, local_date))""",
     "CREATE INDEX IF NOT EXISTS bud_monitors_due ON bud_monitors(enabled,next_run)",
     "CREATE INDEX IF NOT EXISTS bud_monitors_owner ON bud_monitors(workspace,owner,created)",
 ]
@@ -142,6 +142,9 @@ class MonitorStore:
                 db.execute(text("SELECT pg_advisory_xact_lock(73114021)"))
             for statement in SCHEMA:
                 db.execute(text(statement))
+            runs = {column["name"] for column in inspect(db).get_columns("bud_monitor_runs")}
+            if "task_id" not in runs:  # the task a claimed run created, once it exists
+                db.execute(text("ALTER TABLE bud_monitor_runs ADD COLUMN task_id TEXT"))
             # Rows saved before the rule may repeat a (Bud, person): keep them all and skip the
             # index rather than delete anyone's daily update or fail startup.
             duplicates = db.execute(text(DUPLICATES)).scalar()
@@ -380,6 +383,20 @@ class MonitorStore:
             ).rowcount
         return inserted == 1
 
+    def open_claim(self, monitor_id, local_date):
+        """True when (monitor, local date) was claimed but no task was recorded for it, and the
+        monitor is still on: a worker died between claiming and creating the task."""
+        with self.store.tx(write=False) as db:
+            row = db.execute(
+                text(
+                    "SELECT 1 FROM bud_monitor_runs WHERE monitor_id=:m AND local_date=:d AND "
+                    "task_id IS NULL AND EXISTS (SELECT 1 FROM bud_monitors WHERE id=:m AND "
+                    "enabled=1 AND paused_reason IS NULL)"
+                ),
+                {"m": monitor_id, "d": local_date},
+            ).first()
+        return row is not None
+
     def advance(self, monitor_id, after, *, expected, status=None, local_date=None, task_id=None):
         """Move ``next_run`` past the run at ``expected`` (the next_run the caller acted on).
 
@@ -437,6 +454,14 @@ class MonitorStore:
                 ),
                 values,
             )
+            if task_id is not None:  # the claim now has its task: no one recreates it
+                db.execute(
+                    text(
+                        "UPDATE bud_monitor_runs SET task_id=:task WHERE monitor_id=:id AND "
+                        "local_date=:date AND task_id IS NULL"
+                    ),
+                    values,
+                )
             return self._get(db, monitor_id)
 
     def pause(self, monitor_id, reason):

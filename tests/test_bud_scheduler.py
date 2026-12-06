@@ -131,11 +131,13 @@ def test_two_workers_same_minute_one_task(world):
 
 
 def test_lost_claim_advancing_first_keeps_the_winners_record(world):
-    """The loser may advance before the winner; the winner's task is still recorded."""
+    """A claim with no task yet is finished by whoever sees it; the run key keeps one task."""
     monitor = world.monitor()
     world.monitors.claim_run(monitor["id"], "2026-12-04", RUN)  # another worker won the claim
-    assert world.scheduler().tick(RUN + 30) == 0
+    assert world.scheduler().tick(RUN + 30) == 1
     assert world.monitors.get(monitor["id"])["next_run"] == NEXT
+    (made,) = world.monitor_tasks()
+    # The claim's winner creating its task afterwards gets the same task back.
     task = world.tasks.create(
         world.workspace,
         world.dot,
@@ -146,9 +148,93 @@ def test_lost_claim_advancing_first_keeps_the_winners_record(world):
         billing_workspace=world.billing,
         run_key=f"{monitor['id']}:2026-12-04",
     )
+    assert task["id"] == made["id"]
     world.monitors.record_run(monitor["id"], "2026-12-04", status="created", task_id=task["id"])
     after = world.monitors.get(monitor["id"])
     assert after["last_task"] == task["id"] and after["last_status"] == "created"
+    assert len(world.monitor_tasks()) == 1
+
+
+class Crash(BaseException):
+    """The worker process dying: nothing after it runs, not even ``finally``."""
+
+
+def claim_task(world, monitor_id, date):
+    from sqlalchemy import text
+
+    with world.store.tx(write=False) as db:
+        return db.execute(
+            text("SELECT task_id FROM bud_monitor_runs WHERE monitor_id=:m AND local_date=:d"),
+            {"m": monitor_id, "d": date},
+        ).one()[0]
+
+
+def crash_after_claim(world, monkeypatch):
+    """Tick once and die between claim_run and create_task, before the monitor advances."""
+    monkeypatch.setattr(world.tasks, "create", lambda *a, **k: (_ for _ in ()).throw(Crash()))
+    monkeypatch.setattr(world.monitors, "advance", lambda *a, **k: (_ for _ in ()).throw(Crash()))
+    with pytest.raises(Crash):
+        world.scheduler().tick(RUN + 30)
+    monkeypatch.undo()
+
+
+def test_crash_after_claim_creates_the_task_on_the_next_tick(world, monkeypatch):
+    monitor = world.monitor()
+    crash_after_claim(world, monkeypatch)
+    assert world.monitor_tasks() == []
+    assert claim_task(world, monitor["id"], "2026-12-04") is None
+    assert world.monitors.get(monitor["id"])["next_run"] == RUN  # still due
+
+    assert world.scheduler().tick(RUN + 90) == 1
+
+    (task,) = world.monitor_tasks()
+    assert task["run_key"] == f"{monitor['id']}:2026-12-04"
+    assert claim_task(world, monitor["id"], "2026-12-04") == task["id"]
+    after = world.monitors.get(monitor["id"])
+    assert after["next_run"] == NEXT and after["last_task"] == task["id"]
+    assert world.scheduler().tick(RUN + 120) == 0
+    assert len(world.monitor_tasks()) == 1
+
+
+def test_recovering_a_claim_never_makes_a_second_task(world, monkeypatch):
+    monitor = world.monitor()
+    crash_after_claim(world, monkeypatch)
+    # Two workers read the still-due monitor in the same minute and both find the open claim.
+    due = world.monitors.due(RUN + 90)
+    original_due = world.monitors.due
+    world.monitors.due = lambda now, limit=20: [dict(m) for m in due]
+    try:
+        made = world.scheduler().tick(RUN + 90) + world.scheduler().tick(RUN + 90)
+    finally:
+        world.monitors.due = original_due
+    assert made == 1
+    (task,) = world.monitor_tasks()
+    assert claim_task(world, monitor["id"], "2026-12-04") == task["id"]
+    # A task that exists for the run key, but was never recorded on the claim, is not redone.
+    world.monitors.claim_run(monitor["id"], "2026-12-05", NEXT)
+    world.tasks.create(
+        world.workspace,
+        world.dot,
+        world.owner,
+        "Daily update: x",
+        title="Scout daily update",
+        origin="monitor",
+        billing_workspace=world.billing,
+        run_key=f"{monitor['id']}:2026-12-05",
+    )
+    assert world.scheduler().tick(NEXT + 30) == 0
+    assert len(world.monitor_tasks()) == 2
+
+
+def test_open_claim_past_the_window_is_skipped_not_run(world, monkeypatch):
+    monitor = world.monitor()
+    crash_after_claim(world, monkeypatch)
+    late = RUN + 7 * 3600
+    world.clock.now = late
+    assert world.scheduler().tick(late) == 0
+    assert world.monitor_tasks() == []
+    after = world.monitors.get(monitor["id"])
+    assert after["last_status"] == "skipped" and after["next_run"] == NEXT
 
 
 def test_creator_left_workspace_pauses_with_reason(world):

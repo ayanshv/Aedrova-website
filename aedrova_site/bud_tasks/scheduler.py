@@ -79,13 +79,19 @@ class Scheduler:
                     key=f"monitor-skipped:{monitor_id}:{local}",
                 )
                 return 0
-            if not self.monitors.claim_run(monitor_id, local, scheduled):
+            run_key = f"{monitor_id}:{local}"
+            if not self.monitors.claim_run(monitor_id, local, scheduled) and not (
+                # A claim with no task: its worker died before creating it. The run key keeps
+                # this to one task even if that worker is only slow.
+                self.monitors.open_claim(monitor_id, local)
+                and self.tasks.by_run_key(run_key) is None
+            ):
                 return 0  # another worker has this run, or the monitor was turned off
             if credential_rules(request_text(monitor).encode()):
                 self.monitors.pause(monitor_id, HAS_CREDENTIAL)
                 status = "paused"
                 return 0
-            task = create_task(self.tasks, monitor, bud, f"{monitor_id}:{local}")
+            task = create_task(self.tasks, monitor, bud, run_key)
             created = True
             # Recorded apart from advance: a worker that lost the claim may advance first.
             self.monitors.record_run(monitor_id, local, status="created", task_id=task["id"])
