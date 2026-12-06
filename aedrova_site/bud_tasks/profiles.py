@@ -6,6 +6,8 @@ marketing, finance, research and product. Unknown roles get a generic profile.
 role key, or to ``"main"`` (the Aedrova agent).
 """
 
+import unicodedata
+
 ALIASES = {"engineering": "builder", "navigator": "builder", "design": "designer"}
 
 ROLES = {
@@ -36,6 +38,7 @@ ROLES = {
     "designer": {
         "label": "Designer",
         "best_for": (
+            "design review",
             "review design files and pages",
             "comment on layout and wording",
             "check designs against what the team wants",
@@ -59,6 +62,7 @@ ROLES = {
     "marketing": {
         "label": "Marketing",
         "best_for": (
+            "campaigns and social posts",
             "plan campaigns and calendars",
             "write posts and ad copy",
             "plan audiences and launches",
@@ -165,6 +169,9 @@ GENERIC = {
 
 
 MAIN_AGENT = "Aedrova (main agent): builds and changes the project's code"
+UNKNOWN_LABEL = "Bud"
+NAME_LIMIT, LABEL_LIMIT = 60, 40
+FORGING = set("():<>")
 
 
 def _key(prefix):
@@ -193,11 +200,21 @@ def profile(bud_row):
     }
 
 
+def clean(value, limit):
+    """Untrusted text on one line, without characters that could forge roster structure."""
+    text = "".join(
+        " " if char in FORGING or unicodedata.category(char).startswith("C") else char
+        for char in str(value or "")
+    )
+    return " ".join(text.split())[:limit].strip()
+
+
 def _label(stored):
+    """The role's label and task kinds. An unknown role never shows its stored text."""
     prefix, _, _ = stored.partition(" · ")
     key = _key(prefix)
     if key is None:
-        return stored or "General", GENERIC["best_for"]
+        return UNKNOWN_LABEL, GENERIC["best_for"]
     return ROLES[key]["label"], ROLES[key]["best_for"]
 
 
@@ -209,7 +226,7 @@ def roster_text(team, me):
         if str(bud.get("id")) == mine:
             continue
         label, best_for = _label(str(bud.get("role") or "").strip())
-        name = str(bud.get("name") or "").strip() or "Unnamed Bud"
-        lines.append(f"{name} ({label}): " + ", ".join(best_for))
+        name = clean(bud.get("name"), NAME_LIMIT) or "Unnamed Bud"
+        lines.append(f"{name} ({clean(label, LABEL_LIMIT)}): " + ", ".join(best_for))
     lines.append(MAIN_AGENT)
     return "\n".join(lines)
