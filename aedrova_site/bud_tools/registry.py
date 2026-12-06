@@ -50,6 +50,7 @@ _TOOLS: dict[str, Tool] = {}
 # Providers whose write access comes from the app's configuration; their write tools are
 # offered only while the owner has enabled that access.
 WRITE_FLAGS = {
+    "buffer": "buffer_bud_writes",
     "figma": "figma_bud_writes",
     "github": "github_bud_writes",
     "notion": "notion_bud_writes",
@@ -88,7 +89,10 @@ def offered(tool, config):
 def actions(row, config=None):
     """ "none" without offered write tools, "reconnect" when their scopes were not granted.
 
-    Tools waiting on provider review are left out: reconnecting cannot unlock them."""
+    Tools waiting on provider review are left out: reconnecting cannot unlock them. While Bud
+    tasks are off nothing can act, so there is never anything to reconnect for."""
+    if not getattr(config, "bud_tasks_enabled", False):
+        return "none"
     writes = [
         t
         for t in _TOOLS.values()

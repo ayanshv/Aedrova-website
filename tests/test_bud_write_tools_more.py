@@ -434,7 +434,9 @@ def test_stripe_and_vercel_writes_follow_their_flags(provider, resource):
     off = grant(provider, resource, WRITE_SCOPE, Config())
     listed = {t.name for t, _ in toolset(off, dot, "u").available}
     assert not writes & listed and actions(off.row, off.dots.config) == "none"
-    on = grant(provider, resource, "", Config(**{provider + "_bud_writes": True}))
+    on = grant(
+        provider, resource, "", Config(**{provider + "_bud_writes": True}, bud_tasks_enabled=True)
+    )
     assert actions(on.row, on.dots.config) == "reconnect"
     on.row["scopes"] = WRITE_SCOPE
     assert writes <= {t.name for t, _ in toolset(on, dot, "u").available}
@@ -620,7 +622,7 @@ def test_figma_comments_follow_the_write_flag(oauth_system, enabled):  # noqa: F
     ]
     assert WRITE_SCOPE not in grantable_scopes(Config(figma_bud_writes=True), "figma")
 
-    config = Config(figma_bud_writes=enabled)
+    config = Config(figma_bud_writes=enabled, bud_tasks_enabled=True)
     existing = FakeConnections("figma", FILE, "file_content:read", config)
     result = toolset(existing, {"version": 1}, "u")
     listed = {t.name for t, _ in result.available} | {b["name"] for b in result.blocked}
@@ -782,3 +784,50 @@ def test_vercel_find_miss_returns_none():
     )
     with recorder.client() as client:
         assert redeploy.find(client, "t", PROJECT, KEY, {"deployment_id": "dpl_old"}) is None
+
+
+def test_buffer_writes_follow_their_flag_and_tasks_flag():
+    dot = {"version": 1}
+    writes = {t.name for t in tools() if t.provider == "buffer" and t.effect == "write"}
+    assert writes
+    scopes = " ".join(sorted(set().union(*(tool(w).scopes for w in writes))))
+    # An existing Buffer connection holding every write scope, with every flag off.
+    off = FakeConnections("buffer", "org-1", scopes, Config())
+    result = toolset(off, dot, "u")
+    assert not writes & (
+        {t.name for t, _ in result.available} | {b["name"] for b in result.blocked}
+    )
+    assert actions(off.row, off.dots.config) == "none"
+    # Buffer writes on but tasks off: still nothing to reconnect for.
+    writes_only = FakeConnections("buffer", "org-1", "", Config(buffer_bud_writes=True))
+    assert actions(writes_only.row, writes_only.dots.config) == "none"
+    on = FakeConnections(
+        "buffer", "org-1", "", Config(buffer_bud_writes=True, bud_tasks_enabled=True)
+    )
+    assert actions(on.row, on.dots.config) == "reconnect"
+    on.row["scopes"] = scopes
+    assert writes <= {t.name for t, _ in toolset(on, dot, "u").available}
+    assert actions(on.row, on.dots.config) == "ready"
+
+
+def test_buffer_write_flag_loads_from_the_environment(monkeypatch):
+    monkeypatch.setenv("AEDROVA_BUFFER_BUD_WRITES", "true")
+    assert Config.load().buffer_bud_writes is True
+    monkeypatch.delenv("AEDROVA_BUFFER_BUD_WRITES")
+    assert Config.load().buffer_bud_writes is False
+
+
+@pytest.mark.parametrize("provider,resource", [("stripe", ACCOUNT), ("figma", FILE)])
+def test_actions_are_none_while_tasks_are_off(provider, resource):
+    scopes = " ".join(
+        sorted(
+            set().union(
+                *(t.scopes for t in tools() if t.provider == provider and t.effect == "write")
+            )
+        )
+    )
+    flag = {provider + "_bud_writes": True}
+    off = grant(provider, resource, scopes, Config(**flag))
+    assert actions(off.row, off.dots.config) == "none"
+    on = grant(provider, resource, scopes, Config(**flag, bud_tasks_enabled=True))
+    assert actions(on.row, on.dots.config) == "ready"

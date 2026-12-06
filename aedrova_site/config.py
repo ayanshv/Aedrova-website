@@ -57,6 +57,7 @@ class Config:
     tiktok_bud_client_secret: str = field(default="", repr=False)
     buffer_bud_client_id: str = ""
     buffer_bud_client_secret: str = field(default="", repr=False)
+    buffer_bud_writes: bool = False
     social_publishing_enabled: bool = False
     notion_bud_client_id: str = ""
     notion_bud_client_secret: str = field(default="", repr=False)
