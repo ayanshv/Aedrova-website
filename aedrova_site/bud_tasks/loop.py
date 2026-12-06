@@ -172,9 +172,15 @@ def _ref(result):
     return None
 
 
+def _inert(text):
+    """Angle brackets swapped for look-alikes, so stored text cannot close or open a section."""
+    return str(text).replace("<", "‹").replace(">", "›")
+
+
 def _short(value, limit=300):
+    """One line of untrusted text for the model, at most ``limit`` characters, made inert."""
     text = value if isinstance(value, str) else json.dumps(value, default=str)
-    text = " ".join(text.split())
+    text = _inert(" ".join(text.split()))
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
@@ -391,7 +397,11 @@ class _Run:
         lines = []
         for row in [r for r in rows if r.get("task") != self.id][:5]:
             day = time.strftime("%Y-%m-%d", time.gmtime(row["created"]))
-            refs = " (" + ", ".join(row["refs"][:3]) + ")" if row["refs"] else ""
+            refs = (
+                " (" + ", ".join(_short(ref) for ref in row["refs"][:3]) + ")"
+                if row["refs"]
+                else ""
+            )
             lines.append(f"- {day}: {_short(row['summary'])}{refs}")
         words = set(search_words(query))
         open_tasks = [
@@ -449,7 +459,8 @@ class _Run:
             return "Nothing related found."
         return UNTRUSTED + "\n".join(
             f"- {time.strftime('%Y-%m-%d', time.gmtime(r['created']))} {r['kind']}: "
-            f"{_short(r['summary'])}" + (" (" + ", ".join(r["refs"][:3]) + ")" if r["refs"] else "")
+            f"{_short(r['summary'])}"
+            + (" (" + ", ".join(_short(ref) for ref in r["refs"][:3]) + ")" if r["refs"] else "")
             for r in rows
         )
 
