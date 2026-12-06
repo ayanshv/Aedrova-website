@@ -1,0 +1,308 @@
+"""Durable Bud monitors: daily updates with a schedule, and one claimed run per local date."""
+
+import json
+import time
+from uuid import uuid4
+
+from sqlalchemy import text
+
+from aedrova_site.bud_tasks import schedule
+from aedrova_site.credential_patterns import credential_rules
+from aedrova_site.store import Denied
+
+GOALS_LIMIT = 500
+MAX_SOURCES = 8
+PROVIDER_LIMIT = 40
+RESOURCE_LIMIT = 200
+REASON_LIMIT = 300
+STATUS_LIMIT = 40
+EDITABLE = ("goals", "sources", "local_time", "tz", "days")
+SCHEDULE_FIELDS = ("local_time", "tz", "days")
+
+SCHEMA = [
+    """CREATE TABLE IF NOT EXISTS bud_monitors (
+        id TEXT PRIMARY KEY, workspace TEXT NOT NULL, dot TEXT NOT NULL, owner TEXT NOT NULL,
+        goals TEXT NOT NULL, sources TEXT NOT NULL, days TEXT NOT NULL,
+        local_time TEXT NOT NULL, tz TEXT NOT NULL, enabled INTEGER NOT NULL DEFAULT 1,
+        next_run BIGINT NOT NULL, last_local_date TEXT, last_task TEXT, last_status TEXT,
+        paused_reason TEXT, billing_workspace TEXT NOT NULL,
+        created BIGINT NOT NULL, updated BIGINT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS bud_monitor_runs (
+        monitor_id TEXT NOT NULL, local_date TEXT NOT NULL, scheduled BIGINT NOT NULL,
+        created BIGINT NOT NULL, PRIMARY KEY (monitor_id, local_date))""",
+    "CREATE INDEX IF NOT EXISTS bud_monitors_due ON bud_monitors(enabled,next_run)",
+    "CREATE INDEX IF NOT EXISTS bud_monitors_owner ON bud_monitors(workspace,owner,created)",
+]
+COLUMNS = (
+    "id, workspace, dot, owner, goals, sources, days, local_time, tz, enabled, next_run, "
+    "last_local_date, last_task, last_status, paused_reason, billing_workspace, created, updated"
+)
+
+
+def _goals(goals):
+    if not isinstance(goals, str) or not goals.strip():
+        raise ValueError("Say what the daily update should cover.")
+    goals = goals.strip()
+    if len(goals) > GOALS_LIMIT:
+        raise ValueError(f"Keep the goals under {GOALS_LIMIT} characters.")
+    return goals
+
+
+def _sources(sources):
+    """Shape-only check; the API checks sources against the caller's live connections."""
+    if not isinstance(sources, list):
+        raise ValueError("Sources must be a list.")
+    if len(sources) > MAX_SOURCES:
+        raise ValueError(f"Choose up to {MAX_SOURCES} sources.")
+    cleaned, seen = [], set()
+    for source in sources:
+        if not isinstance(source, dict) or set(source) != {"provider", "resource"}:
+            raise ValueError("Each source has only a provider and a resource.")
+        provider, resource = source["provider"], source["resource"]
+        if not isinstance(provider, str) or not provider or len(provider) > PROVIDER_LIMIT:
+            raise ValueError("Each source needs a provider.")
+        if not isinstance(resource, str) or not resource or len(resource) > RESOURCE_LIMIT:
+            raise ValueError("Each source needs a resource.")
+        if (provider, resource) in seen:
+            raise ValueError("Each source can be chosen once.")
+        seen.add((provider, resource))
+        cleaned.append({"provider": provider, "resource": resource})
+    return cleaned
+
+
+def _check(field, value):
+    """The validated value of an editable field, or ValueError."""
+    if field == "goals":
+        return _goals(value)
+    if field == "sources":
+        return _sources(value)
+    if field == "local_time":
+        schedule.parse_time(value)
+        return value
+    if field == "tz":
+        schedule.zone(value)
+        return value
+    if field == "days":
+        return schedule.check_days(value)
+    raise ValueError(f"A monitor has no field {field}.")
+
+
+def _refuse_credentials(goals, sources):
+    data = json.dumps({"goals": goals, "sources": sources}, ensure_ascii=False)
+    if credential_rules(data.encode()):
+        raise Denied("Monitor goals and sources cannot contain credentials.")
+
+
+def _monitor(row):
+    monitor = dict(row)
+    monitor["sources"] = json.loads(monitor["sources"])
+    monitor["enabled"] = bool(monitor["enabled"])
+    return monitor
+
+
+def _short(value, limit, name):
+    if value is not None and (not isinstance(value, str) or len(value) > limit):
+        raise ValueError(f"A monitor's {name} is too long.")
+    return value
+
+
+class MonitorStore:
+    def __init__(self, store, *, clock=time.time):
+        self.store, self.clock = store, clock
+        with store.tx() as db:
+            if self.postgres:
+                db.execute(text("SELECT pg_advisory_xact_lock(73114021)"))
+            for statement in SCHEMA:
+                db.execute(text(statement))
+
+    @property
+    def postgres(self):
+        return self.store.engine.dialect.name == "postgresql"
+
+    def now(self):
+        return int(self.clock())
+
+    def _next(self, monitor, after):
+        run = schedule.next_run(monitor["local_time"], monitor["tz"], monitor["days"], after)
+        return int(run.timestamp())
+
+    def _get(self, db, monitor_id, *, lock=False):
+        suffix = " FOR UPDATE" if lock and self.postgres else ""
+        row = (
+            db.execute(
+                text(f"SELECT {COLUMNS} FROM bud_monitors WHERE id=:id" + suffix),
+                {"id": monitor_id},
+            )
+            .mappings()
+            .first()
+        )
+        if row is None:
+            raise LookupError("That daily update no longer exists.")
+        return _monitor(row)
+
+    def _owned(self, db, monitor_id, user, is_admin):
+        monitor = self._get(db, monitor_id, lock=True)
+        if monitor["owner"] != user and not is_admin:
+            raise Denied("Only the person who set up this daily update can change it.")
+        return monitor
+
+    def _set(self, db, monitor_id, **fields):
+        values = {"id": monitor_id, "updated": self.now(), **fields}
+        assignments = ", ".join(f"{key}=:{key}" for key in values if key != "id")
+        db.execute(text(f"UPDATE bud_monitors SET {assignments} WHERE id=:id"), values)
+        return self._get(db, monitor_id)
+
+    def create(
+        self,
+        workspace,
+        dot,
+        owner,
+        goals,
+        sources,
+        local_time,
+        tz,
+        days="daily",
+        *,
+        billing_workspace,
+    ):
+        """A new enabled monitor; ``billing_workspace`` pays for its background runs."""
+        fields = {
+            field: _check(field, value)
+            for field, value in zip(EDITABLE, (goals, sources, local_time, tz, days), strict=True)
+        }
+        _refuse_credentials(fields["goals"], fields["sources"])
+        now = self.now()
+        values = dict(
+            id=str(uuid4()),
+            workspace=workspace,
+            dot=dot,
+            owner=owner,
+            billing_workspace=billing_workspace,
+            **fields,
+            next_run=self._next(fields, now),
+            created=now,
+            updated=now,
+        )
+        values["sources"] = json.dumps(fields["sources"], ensure_ascii=False)
+        with self.store.tx() as db:
+            db.execute(
+                text(
+                    "INSERT INTO bud_monitors (id, workspace, dot, owner, goals, sources, days, "
+                    "local_time, tz, enabled, next_run, billing_workspace, created, updated) "
+                    "VALUES (:id, :workspace, :dot, :owner, :goals, :sources, :days, "
+                    ":local_time, :tz, 1, :next_run, :billing_workspace, :created, :updated)"
+                ),
+                values,
+            )
+            return self._get(db, values["id"])
+
+    def get(self, monitor_id):
+        with self.store.tx(write=False) as db:
+            return self._get(db, monitor_id)
+
+    def listing(self, workspace, user, *, everyone=False, dot=None, limit=50):
+        """The user's monitors in a workspace, or every one there when ``everyone`` (admins)."""
+        query = f"SELECT {COLUMNS} FROM bud_monitors WHERE workspace=:w"
+        params = {"w": workspace, "limit": max(1, min(int(limit), 200))}
+        if not everyone:
+            query += " AND owner=:u"
+            params["u"] = user
+        if dot is not None:
+            query += " AND dot=:dot"
+            params["dot"] = dot
+        query += " ORDER BY created DESC, id LIMIT :limit"
+        with self.store.tx(write=False) as db:
+            return [_monitor(row) for row in db.execute(text(query), params).mappings()]
+
+    def update(self, monitor_id, user, *, is_admin=False, **fields):
+        """Change goals, sources, local_time, tz or days.
+
+        A schedule change recomputes ``next_run`` from now; other changes keep it."""
+        checked = {field: _check(field, value) for field, value in fields.items()}
+        with self.store.tx() as db:
+            monitor = self._owned(db, monitor_id, user, is_admin)
+            merged = {**monitor, **checked}
+            _refuse_credentials(merged["goals"], merged["sources"])
+            if not checked:
+                return monitor
+            if "sources" in checked:
+                checked["sources"] = json.dumps(checked["sources"], ensure_ascii=False)
+            if any(merged[f] != monitor[f] for f in SCHEDULE_FIELDS):
+                checked["next_run"] = self._next(merged, self.now())
+            return self._set(db, monitor_id, **checked)
+
+    def set_enabled(self, monitor_id, user, enabled, *, is_admin=False):
+        """Turn a monitor off, or back on: that clears any pause and schedules from now."""
+        with self.store.tx() as db:
+            monitor = self._owned(db, monitor_id, user, is_admin)
+            if not enabled:
+                return self._set(db, monitor_id, enabled=0)
+            return self._set(
+                db,
+                monitor_id,
+                enabled=1,
+                paused_reason=None,
+                next_run=self._next(monitor, self.now()),
+            )
+
+    def delete(self, monitor_id, user, *, is_admin=False):
+        """Remove the monitor and its run claims; returns it so callers can cancel its tasks."""
+        with self.store.tx() as db:
+            monitor = self._owned(db, monitor_id, user, is_admin)
+            db.execute(
+                text("DELETE FROM bud_monitor_runs WHERE monitor_id=:id"), {"id": monitor_id}
+            )
+            db.execute(text("DELETE FROM bud_monitors WHERE id=:id"), {"id": monitor_id})
+            return monitor
+
+    def due(self, now, limit=20):
+        """Enabled, unpaused monitors whose next run is at or before ``now``, oldest first."""
+        now = int(schedule.as_utc(now).timestamp())
+        with self.store.tx(write=False) as db:
+            rows = db.execute(
+                text(
+                    f"SELECT {COLUMNS} FROM bud_monitors WHERE enabled=1 AND paused_reason IS "
+                    "NULL AND next_run<=:now ORDER BY next_run, id LIMIT :limit"
+                ),
+                {"now": now, "limit": max(1, min(int(limit), 200))},
+            ).mappings()
+            return [_monitor(row) for row in rows]
+
+    def claim_run(self, monitor_id, local_date, scheduled_utc):
+        """True for the one caller that claims (monitor, local date); False for everyone else."""
+        scheduled = int(schedule.as_utc(scheduled_utc).timestamp())
+        with self.store.tx() as db:
+            inserted = db.execute(
+                text(
+                    "INSERT INTO bud_monitor_runs (monitor_id, local_date, scheduled, created) "
+                    "VALUES (:m, :d, :s, :now) ON CONFLICT (monitor_id, local_date) DO NOTHING"
+                ),
+                {"m": monitor_id, "d": local_date, "s": scheduled, "now": self.now()},
+            ).rowcount
+        return inserted == 1
+
+    def advance(self, monitor_id, after, *, status=None, local_date=None, task_id=None):
+        """Schedule the next run strictly after both ``after`` and the current next run.
+
+        ``status``, ``local_date`` and ``task_id`` record the run just handled, when given."""
+        after = int(schedule.as_utc(after).timestamp())
+        fields = {}
+        if status is not None:
+            fields["last_status"] = _short(status, STATUS_LIMIT, "status")
+        if local_date is not None:
+            fields["last_local_date"] = _short(local_date, 10, "date")
+        if task_id is not None:
+            fields["last_task"] = task_id
+        with self.store.tx() as db:
+            monitor = self._get(db, monitor_id, lock=True)
+            fields["next_run"] = self._next(monitor, max(after, monitor["next_run"]))
+            return self._set(db, monitor_id, **fields)
+
+    def pause(self, monitor_id, reason):
+        """Stop runs with a plain reason the owner sees; turning it back on clears it."""
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("A pause needs a reason.")
+        reason = _short(reason.strip(), REASON_LIMIT, "reason")
+        with self.store.tx() as db:
+            self._get(db, monitor_id, lock=True)
+            return self._set(db, monitor_id, paused_reason=reason)

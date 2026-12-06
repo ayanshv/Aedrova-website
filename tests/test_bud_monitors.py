@@ -1,0 +1,243 @@
+import threading
+from datetime import UTC, datetime
+from uuid import uuid4
+
+import pytest
+from cryptography.fernet import Fernet
+from sqlalchemy import text
+
+from aedrova_site.bud_tasks.monitors import MonitorStore
+from aedrova_site.store import Denied, Store
+
+UTC = UTC
+NOW = datetime(2026, 12, 4, 12, tzinfo=UTC).timestamp()  # Friday 04:00 in Los Angeles
+
+
+class Clock:
+    def __init__(self, now=NOW):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+
+@pytest.fixture
+def monitors(tmp_path):
+    store = Store(f"sqlite:///{tmp_path / 'monitors.db'}", Fernet.generate_key().decode())
+    clock = Clock()
+    monitor_store = MonitorStore(store, clock=clock)
+    monitor_store.clock_ref = clock
+    return monitor_store
+
+
+def epoch(*parts):
+    return int(datetime(*parts, tzinfo=UTC).timestamp())
+
+
+def new_monitor(monitors, owner=None, workspace=None, **overrides):
+    workspace = workspace or str(uuid4())
+    values = dict(
+        goals="Open pull requests and failing builds",
+        sources=[{"provider": "github", "resource": "aedrova/site"}],
+        local_time="09:00",
+        tz="America/Los_Angeles",
+        days="daily",
+    )
+    values.update(overrides)
+    return monitors.create(
+        workspace,
+        str(uuid4()),
+        owner or str(uuid4()),
+        values.pop("goals"),
+        values.pop("sources"),
+        values.pop("local_time"),
+        values.pop("tz"),
+        values.pop("days"),
+        billing_workspace=workspace,
+    )
+
+
+def test_create_stores_schedule_and_lists_for_owner(monitors):
+    workspace, owner, other = str(uuid4()), str(uuid4()), str(uuid4())
+    monitor = new_monitor(monitors, owner=owner, workspace=workspace)
+    assert monitor["enabled"] is True
+    assert monitor["paused_reason"] is None
+    assert monitor["billing_workspace"] == workspace
+    assert monitor["sources"] == [{"provider": "github", "resource": "aedrova/site"}]
+    assert monitor["next_run"] == epoch(2026, 12, 4, 17)  # 09:00 PST
+    assert monitor["created"] == monitor["updated"] == int(NOW)
+    assert monitors.get(monitor["id"]) == monitor
+    new_monitor(monitors, owner=other, workspace=workspace)
+    assert [m["id"] for m in monitors.listing(workspace, owner)] == [monitor["id"]]
+    assert len(monitors.listing(workspace, owner, everyone=True)) == 2
+    with pytest.raises(LookupError):
+        monitors.get(str(uuid4()))
+
+
+def test_changing_timezone_recomputes_next_run(monitors):
+    owner = str(uuid4())
+    monitor = new_monitor(monitors, owner=owner)
+    changed = monitors.update(monitor["id"], owner, tz="Asia/Kolkata")
+    assert changed["tz"] == "Asia/Kolkata"
+    assert changed["next_run"] == epoch(2026, 12, 5, 3, 30)  # 09:00 IST on the 5th
+    changed = monitors.update(monitor["id"], owner, local_time="18:00", days="weekdays")
+    assert changed["next_run"] == epoch(2026, 12, 4, 12, 30)  # 18:00 IST, Friday
+    # Changing only the goals keeps the run that is already scheduled.
+    kept = monitors.update(monitor["id"], owner, goals="Just the failing builds")
+    assert kept["next_run"] == changed["next_run"]
+    assert kept["goals"] == "Just the failing builds"
+    with pytest.raises(ValueError):
+        monitors.update(monitor["id"], owner, tz="Mars/Olympus")
+    with pytest.raises(ValueError):
+        monitors.update(monitor["id"], owner, owner_id="someone")
+    assert monitors.get(monitor["id"])["tz"] == "Asia/Kolkata"
+
+
+def test_create_validates_fields(monitors):
+    with pytest.raises(ValueError):
+        new_monitor(monitors, goals="   ")
+    with pytest.raises(ValueError):
+        new_monitor(monitors, goals="x" * 501)
+    new_monitor(monitors, goals="x" * 500)
+    with pytest.raises(ValueError):
+        new_monitor(monitors, local_time="25:00")
+    with pytest.raises(ValueError):
+        new_monitor(monitors, tz="Mars/Olympus")
+    with pytest.raises(ValueError):
+        new_monitor(monitors, days="sometimes")
+    source = {"provider": "github", "resource": "a/b"}
+    for sources in (
+        "github",
+        [source] * 2,  # duplicate
+        [{"provider": "github", "resource": f"a/{n}"} for n in range(9)],
+        [{"provider": "github"}],
+        [{"provider": "github", "resource": "a/b", "token": "x"}],
+        [{"provider": "", "resource": "a/b"}],
+        [{"provider": "github", "resource": 7}],
+        [{"provider": "github", "resource": "r" * 201}],
+        ["github"],
+    ):
+        with pytest.raises(ValueError):
+            new_monitor(monitors, sources=sources)
+    assert new_monitor(monitors, sources=[])["sources"] == []
+    eight = [{"provider": "github", "resource": f"a/{n}"} for n in range(8)]
+    assert new_monitor(monitors, sources=eight)["sources"] == eight
+
+
+def test_goals_reject_credentials(monitors):
+    secret = "ghp_" + "a" * 36
+    with pytest.raises(Denied):
+        new_monitor(monitors, goals=f"Check the repo with {secret}")
+    with pytest.raises(Denied):
+        new_monitor(monitors, sources=[{"provider": "github", "resource": secret}])
+    owner = str(uuid4())
+    monitor = new_monitor(monitors, owner=owner)
+    with pytest.raises(Denied):
+        monitors.update(monitor["id"], owner, goals=f"Use {secret}")
+    assert monitors.get(monitor["id"])["goals"] == "Open pull requests and failing builds"
+
+
+def test_only_owner_or_admin_can_change(monitors):
+    owner, stranger, admin = str(uuid4()), str(uuid4()), str(uuid4())
+    monitor = new_monitor(monitors, owner=owner)
+    with pytest.raises(Denied):
+        monitors.update(monitor["id"], stranger, goals="Mine now")
+    with pytest.raises(Denied):
+        monitors.set_enabled(monitor["id"], stranger, False)
+    with pytest.raises(Denied):
+        monitors.delete(monitor["id"], stranger)
+    assert monitors.get(monitor["id"])["goals"] == "Open pull requests and failing builds"
+    assert monitors.update(monitor["id"], admin, goals="Admin edit", is_admin=True)["goals"] == (
+        "Admin edit"
+    )
+    assert monitors.set_enabled(monitor["id"], admin, False, is_admin=True)["enabled"] is False
+    assert monitors.set_enabled(monitor["id"], owner, True)["enabled"] is True
+    deleted = monitors.delete(monitor["id"], admin, is_admin=True)
+    assert deleted["id"] == monitor["id"]
+    with pytest.raises(LookupError):
+        monitors.get(monitor["id"])
+    with pytest.raises(LookupError):
+        monitors.delete(monitor["id"], owner)
+
+
+def test_due_returns_only_enabled_unpaused_monitors(monitors):
+    owner = str(uuid4())
+    due = new_monitor(monitors, owner=owner)
+    disabled = new_monitor(monitors, owner=owner)
+    paused = new_monitor(monitors, owner=owner)
+    later = new_monitor(monitors, owner=owner, local_time="10:00")
+    monitors.set_enabled(disabled["id"], owner, False)
+    monitors.pause(paused["id"], "The person who set this up left the workspace.")
+    assert monitors.get(paused["id"])["paused_reason"] == (
+        "The person who set this up left the workspace."
+    )
+    run_at = epoch(2026, 12, 4, 17)
+    assert monitors.due(run_at - 1) == []
+    assert [m["id"] for m in monitors.due(run_at)] == [due["id"]]
+    assert {m["id"] for m in monitors.due(epoch(2026, 12, 4, 18))} == {due["id"], later["id"]}
+    assert len(monitors.due(epoch(2026, 12, 4, 18), limit=1)) == 1
+    # Turning a paused monitor back on clears the reason and schedules from now.
+    monitors.clock_ref.now = epoch(2026, 12, 4, 20)
+    resumed = monitors.set_enabled(paused["id"], owner, True)
+    assert resumed["paused_reason"] is None
+    assert resumed["next_run"] == epoch(2026, 12, 5, 17)
+
+
+def test_advance_moves_past_the_claimed_run_and_records_status(monitors):
+    monitor = new_monitor(monitors)
+    scheduled = monitor["next_run"]
+    task_id = str(uuid4())
+    advanced = monitors.advance(
+        monitor["id"], scheduled + 60, status="started", local_date="2026-12-04", task_id=task_id
+    )
+    assert advanced["next_run"] == epoch(2026, 12, 5, 17)
+    assert advanced["last_status"] == "started"
+    assert advanced["last_local_date"] == "2026-12-04"
+    assert advanced["last_task"] == task_id
+    # An ``after`` earlier than the scheduled run still moves past it.
+    again = monitors.advance(monitor["id"], scheduled)
+    assert again["next_run"] == epoch(2026, 12, 6, 17)
+    assert again["last_status"] == "started"
+    with pytest.raises(LookupError):
+        monitors.advance(str(uuid4()), scheduled)
+    with pytest.raises(LookupError):
+        monitors.pause(str(uuid4()), "Gone")
+
+
+def test_claim_run_is_exclusive_per_local_date(monitors):
+    monitor = new_monitor(monitors)
+    other = new_monitor(monitors)
+    scheduled = monitor["next_run"]
+    assert monitors.claim_run(monitor["id"], "2026-12-04", scheduled) is True
+    assert monitors.claim_run(monitor["id"], "2026-12-04", scheduled) is False
+    assert monitors.claim_run(monitor["id"], "2026-12-04", scheduled + 3600) is False
+    assert monitors.claim_run(monitor["id"], "2026-12-05", scheduled + 86400) is True
+    assert monitors.claim_run(other["id"], "2026-12-04", scheduled) is True
+
+
+def test_claim_run_races_have_one_winner(monitors):
+    monitor = new_monitor(monitors)
+    results, barrier = [], threading.Barrier(6)
+
+    def claim():
+        barrier.wait()
+        results.append(monitors.claim_run(monitor["id"], "2026-12-04", monitor["next_run"]))
+
+    threads = [threading.Thread(target=claim) for _ in range(6)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert sorted(results) == [False] * 5 + [True]
+
+
+def test_delete_removes_its_runs(monitors):
+    owner = str(uuid4())
+    monitor = new_monitor(monitors, owner=owner)
+    assert monitors.claim_run(monitor["id"], "2026-12-04", monitor["next_run"])
+    monitors.delete(monitor["id"], owner)
+    with monitors.store.tx(write=False) as db:
+        left = db.execute(
+            text("SELECT COUNT(*) FROM bud_monitor_runs WHERE monitor_id=:m"), {"m": monitor["id"]}
+        ).scalar()
+    assert left == 0
