@@ -127,10 +127,11 @@ class BudModel:
         amount = math.ceil(
             (input_bound * model["input_rate"] + output * model["output_rate"]) / 1_000_000
         )
-        if (
-            self.store.run_spend([*previous, run["id"]]) + amount
-            > self.config.bud_task_budget_microusd
-        ):
+        limit = self.config.bud_task_budget_microusd
+        if task.get("parent_id"):
+            # A delegated part gets half a task's limit, so a split cannot multiply the spend.
+            limit //= 2
+        if self.store.run_spend([*previous, run["id"]]) + amount > limit:
             raise Denied("This task reached its AI spending limit. Start a smaller task.")
         if seq is None:
             # Each call on the run gets a fresh fingerprint, so a retry after a failure is a
