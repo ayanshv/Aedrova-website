@@ -446,6 +446,10 @@ def create_app(config=None):
     def public_faq(request: Request):
         return page(request, "faq", "Aedrova FAQ")
 
+    @app.get("/alternatives/slack-and-teams")
+    def slack_teams_alternative(request: Request):
+        return page(request, "alternative-slack-teams", "Slack and Microsoft Teams alternative")
+
     @app.get("/about")
     def public_about(request: Request):
         return page(request, "about", "About Aedrova")

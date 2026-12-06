@@ -244,3 +244,15 @@ def test_llms_txt_is_public_and_points_to_public_pages(public_client):
     assert response.text.startswith("# Aedrova")
     assert "https://aedrova.com/product" in response.text
     assert "/account" not in response.text
+
+
+def test_slack_teams_alternative_page_is_public_honest_and_listed(public_client):
+    path = "/alternatives/slack-and-teams"
+    response = public_client.get(path)
+    assert response.status_code == 200
+    assert "index, follow" in response.text
+    assert "not affiliated" in response.text
+    assert "<loc>https://aedrova.com" + path + "</loc>" in public_client.get("/sitemap.xml").text
+    assert path in public_client.get("/llms.txt").text
+    assert f'href="{path}"' in public_client.get("/").text
+    assert "Slack" in public_client.get("/faq").text
