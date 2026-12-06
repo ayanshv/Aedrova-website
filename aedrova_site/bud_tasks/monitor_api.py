@@ -144,7 +144,8 @@ def install(app, service, store, identity, signed_in, is_admin):
         except LookupError:
             return None
 
-    def view(monitor, availability):
+    def view(monitor, availability, caller):
+        """The monitor as the caller sees it; `mine` is False for an admin viewing a teammate's."""
         sources = [
             {
                 **source,
@@ -168,6 +169,9 @@ def install(app, service, store, identity, signed_in, is_admin):
             "last_status": monitor["last_status"],
             "last_task_state": last_task_state(monitor),
             "paused_reason": monitor["paused_reason"],
+            "owner": monitor["owner"],
+            "mine": monitor["owner"] == caller,
+            "last_local_date": monitor["last_local_date"],
         }
 
     def check_sources(monitor, sources, earlier=()):
@@ -231,7 +235,7 @@ def install(app, service, store, identity, signed_in, is_admin):
             raise
         except ValueError as error:
             return _invalid(error)
-        return {"monitor": view(monitor, Availability())}
+        return {"monitor": view(monitor, Availability(), user)}
 
     @app.get("/api/buds/monitors")
     def listing(request: Request, workspace: UUID, dot: UUID | None = None):
@@ -245,7 +249,7 @@ def install(app, service, store, identity, signed_in, is_admin):
             dot=str(dot) if dot else None,
         )
         availability = Availability()
-        return {"items": [view(row, availability) for row in rows]}
+        return {"items": [view(row, availability, user) for row in rows]}
 
     @app.patch("/api/buds/monitors/{monitor_id}")
     def edit(request: Request, monitor_id: UUID, body: MonitorPatch):
@@ -270,7 +274,7 @@ def install(app, service, store, identity, signed_in, is_admin):
             raise
         except ValueError as error:
             return _invalid(error)
-        return {"monitor": view(monitor, Availability())}
+        return {"monitor": view(monitor, Availability(), user)}
 
     @app.delete("/api/buds/monitors/{monitor_id}")
     def delete(request: Request, monitor_id: UUID):
@@ -310,6 +314,6 @@ def install(app, service, store, identity, signed_in, is_admin):
             service.tasks, monitor, bud, f"{monitor['id']}:manual:{int(time.time())}"
         )
         return {
-            "monitor": view(monitor, Availability()),
+            "monitor": view(monitor, Availability(), user),
             "task": _task_view(task, _Team(service.authority, monitor["workspace"])),
         }

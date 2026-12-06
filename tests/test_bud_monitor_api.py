@@ -105,7 +105,12 @@ def test_create_validates_time_tz_sources(env):
         "last_status",
         "last_task_state",
         "paused_reason",
+        "owner",
+        "mine",
+        "last_local_date",
     }
+    assert monitor["owner"] == e.owner and monitor["mine"] is True
+    assert monitor["last_local_date"] is None
     assert monitor["dot"] == e.dot and monitor["enabled"] is True
     assert monitor["sources"] == [
         {"provider": "github", "resource": REPO, "available": True, "reason": None, "fix": None}
@@ -384,3 +389,20 @@ def test_goals_credentials_rejected(env):
     patch = call(e, "PATCH", f"/api/buds/monitors/{monitor['id']}", e.owner, json={"goals": secret})
     assert patch.status_code == 403
     assert e.monitors.get(monitor["id"])["goals"] == "Open pull requests and failing builds"
+
+
+def test_view_says_whose_daily_update_it_is_and_when_it_last_ran(env):
+    e = env
+    mine = made(e)
+    theirs = made(e, e.member)
+    e.monitors.record_run(mine["id"], "2026-12-06", status="created")
+    [own] = listing(e, e.owner)
+    assert own["owner"] == e.owner and own["mine"] is True
+    assert own["last_local_date"] == "2026-12-06"
+    seen = {m["id"]: m for m in listing(e, e.admin)}
+    assert seen[mine["id"]]["mine"] is False and seen[mine["id"]]["owner"] == e.owner
+    assert seen[theirs["id"]]["mine"] is False and seen[theirs["id"]]["owner"] == e.member
+    off = call(e, "PATCH", f"/api/buds/monitors/{theirs['id']}", e.admin, json={"enabled": False})
+    assert off.json()["monitor"]["mine"] is False
+    [member_own] = listing(e, e.member)
+    assert member_own["mine"] is True and member_own["last_local_date"] is None
