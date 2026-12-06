@@ -23,6 +23,8 @@ STATES = (
     "cancelled",
 )
 TERMINAL = ("completed", "failed", "cancelled")
+# Ended for delegation and topics: nothing moves a blocked task on by itself.
+SETTLED = TERMINAL + ("blocked",)
 LEASABLE = ("assigned", "planning", "running")
 # A question whose task ended in one of these was never answered, so it may be asked again.
 REASKABLE = ("failed", "cancelled", "blocked")
@@ -86,9 +88,11 @@ SCHEMA = [
 # Run after the columns they index exist.
 INDEXES = [
     "CREATE INDEX IF NOT EXISTS bud_tasks_parent ON bud_tasks(parent_id)",
-    # One open task per topic in a workspace; a task that ended releases its topic.
-    "CREATE UNIQUE INDEX IF NOT EXISTS bud_tasks_open_topic ON bud_tasks(workspace,topic) "
-    "WHERE topic IS NOT NULL AND state NOT IN ('completed','failed','cancelled')",
+    # Replaced by bud_tasks_open_topic2, whose predicate also releases blocked tasks' topics.
+    "DROP INDEX IF EXISTS bud_tasks_open_topic",
+    # One open task per topic in a workspace; a task that ended or is blocked releases it.
+    "CREATE UNIQUE INDEX IF NOT EXISTS bud_tasks_open_topic2 ON bud_tasks(workspace,topic) "
+    "WHERE topic IS NOT NULL AND state NOT IN ('completed','failed','cancelled','blocked')",
 ]
 
 
@@ -100,7 +104,7 @@ def input_hash(value):
 TASK_COLUMNS = (
     "id, workspace, dot, assigned_by, parent_id, title, request, state, plan, result, error, "
     "attempts, lease_owner, lease_until, created, updated, origin, billing_workspace, "
-    "reply_to, retry_after, fit, topic, handoff, children_done"
+    "reply_to, retry_after, fit, topic, handoff, children_ended"
 )  # never the conversation, which only conversation() reads
 OPAQUE = "encrypted_content"
 
@@ -193,7 +197,7 @@ class TaskStore:
                 ("fit", "TEXT"),
                 ("topic", "TEXT"),
                 ("handoff", "TEXT"),
-                ("children_done", "INTEGER"),
+                ("children_ended", "INTEGER"),
             ):
                 if name not in columns:
                     db.execute(text(f"ALTER TABLE bud_tasks ADD COLUMN {name} {kind}"))
@@ -706,7 +710,7 @@ class TaskStore:
         topic = normalise_topic(topic)
         if not topic:
             return None
-        terminal = ", ".join(f"'{state}'" for state in TERMINAL)
+        settled = ", ".join(f"'{state}'" for state in SETTLED)
         with self.store.tx() as db:
             task = self._get(db, task_id, lock=True)
             self._fence(task, worker_id)
@@ -721,7 +725,7 @@ class TaskStore:
                 db.execute(
                     text(
                         f"SELECT {TASK_COLUMNS} FROM bud_tasks WHERE workspace=:w AND "
-                        f"topic=:topic AND id<>:id AND state NOT IN ({terminal}) "
+                        f"topic=:topic AND id<>:id AND state NOT IN ({settled}) "
                         "ORDER BY created, id LIMIT 1"
                     ),
                     {"w": task["workspace"], "topic": topic, "id": task_id},
@@ -757,7 +761,7 @@ class TaskStore:
             self._fence(parent, worker_id)
             if parent["origin"] == "delegation" or parent["parent_id"] is not None:
                 raise ValueError("A delegated part cannot be split again.")
-            self._move(db, parent, "waiting_for_children", attempts=0, children_done=0)
+            self._move(db, parent, "waiting_for_children", attempts=0, children_ended=0)
             return [
                 self._insert(
                     db,
@@ -793,19 +797,29 @@ class TaskStore:
     def wake_parents(self):
         """Move each waiting parent whose parts have all ended back to running. Returns how many.
 
-        Safe for concurrent workers: candidates are locked (SKIP LOCKED on Postgres) and
-        re-checked under the lock, so a parent cancelled meanwhile is never woken."""
-        terminal = ", ".join(f"'{state}'" for state in TERMINAL)
+        A part has ended when it is terminal or blocked. ``children_ended`` records how many
+        parts had ended when the parent woke; it is not a count of successes. Safe for
+        concurrent workers: candidates are locked (SKIP LOCKED on Postgres) and re-checked
+        under the lock, so a parent cancelled meanwhile is never woken."""
+        with self.store.tx(write=False) as db:  # cheap check before taking a write lock
+            if (
+                db.scalar(
+                    text("SELECT 1 FROM bud_tasks WHERE state='waiting_for_children' LIMIT 1")
+                )
+                is None
+            ):
+                return 0
+        settled = ", ".join(f"'{state}'" for state in SETTLED)
         finished = (
             "SELECT id FROM bud_tasks p WHERE state='waiting_for_children' "
             "AND EXISTS (SELECT 1 FROM bud_tasks c WHERE c.parent_id=p.id) "
             "AND NOT EXISTS (SELECT 1 FROM bud_tasks c WHERE c.parent_id=p.id "
-            f"AND c.state NOT IN ({terminal})) ORDER BY id LIMIT 50"
+            f"AND c.state NOT IN ({settled})) ORDER BY id LIMIT 50"
         )
         if self.postgres:
             finished += " FOR UPDATE OF p SKIP LOCKED"
         counts = text(
-            f"SELECT COUNT(*) AS total, SUM(CASE WHEN state IN ({terminal}) THEN 1 ELSE 0 END) "
+            f"SELECT COUNT(*) AS total, SUM(CASE WHEN state IN ({settled}) THEN 1 ELSE 0 END) "
             "AS ended FROM bud_tasks WHERE parent_id=:parent"
         )
         woken = 0
@@ -817,6 +831,6 @@ class TaskStore:
                 row = db.execute(counts, {"parent": parent_id}).mappings().first()
                 if not row["total"] or row["ended"] != row["total"]:
                     continue
-                self._move(db, parent, "running", wake=True, children_done=row["total"])
+                self._move(db, parent, "running", wake=True, children_ended=row["total"])
                 woken += 1
         return woken

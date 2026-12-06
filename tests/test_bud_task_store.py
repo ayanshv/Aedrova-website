@@ -418,7 +418,7 @@ def test_wake_parents_after_all_children_terminal(tasks):
     assert tasks.wake_parents() == 1
     woken = tasks.get(parent["id"])
     assert woken["state"] == "running"
-    assert woken["children_done"] == 2
+    assert woken["children_ended"] == 2
     assert tasks.wake_parents() == 0
     assert tasks.lease("worker-q")["id"] == parent["id"]
 
@@ -598,4 +598,50 @@ def test_new_columns_are_added_to_an_existing_table(tmp_path):
     TaskStore(store)
     task = new_task(tasks)
     assert task["fit"] is None and task["topic"] is None and task["handoff"] is None
-    assert task["children_done"] is None
+    assert task["children_ended"] is None
+
+
+def test_wake_parents_when_a_child_is_blocked(tasks):
+    parent = leased_parent(tasks)
+    first, second = tasks.create_children(parent["id"], parts(2), worker_id="worker-p")
+    tasks.transition(first["id"], "running")
+    tasks.transition(first["id"], "completed", result={"summary": "One"})
+    tasks.transition(second["id"], "blocked", error="Needs a connection")
+    assert tasks.wake_parents() == 1
+    woken = tasks.get(parent["id"])
+    assert woken["state"] == "running" and woken["children_ended"] == 2
+
+
+def test_blocked_task_releases_its_topic(tasks):
+    workspace = str(uuid4())
+    first = new_task(tasks, workspace=workspace)
+    second = new_task(tasks, workspace=workspace)
+    assert tasks.claim_topic(first["id"], "launch plan", worker_id=None) is None
+    tasks.transition(first["id"], "blocked", error="Needs a connection")
+    assert tasks.claim_topic(second["id"], "launch plan", worker_id=None) is None
+    assert tasks.get(second["id"])["topic"] == "launch-plan"
+
+
+def test_old_open_topic_index_is_replaced(tmp_path):
+    from sqlalchemy import inspect, text
+
+    store = Store(f"sqlite:///{tmp_path / 'idx.db'}", Fernet.generate_key().decode())
+    TaskStore(store)
+    with store.tx() as db:
+        db.execute(text("DROP INDEX bud_tasks_open_topic2"))
+        db.execute(
+            text(
+                "CREATE UNIQUE INDEX bud_tasks_open_topic ON bud_tasks(workspace,topic) "
+                "WHERE topic IS NOT NULL AND state NOT IN ('completed','failed','cancelled')"
+            )
+        )
+    tasks = TaskStore(store)
+    with store.tx(write=False) as db:
+        names = {index["name"] for index in inspect(db).get_indexes("bud_tasks")}
+    assert "bud_tasks_open_topic" not in names and "bud_tasks_open_topic2" in names
+    workspace = str(uuid4())
+    first = new_task(tasks, workspace=workspace)
+    second = new_task(tasks, workspace=workspace)
+    tasks.claim_topic(first["id"], "launch plan", worker_id=None)
+    tasks.transition(first["id"], "blocked")
+    assert tasks.claim_topic(second["id"], "launch plan", worker_id=None) is None
