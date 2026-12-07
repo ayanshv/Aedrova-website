@@ -36,6 +36,7 @@ def build_deps(config):
     from aedrova_site.bud_tasks.device import DeviceStore
     from aedrova_site.bud_tasks.model import BudModel
     from aedrova_site.bud_tasks.monitors import MonitorStore
+    from aedrova_site.bud_tasks.profile_store import ProfileStore
     from aedrova_site.bud_tasks.scheduler import Scheduler
     from aedrova_site.bud_tasks.store import TaskStore
     from aedrova_site.dots import DotService
@@ -73,6 +74,7 @@ def build_deps(config):
         max_steps=config.bud_task_max_steps,
         monitors=monitors,
         devices=devices,
+        bud_profiles=ProfileStore(store),
         scheduler=Scheduler(monitors, tasks, authority, activity),
     )
 

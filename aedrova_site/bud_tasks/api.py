@@ -217,9 +217,10 @@ def install(app, config, store, identity, auth):
 
     monitor_api.install(app, service, store, identity, signed_in, is_admin)
 
-    from aedrova_site.bud_tasks import device_api
+    from aedrova_site.bud_tasks import device_api, profile_api
 
     device_api.install(app, service, store, identity, signed_in)
+    profile_api.install(app, service, store, identity, signed_in)
 
     @app.get("/api/buds/features")
     def features(request: Request):
@@ -316,16 +317,20 @@ def install(app, config, store, identity, auth):
         return [row["id"] for row in rows or () if isinstance(row, dict) and row.get("id")]
 
     @app.get("/api/activity")
-    def activity(request: Request, workspace: UUID, q: str | None = None):
+    def activity(
+        request: Request, workspace: UUID, q: str | None = None, actor: UUID | None = None
+    ):
         token = signed_in(request)
         workspace = str(workspace)
         user = identity.require(token, workspace)["id"]
         channels = readable_channels(token, workspace)
         query = (q or "").strip()[:200]
         rows = (
-            service.activity.search(workspace, user, query, limit=20, channels=channels)
+            service.activity.search(
+                workspace, user, query, limit=20, channels=channels, actor=actor
+            )
             if query
-            else service.activity.recent(workspace, user, limit=50, channels=channels)
+            else service.activity.recent(workspace, user, limit=50, channels=channels, actor=actor)
         )
         return {"items": [_pick(row, ACTIVITY_FIELDS) for row in rows]}
 
