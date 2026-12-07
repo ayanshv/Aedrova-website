@@ -452,7 +452,7 @@ def test_blocked_tools_listed_in_instructions_not_functions(env):
     env.toolset.available.append((read_tool(), ROW))
     env.toolset.blocked.append(
         {
-            "name": "stripe.refund",
+            "name": "stripe.create_coupon",
             "provider": "stripe",
             "reason": "missing permission",
             "fix": "Reconnect Stripe to allow actions",
@@ -463,8 +463,9 @@ def test_blocked_tools_listed_in_instructions_not_functions(env):
 
     instructions = model.calls[0]["instructions"]
     assert "You cannot use these; tell the user how to fix them" in instructions
-    assert "stripe.refund" in instructions and "Reconnect Stripe to allow actions" in instructions
-    assert "stripe__refund" not in model.calls[1]["functions"]
+    assert "stripe.create_coupon" in instructions
+    assert "Reconnect Stripe to allow actions" in instructions
+    assert "stripe__create_coupon" not in model.calls[1]["functions"]
     assert "notion__read_page" in model.calls[1]["functions"]
 
 

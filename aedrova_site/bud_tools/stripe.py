@@ -1,15 +1,15 @@
-"""Stripe coupon, draft invoice and refund actions on the connected account.
+"""Stripe coupon and draft invoice actions on the connected account.
 
 The host is fixed and the account is the grant's: the Stripe App token can act only on the
 account that installed it. Every POST carries ``Idempotency-Key`` (the worker's key, or a
 per-item key derived from it), so a repeated call within Stripe's 24-hour window returns the
 original object instead of acting twice. Every object also carries ``metadata[aedrova_key]``;
-``find`` pages through a narrow list (one payment's refunds, one customer's invoices, the
-newest coupons) and matches that metadata, because Stripe search is not available for coupons
-or refunds and lags behind writes for invoices. A draft invoice also records the total and
-item count it should reach, so an invoice left half-built by a crash never verifies as done.
-Amounts are integers in the currency's smallest unit. All three actions move or promise
-money, so all are consequential.
+``find`` pages through a narrow list (one customer's invoices, the newest coupons) and matches
+that metadata, because Stripe search is not available for coupons and lags behind writes for
+invoices. A draft invoice also records the total and item count it should reach, so an
+invoice left half-built by a crash never verifies as done.
+Amounts are integers in the currency's smallest unit. Both actions promise money, so both are
+consequential. There is no refund action: the Stripe App does not request ``refund_write``.
 
 ``revenue`` is a read: it totals balance transactions for a window ending now and for the
 window of equal length before it, so a Finance Bud can report a real revenue change. It needs
@@ -42,7 +42,6 @@ AMOUNT = {
 CURRENCY = {"type": "string", "maxLength": 3, "description": "Three-letter ISO code, like usd"}
 IDS = {
     "customer": re.compile(r"cus_[A-Za-z0-9]{1,100}"),
-    "payment_intent": re.compile(r"pi_[A-Za-z0-9]{1,100}"),
     "object": re.compile(r"[A-Za-z0-9_]{1,120}"),
 }
 
@@ -265,51 +264,6 @@ def find_invoice(client, token, resource, key, input=None):
     return _find(client, token, resource, key, "/invoices", _invoice_result, params)
 
 
-# ---------------------------------------------------------------- refund
-
-
-def _refund_result(row, key):
-    return {
-        "id": str(row["id"]),
-        "payment_intent": row.get("payment_intent"),
-        "amount": row.get("amount"),
-        "currency": row.get("currency"),
-        "status": row.get("status"),
-        "key": key,
-    }
-
-
-def refund(client, token, resource, input, key):
-    _account(resource)
-    checked_key(key)
-    form = {"payment_intent": _id("payment_intent", input["payment_intent"])}
-    if "amount" in input:
-        form["amount"] = str(input["amount"])
-    if input.get("reason"):
-        form["reason"] = input["reason"]
-    form["metadata[aedrova_key]"] = key
-    return _refund_result(_post(client, token, "/refunds", form, key), key)
-
-
-def verify_refund(client, token, resource, result):
-    row = _get(client, token, "/refunds/" + _id("object", result["id"]))
-    return (
-        _marked(row, result["key"])
-        and row.get("payment_intent") == result["payment_intent"]
-        and row.get("amount") == result["amount"]
-        and row.get("status") in {"pending", "requires_action", "succeeded"}
-    )
-
-
-def find_refund(client, token, resource, key, input=None):
-    """Search only the refunds of the payment being refunded."""
-    payment = (input or {}).get("payment_intent")
-    if not payment:
-        raise Denied("Finding an earlier refund needs its payment.")
-    params = {"payment_intent": _id("payment_intent", payment)}
-    return _find(client, token, resource, key, "/refunds", _refund_result, params)
-
-
 # ---------------------------------------------------------------- revenue (read)
 
 
@@ -499,21 +453,4 @@ _tool(
     create_invoice_draft,
     verify_invoice,
     find_invoice,
-)
-_tool(
-    "refund",
-    "Refund payment",
-    "Refund a Stripe payment in full, or partly when amount is given.",
-    {
-        "payment_intent": {"type": "string", "maxLength": 103, "description": "pi_ payment id"},
-        "amount": AMOUNT,
-        "reason": {
-            "type": "string",
-            "enum": ["duplicate", "fraudulent", "requested_by_customer"],
-        },
-    },
-    ["payment_intent"],
-    refund,
-    verify_refund,
-    find_refund,
 )

@@ -36,7 +36,6 @@ It preserves both read permissions and the original callback. Upload and moving
 matching test developer credentials into staging await the explicit approval request;
 preparing/committing the manifest is not evidence the version is uploaded or active.
 
-v0.1.2 adds the write permissions the Finance Bud uses for approved actions: coupons, draft
-invoices and refunds, plus balance reads for revenue reports. Each needs the person's approval
-in Aedrova before it runs. Uploading v0.1.2 and approving it in the Stripe Dashboard are owner
-actions; this commit only prepares the manifest.
+Stripe accepted the v0.1.2 upload with coupon and invoice writes and balance reads.
+Stripe rejected refund_write. This version omits refunds and does not request
+charge_write. Upload completion alone does not establish distribution approval.
