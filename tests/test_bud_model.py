@@ -432,3 +432,21 @@ def test_task_budget_default_and_bounds():
     for bad in (0, -1, 5_000_001):
         with pytest.raises(ValueError, match="Bud task cost budget"):
             Config(bud_task_budget_microusd=bad).validate()
+
+
+def test_part_gets_half_the_task_cost_limit(ledger):
+    recorder = Recorder()
+    model = BudModel(config(), ledger, transport=httpx.MockTransport(recorder))
+    items = [{"role": "user", "content": "Hi"}]
+    model.respond(task("probe"), "You are a Bud.", items, FUNCTIONS)
+    amount = inference_rows(ledger)[0]["amount"]
+    model.close(task("probe"))
+    # The full limit covers one worst-case call; half of it does not.
+    model.config.bud_task_budget_microusd = amount + amount // 2
+    part = {**task("part-1"), "parent_id": "parent-1"}
+    with pytest.raises(Denied, match="spending limit"):
+        model.respond(part, "You are a Bud.", items, FUNCTIONS)
+    assert len(recorder.requests) == 1
+    model.close(part)
+    model.respond({**task("top-1"), "parent_id": None}, "You are a Bud.", items, FUNCTIONS)
+    assert len(recorder.requests) == 2

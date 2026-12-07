@@ -2,8 +2,9 @@
 
 import hashlib
 import json
+import re
 import time
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from sqlalchemy import inspect, text
 
@@ -15,12 +16,15 @@ STATES = (
     "planning",
     "running",
     "awaiting_approval",
+    "waiting_for_children",
     "blocked",
     "completed",
     "failed",
     "cancelled",
 )
 TERMINAL = ("completed", "failed", "cancelled")
+# Ended for delegation and topics: nothing moves a blocked task on by itself.
+SETTLED = TERMINAL + ("blocked",)
 LEASABLE = ("assigned", "planning", "running")
 # A question whose task ended in one of these was never answered, so it may be asked again.
 REASKABLE = ("failed", "cancelled", "blocked")
@@ -29,8 +33,18 @@ KEPT_STOPPING = "This task kept stopping unexpectedly."
 TRANSITIONS = {
     "assigned": {"planning", "running", "blocked", "failed", "cancelled"},
     "planning": {"running", "blocked", "completed", "failed", "cancelled"},
-    "running": {"planning", "awaiting_approval", "blocked", "completed", "failed", "cancelled"},
+    "running": {
+        "planning",
+        "awaiting_approval",
+        "waiting_for_children",
+        "blocked",
+        "completed",
+        "failed",
+        "cancelled",
+    },
     "awaiting_approval": {"running", "failed", "cancelled"},
+    # Entered only by create_children; left for running only by wake_parents.
+    "waiting_for_children": {"running", "cancelled"},
     "blocked": {"planning", "running", "failed", "cancelled"},
     "completed": set(),
     "failed": set(),
@@ -38,6 +52,11 @@ TRANSITIONS = {
 }
 ORIGINS = ("chat", "monitor", "handoff", "delegation")
 STEP_STATES = ("started", "done", "failed")
+FITS = ("best_fit", "capable", "not_suitable", "collaborative")
+TOPIC_LIMIT = 80
+MAX_PARTS = 4
+HANDOFF_REQUEST_LIMIT = 4000
+HANDOFF_CONTEXT_LIMIT = 2000
 
 
 class LeaseLost(Exception):
@@ -66,6 +85,15 @@ SCHEMA = [
     "CREATE INDEX IF NOT EXISTS bud_tasks_lease ON bud_tasks(state,lease_until)",
     "CREATE INDEX IF NOT EXISTS bud_approvals_task ON bud_approvals(task,state)",
 ]
+# Run after the columns they index exist.
+INDEXES = [
+    "CREATE INDEX IF NOT EXISTS bud_tasks_parent ON bud_tasks(parent_id)",
+    # Replaced by bud_tasks_open_topic2, whose predicate also releases blocked tasks' topics.
+    "DROP INDEX IF EXISTS bud_tasks_open_topic",
+    # One open task per topic in a workspace; a task that ended or is blocked releases it.
+    "CREATE UNIQUE INDEX IF NOT EXISTS bud_tasks_open_topic2 ON bud_tasks(workspace,topic) "
+    "WHERE topic IS NOT NULL AND state NOT IN ('completed','failed','cancelled','blocked')",
+]
 
 
 def input_hash(value):
@@ -76,7 +104,7 @@ def input_hash(value):
 TASK_COLUMNS = (
     "id, workspace, dot, assigned_by, parent_id, title, request, state, plan, result, error, "
     "attempts, lease_owner, lease_until, created, updated, origin, billing_workspace, "
-    "reply_to, retry_after"
+    "reply_to, retry_after, fit, topic, handoff, children_ended"
 )  # never the conversation, which only conversation() reads
 OPAQUE = "encrypted_content"
 
@@ -102,11 +130,41 @@ def _json(value):
     return encoded
 
 
+def normalise_topic(topic):
+    """Lowercase words joined by "-", at most 80 characters; "" when no words are left."""
+    words = re.findall(r"[^\W_]+", str(topic or "").lower())
+    return "-".join(words)[:TOPIC_LIMIT].strip("-")
+
+
+def _handoff(handoff):
+    """The validated hand-off with ``context`` defaulted, or ValueError."""
+    if not isinstance(handoff, dict):
+        raise ValueError("A hand-off must be an object.")
+    if set(handoff) - {"target", "request", "context"}:
+        raise ValueError("A hand-off has only a target, a request and context.")
+    target, request = handoff.get("target"), handoff.get("request")
+    context = handoff.get("context", "")
+    if not isinstance(target, str):
+        raise ValueError("A hand-off needs a target.")
+    if target != "main":
+        try:
+            target = str(UUID(target))
+        except ValueError:
+            raise ValueError("A hand-off goes to the main agent or a Bud.") from None
+    if not isinstance(request, str) or not request.strip():
+        raise ValueError("A hand-off needs a request.")
+    if len(request) > HANDOFF_REQUEST_LIMIT:
+        raise ValueError("A hand-off request is too long.")
+    if not isinstance(context, str) or len(context) > HANDOFF_CONTEXT_LIMIT:
+        raise ValueError("A hand-off's context is too long.")
+    return {"target": target, "request": request, "context": context}
+
+
 def _task(row):
     if row is None:
         return None
     task = dict(row)
-    for key in ("plan", "result"):
+    for key in ("plan", "result", "handoff"):
         if task[key] is not None:
             task[key] = json.loads(task[key])
     return task
@@ -135,6 +193,17 @@ class TaskStore:
                 db.execute(text("ALTER TABLE bud_tasks ADD COLUMN conversation TEXT"))
             if "retry_after" not in columns:
                 db.execute(text("ALTER TABLE bud_tasks ADD COLUMN retry_after BIGINT"))
+            for name, kind in (
+                ("fit", "TEXT"),
+                ("topic", "TEXT"),
+                ("handoff", "TEXT"),
+                ("children_ended", "INTEGER"),
+                ("part", "INTEGER"),  # a delegated part's place in its parent's split
+            ):
+                if name not in columns:
+                    db.execute(text(f"ALTER TABLE bud_tasks ADD COLUMN {name} {kind}"))
+            for statement in INDEXES:
+                db.execute(text(statement))
             steps = {column["name"] for column in inspect(db).get_columns("bud_task_steps")}
             if "input" not in steps:
                 db.execute(text("ALTER TABLE bud_task_steps ADD COLUMN input TEXT"))
@@ -168,11 +237,13 @@ class TaskStore:
         if task["lease_owner"] != worker_id or (task["lease_until"] or 0) < self.now():
             raise LeaseLost("This worker no longer holds the task lease.")
 
-    def _move(self, db, task, state, **fields):
+    def _move(self, db, task, state, *, wake=False, **fields):
         if state not in STATES:
             raise ValueError(f"Unknown task state: {state}")
         if state not in TRANSITIONS[task["state"]]:
             raise ValueError(f"A task cannot move from {task['state']} to {state}.")
+        if task["state"] == "waiting_for_children" and state == "running" and not wake:
+            raise ValueError("A task waiting for its parts resumes only when they all end.")
         values = {"id": task["id"], "state": state, "updated": self.now(), **fields}
         assignments = ", ".join(f"{key}=:{key}" for key in values if key != "id")
         if state not in LEASABLE:
@@ -216,11 +287,11 @@ class TaskStore:
         db.execute(
             text(
                 "INSERT INTO bud_tasks (id, workspace, dot, assigned_by, parent_id, title, "
-                "request, origin, billing_workspace, reply_to, created, updated) VALUES "
+                "request, origin, billing_workspace, reply_to, created, updated, part) VALUES "
                 "(:id, :workspace, :dot, :assigned_by, :parent_id, :title, :request, "
-                ":origin, :billing_workspace, :reply_to, :created, :updated)"
+                ":origin, :billing_workspace, :reply_to, :created, :updated, :part)"
             ),
-            values,
+            {"part": None, **values},
         )
         return self._get(db, values["id"])
 
@@ -276,10 +347,14 @@ class TaskStore:
         with self.store.tx(write=False) as db:
             return self._get(db, task_id)
 
-    def listing(self, workspace, user, *, dot=None, limit=50, everyone=False):
-        """The user's tasks in a workspace, or every task there when ``everyone`` (admins)."""
+    def listing(self, workspace, user, *, dot=None, limit=50, everyone=False, top_level=False):
+        """The user's tasks in a workspace, or every task there when ``everyone`` (admins).
+
+        ``top_level`` leaves out delegated parts (tasks with a parent)."""
         query = f"SELECT {TASK_COLUMNS} FROM bud_tasks WHERE workspace=:w"
         params = {"w": workspace, "limit": max(1, min(int(limit), 200))}
+        if top_level:
+            query += " AND parent_id IS NULL"
         if not everyone:
             query += " AND assigned_by=:u"
             params["u"] = user
@@ -356,6 +431,8 @@ class TaskStore:
             )
 
     def transition(self, task_id, state, *, result=None, error=None, worker_id=None):
+        if state == "waiting_for_children":
+            raise ValueError("A task waits for its parts only by creating them.")
         fields = {}
         if result is not None:
             fields["result"] = json.dumps(result)
@@ -584,15 +661,182 @@ class TaskStore:
             return dict(row) if row else None
 
     def cancel(self, task_id, user, *, is_admin=False):
+        """Cancel the task and its unfinished delegated parts, with their pending approvals."""
+        terminal = ", ".join(f"'{state}'" for state in TERMINAL)
+        suffix = " FOR UPDATE" if self.postgres else ""
         with self.store.tx() as db:
+            # Lock order is the parent, then its children by id, so cancels cannot deadlock.
             task = self._get(db, task_id, lock=True)
             if task["assigned_by"] != user and not is_admin:
                 raise Denied("Only the person who assigned this task can cancel it.")
             self._move(db, task, "cancelled")
-            db.execute(
+            children = db.scalars(
                 text(
-                    "UPDATE bud_approvals SET state='cancelled', decided_by=:user, "
-                    "decided=:now WHERE task=:task AND state='pending'"
+                    "SELECT id FROM bud_tasks WHERE parent_id=:parent AND state NOT IN "
+                    f"({terminal}) ORDER BY id" + suffix
                 ),
-                {"task": task_id, "user": user, "now": self.now()},
+                {"parent": task_id},
+            ).all()
+            for child_id in children:
+                self._move(db, self._get(db, child_id), "cancelled")
+            for cancelled in (task_id, *children):
+                db.execute(
+                    text(
+                        "UPDATE bud_approvals SET state='cancelled', decided_by=:user, "
+                        "decided=:now WHERE task=:task AND state='pending'"
+                    ),
+                    {"task": cancelled, "user": user, "now": self.now()},
+                )
+
+    def set_fit(self, task_id, fit, *, worker_id):
+        if fit is not None and fit not in FITS:
+            raise ValueError(f"Unknown fit: {fit}")
+        self._set(task_id, worker_id, fit=fit)
+
+    def set_handoff(self, task_id, handoff, *, worker_id):
+        stored = None if handoff is None else _json(_handoff(handoff))
+        self._set(task_id, worker_id, handoff=stored)
+
+    def _set(self, task_id, worker_id, **fields):
+        with self.store.tx() as db:
+            task = self._get(db, task_id, lock=True)
+            self._fence(task, worker_id)
+            assignments = ", ".join(f"{key}=:{key}" for key in fields)
+            db.execute(
+                text(f"UPDATE bud_tasks SET {assignments}, updated=:now WHERE id=:id"),
+                {**fields, "id": task_id, "now": self.now()},
             )
+
+    def claim_topic(self, task_id, topic, *, worker_id):
+        """Claim a topic for this task in its workspace.
+
+        Returns the other open task that already holds the topic, without claiming it, or None
+        once claimed (or when the topic is empty). One open task per topic and workspace."""
+        topic = normalise_topic(topic)
+        if not topic:
+            return None
+        settled = ", ".join(f"'{state}'" for state in SETTLED)
+        with self.store.tx() as db:
+            task = self._get(db, task_id, lock=True)
+            self._fence(task, worker_id)
+            if task["topic"] == topic:
+                return None
+            if self.postgres:  # serialises claims; the unique index is the backstop
+                db.execute(
+                    text("SELECT pg_advisory_xact_lock(hashtextextended(:k, 73114017))"),
+                    {"k": f"bud-task-topic:{task['workspace']}:{topic}"},
+                )
+            row = (
+                db.execute(
+                    text(
+                        f"SELECT {TASK_COLUMNS} FROM bud_tasks WHERE workspace=:w AND "
+                        f"topic=:topic AND id<>:id AND state NOT IN ({settled}) "
+                        "ORDER BY created, id LIMIT 1"
+                    ),
+                    {"w": task["workspace"], "topic": topic, "id": task_id},
+                )
+                .mappings()
+                .first()
+            )
+            if row is not None:
+                return _task(row)
+            db.execute(
+                text("UPDATE bud_tasks SET topic=:topic, updated=:now WHERE id=:id"),
+                {"topic": topic, "id": task_id, "now": self.now()},
+            )
+            return None
+
+    def create_children(self, parent_id, parts, *, worker_id):
+        """Delegate 1 to 4 parts as child tasks; the parent waits until they all end.
+
+        The parent must be running under this worker's lease. Children cannot delegate."""
+        if not isinstance(parts, list) or not 1 <= len(parts) <= MAX_PARTS:
+            raise ValueError(f"A task can be split into 1 to {MAX_PARTS} parts.")
+        for part in parts:
+            if not isinstance(part, dict) or not all(
+                isinstance(part.get(key), str) and part[key].strip()
+                for key in ("dot", "request", "title")
+            ):
+                raise ValueError("Each part needs a Bud, a request and a title.")
+        if worker_id is None:
+            raise LeaseLost("Only the worker holding the task lease can split it.")
+        now = self.now()
+        with self.store.tx() as db:
+            parent = self._get(db, parent_id, lock=True)
+            self._fence(parent, worker_id)
+            if parent["origin"] == "delegation" or parent["parent_id"] is not None:
+                raise ValueError("A delegated part cannot be split again.")
+            self._move(db, parent, "waiting_for_children", attempts=0, children_ended=0)
+            return [
+                self._insert(
+                    db,
+                    dict(
+                        id=str(uuid4()),
+                        workspace=parent["workspace"],
+                        dot=part["dot"],
+                        assigned_by=parent["assigned_by"],
+                        parent_id=parent_id,
+                        title=part["title"],
+                        request=part["request"],
+                        origin="delegation",
+                        billing_workspace=parent["billing_workspace"],
+                        reply_to=None,
+                        created=now,
+                        updated=now,
+                        part=index,
+                    ),
+                )
+                for index, part in enumerate(parts)
+            ]
+
+    def children(self, parent_id):
+        with self.store.tx(write=False) as db:
+            rows = db.execute(
+                text(
+                    f"SELECT {TASK_COLUMNS} FROM bud_tasks WHERE parent_id=:parent "
+                    "ORDER BY part, id"
+                ),
+                {"parent": parent_id},
+            ).mappings()
+            return [_task(row) for row in rows]
+
+    def wake_parents(self):
+        """Move each waiting parent whose parts have all ended back to running. Returns how many.
+
+        A part has ended when it is terminal or blocked. ``children_ended`` records how many
+        parts had ended when the parent woke; it is not a count of successes. Safe for
+        concurrent workers: candidates are locked (SKIP LOCKED on Postgres) and re-checked
+        under the lock, so a parent cancelled meanwhile is never woken."""
+        with self.store.tx(write=False) as db:  # cheap check before taking a write lock
+            if (
+                db.scalar(
+                    text("SELECT 1 FROM bud_tasks WHERE state='waiting_for_children' LIMIT 1")
+                )
+                is None
+            ):
+                return 0
+        settled = ", ".join(f"'{state}'" for state in SETTLED)
+        finished = (
+            "SELECT id FROM bud_tasks p WHERE state='waiting_for_children' "
+            "AND EXISTS (SELECT 1 FROM bud_tasks c WHERE c.parent_id=p.id) "
+            "AND NOT EXISTS (SELECT 1 FROM bud_tasks c WHERE c.parent_id=p.id "
+            f"AND c.state NOT IN ({settled})) ORDER BY id LIMIT 50"
+        )
+        if self.postgres:
+            finished += " FOR UPDATE OF p SKIP LOCKED"
+        counts = text(
+            f"SELECT COUNT(*) AS total, SUM(CASE WHEN state IN ({settled}) THEN 1 ELSE 0 END) "
+            "AS ended FROM bud_tasks WHERE parent_id=:parent"
+        )
+        woken = 0
+        with self.store.tx() as db:
+            for parent_id in db.scalars(text(finished)).all():
+                parent = self._get(db, parent_id, lock=True)
+                if parent["state"] != "waiting_for_children":
+                    continue
+                row = db.execute(counts, {"parent": parent_id}).mappings().first()
+                if not row["total"] or row["ended"] != row["total"]:
+                    continue
+                self._move(db, parent, "running", wake=True, children_ended=row["total"])
+                woken += 1
+        return woken

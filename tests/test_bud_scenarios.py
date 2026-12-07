@@ -259,6 +259,19 @@ def called(seen):
     return [i["call_id"] for i in seen["input"] if i.get("type") == "function_call"]
 
 
+def assessed(policy, topic):
+    """Every Bud task starts by assessing its fit; then the scenario's policy decides."""
+
+    def turn(seen):
+        if "call_assess" not in called(seen):
+            assert seen["functions"] == ["assess"]
+            arguments = {"fit": "best_fit", "reason": "This is my kind of work.", "topic": topic}
+            return call("assess", arguments, call_id="call_assess")
+        return policy(seen)
+
+    return turn
+
+
 def result_json(output):
     """The tool result object inside a confirmed result, or None."""
     prefix = "Done and confirmed. Result:\n" + UNTRUSTED
@@ -434,7 +447,7 @@ def test_scenario_a_finance_reads_stripe_reports_only_real_figures_and_is_findab
             lines.append(revenue["note"])
         return finish("\n".join(lines))
 
-    model = PolicyModel(finance)
+    model = PolicyModel(assessed(finance, "stripe revenue review"))
     task = env.assign(
         ledger,
         "Stripe revenue review",
@@ -510,11 +523,11 @@ def test_scenario_a_finance_reads_stripe_reports_only_real_figures_and_is_findab
             return finish("Ledger already reviewed Stripe revenue today; I'll use that review.")
         return finish("No earlier revenue review found; starting one.")
 
-    other = PolicyModel(product)
+    other = PolicyModel(assessed(product, "quarter planning"))
     planning = env.assign(compass, "Quarter planning", "Plan next quarter's experiments.")
     assert bud_worker.run_once(env.deps(other), WORKER) is True
 
-    found = outputs(other.calls[1])["call_search"]
+    found = outputs(other.calls[2])["call_search"]
     assert found.startswith(UNTRUSTED)
     assert "task_completed: Finished: Stripe revenue review" in found
     assert env.tasks.get(planning["id"])["result"] == {
@@ -557,7 +570,7 @@ def test_scenario_c_pricing_task_builds_on_completed_work_instead_of_redoing_it(
             )
         return finish("Opened an issue to add an annual plan: " + done["call_new_work"][:80])
 
-    model = PolicyModel(finance)
+    model = PolicyModel(assessed(finance, "annual pricing"))
     task = env.assign(
         ledger,
         "Annual pricing",
@@ -579,7 +592,7 @@ def test_scenario_c_pricing_task_builds_on_completed_work_instead_of_redoing_it(
     assert env.providers.seen == []
     assert env.tasks.steps(task["id"]) == []
     assert rows(env, "action") == []
-    assert len(model.calls) == 1
+    assert len(model.calls) == 2
 
 
 # ---------------------------------------------------------------- Scenario F
@@ -638,7 +651,7 @@ def test_scenario_f_three_step_product_task_survives_a_crash_without_duplicates(
     compass = env.bud("Compass", "Product · Plan the roadmap")
     env.connect(compass, "github", REPO, GH_TOKEN, "aedrova:write")
     env.connect(compass, "notion", ROOT_PAGE, NOTION_TOKEN, "aedrova:write")
-    model = PolicyModel(product_policy)
+    model = PolicyModel(assessed(product_policy, "annual plan launch"))
     task = env.assign(
         compass,
         "Annual plan launch",
@@ -724,7 +737,7 @@ def test_scenario_f_three_step_product_task_survives_a_crash_without_duplicates(
     assert sorted(LINK.findall(reply["body"])) == sorted([page_url, *issue_urls])
     assert reply["body"] == done["result"]["report"]
     # The model was not asked again about the interrupted call: it got the found result.
-    after = outputs(model.calls[2])
+    after = outputs(model.calls[3])
     assert after["call_issue_emails"].startswith("Done and confirmed: Create issue: ")
     assert issue_urls[1] in after["call_issue_emails"]
-    assert len(model.calls) == 4
+    assert len(model.calls) == 5

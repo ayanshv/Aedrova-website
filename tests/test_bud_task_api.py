@@ -380,3 +380,230 @@ def test_activity_post_only_build_kinds(env):
         call(e, "GET", "/api/activity", e.outsider, params={"workspace": e.workspace}).status_code
         == 403
     )
+
+
+def running(e, task_id):
+    worker = "worker-" + task_id
+    while (leased := e.tasks.lease(worker)) and leased["id"] != task_id:
+        worker += "+"
+    e.tasks.transition(task_id, "running", worker_id=worker)
+    return worker
+
+
+def delegated(e, user=None, *, handoff=None):
+    """A running task split into two parts: (parent, [child, child])."""
+    helper = str(uuid4())
+    e.functions.buds[helper] = {"id": helper, "workspace_id": e.workspace, "name": "Reviewer"}
+    parent = assign(e, user=user).json()["task"]
+    worker = running(e, parent["id"])
+    e.tasks.set_fit(parent["id"], "collaborative", worker_id=worker)
+    if handoff is not None:
+        e.tasks.set_handoff(parent["id"], handoff, worker_id=worker)
+    children = e.tasks.create_children(
+        parent["id"],
+        [
+            {"dot": e.dot, "request": "Draft the page", "title": "Draft"},
+            {"dot": helper, "request": "Review the page", "title": "Review"},
+        ],
+        worker_id=worker,
+    )
+    return parent, children, helper
+
+
+def test_detail_includes_children_and_fit(env):
+    e = env
+    parent, children, helper = delegated(e)
+    e.functions.team_calls.clear()
+    detail = call(e, "GET", f"/api/buds/tasks/{parent['id']}", e.owner)
+    assert detail.status_code == 200, detail.text
+    body = detail.json()
+    assert body["task"]["fit"] == "collaborative" and body["task"]["parent_id"] is None
+    assert body["task"]["handoff"] is None and "handoff_note" not in body["task"]
+    # Parts keep the order they were split in.
+    draft, review = children
+    assert body["children"] == [
+        {"id": draft["id"], "dot": e.dot, "title": "Draft", "state": "assigned", "name": "Builder"},
+        {
+            "id": review["id"],
+            "dot": helper,
+            "title": "Review",
+            "state": "assigned",
+            "name": "Reviewer",
+        },
+    ]
+    assert len(e.functions.team_calls) <= 1
+    review = [c for c in children if c["dot"] == helper][0]
+    child = call(e, "GET", f"/api/buds/tasks/{review['id']}", e.owner).json()
+    assert child["task"]["parent_id"] == parent["id"] and child["children"] == []
+    # A Bud deleted since the split has no name.
+    e.functions.buds[helper]["deleted"] = True
+    again = call(e, "GET", f"/api/buds/tasks/{parent['id']}", e.owner).json()
+    assert {c["dot"]: c["name"] for c in again["children"]} == {e.dot: "Builder", helper: None}
+
+
+def test_handoff_to_deleted_bud_is_nulled_with_note(env):
+    e = env
+    other = str(uuid4())
+    e.functions.buds[other] = {"id": other, "workspace_id": e.workspace, "name": "Designer"}
+    task = assign(e).json()["task"]
+    worker = running(e, task["id"])
+    handoff = {"target": other, "request": "Design the page", "context": "From the PR review"}
+    e.tasks.set_handoff(task["id"], handoff, worker_id=worker)
+    path = f"/api/buds/tasks/{task['id']}"
+    e.functions.team_calls.clear()
+    shown = call(e, "GET", path, e.owner).json()["task"]
+    assert shown["handoff"] == handoff and shown["handoff_name"] == "Designer"
+    assert "handoff_note" not in shown and len(e.functions.team_calls) == 1
+    listed = call(e, "GET", "/api/buds/tasks", e.owner, params={"workspace": e.workspace})
+    assert listed.json()["items"][0]["handoff_name"] == "Designer"
+
+    e.functions.buds[other]["deleted"] = True
+    for shown in (
+        call(e, "GET", path, e.owner).json()["task"],
+        call(e, "GET", "/api/buds/tasks", e.owner, params={"workspace": e.workspace}).json()[
+            "items"
+        ][0],
+    ):
+        assert shown["handoff"] == {**handoff, "target": None}
+        assert shown["handoff_note"] == "That Bud is no longer in this workspace."
+        assert "handoff_name" not in shown
+
+    main = assign(e).json()["task"]
+    worker = running(e, main["id"])
+    e.tasks.set_handoff(main["id"], {"target": "main", "request": "Build it"}, worker_id=worker)
+    e.functions.team_calls.clear()
+    shown = call(e, "GET", f"/api/buds/tasks/{main['id']}", e.owner).json()["task"]
+    assert shown["handoff"] == {"target": "main", "request": "Build it", "context": ""}
+    assert "handoff_note" not in shown and "handoff_name" not in shown
+    assert e.functions.team_calls == []
+    assert call(e, "GET", path, e.member).status_code == 404
+
+
+def test_listing_hides_children(env):
+    e = env
+    parent, children, _ = delegated(e)
+    for user in (e.owner, e.admin):
+        listing = call(e, "GET", "/api/buds/tasks", user, params={"workspace": e.workspace})
+        assert [t["id"] for t in listing.json()["items"]] == [parent["id"]]
+        assert "children" not in listing.json()["items"][0]
+    # The worker still sees every task the person assigned.
+    assert {t["id"] for t in e.tasks.listing(e.workspace, e.owner)} == {
+        parent["id"],
+        *(c["id"] for c in children),
+    }
+
+
+def test_member_cannot_read_others_children(env):
+    e = env
+    parent, children, _ = delegated(e)
+    for child in children:
+        path = f"/api/buds/tasks/{child['id']}"
+        assert call(e, "GET", path, e.member).status_code == 404
+        assert call(e, "POST", path + "/cancel", e.member).status_code == 404
+        assert call(e, "GET", path, e.admin).status_code == 200
+        assert call(e, "GET", path, e.owner).status_code == 200
+    assert call(e, "GET", f"/api/buds/tasks/{parent['id']}", e.member).status_code == 404
+    assert e.tasks.get(children[0]["id"])["state"] == "assigned"
+
+
+def test_team_failure_fails_closed(env):
+    e = env
+    parent, children, _ = delegated(e)
+    other = str(uuid4())
+    task = assign(e).json()["task"]
+    worker = running(e, task["id"])
+    e.tasks.set_handoff(task["id"], {"target": other, "request": "Design it"}, worker_id=worker)
+
+    def broken(**_kwargs):
+        raise RuntimeError("secret backend detail")
+
+    e.functions.bud_team_for_backend = broken
+    detail = call(e, "GET", f"/api/buds/tasks/{parent['id']}", e.owner)
+    assert detail.status_code == 200, detail.text
+    assert [c["name"] for c in detail.json()["children"]] == [None, None]
+    assert {c["id"] for c in detail.json()["children"]} == {c["id"] for c in children}
+    shown = call(e, "GET", f"/api/buds/tasks/{task['id']}", e.owner)
+    assert shown.status_code == 200, shown.text
+    view = shown.json()["task"]
+    assert view["handoff"]["target"] is None and "handoff_name" not in view
+    assert view["handoff_note"] == "Could not check this Bud right now."
+    assert "secret" not in shown.text
+    listing = call(e, "GET", "/api/buds/tasks", e.owner, params={"workspace": e.workspace})
+    assert listing.status_code == 200
+    noted = [t for t in listing.json()["items"] if t["id"] == task["id"]][0]
+    assert noted["handoff_note"] == "Could not check this Bud right now."
+
+
+def test_admin_sees_child_and_handoff_name(env):
+    e = env
+    other = str(uuid4())
+    e.functions.buds[other] = {"id": other, "workspace_id": e.workspace, "name": "Designer"}
+    parent, children, _ = delegated(e, user=e.member)
+    seen = call(e, "GET", f"/api/buds/tasks/{children[0]['id']}", e.admin)
+    assert seen.status_code == 200 and seen.json()["task"]["parent_id"] == parent["id"]
+    task = assign(e, user=e.member).json()["task"]
+    worker = running(e, task["id"])
+    e.tasks.set_handoff(task["id"], {"target": other, "request": "Design it"}, worker_id=worker)
+    shown = call(e, "GET", f"/api/buds/tasks/{task['id']}", e.admin).json()["task"]
+    assert shown["handoff_name"] == "Designer" and shown["handoff"]["target"] == other
+
+
+def part_awaiting(e, user=None):
+    """A split task whose second part (another Bud) asks for approval."""
+    parent, children, helper = delegated(e, user=user)
+    review = children[1]
+    worker = running(e, review["id"])
+    approval = e.tasks.request_approval(review["id"], 1, "Comment on the PR", worker_id=worker)
+    return parent, review, approval
+
+
+def test_parent_detail_shows_a_part_approval_with_its_bud(env):
+    e = env
+    parent, review, approval = part_awaiting(e)
+    path = f"/api/buds/tasks/{parent['id']}"
+    for user in (e.owner, e.admin):
+        body = call(e, "GET", path, user).json()
+        assert body["task"]["state"] == "waiting_for_children"
+        assert body["approval"] == {
+            "id": approval["id"],
+            "step": 1,
+            "preview": "Comment on the PR",
+            "state": "pending",
+            "created": approval["created"],
+            "task": review["id"],
+            "name": "Reviewer",
+        }
+    assert call(e, "GET", path, e.member).status_code == 404
+    assert call(e, "GET", path, e.outsider).status_code == 403
+    # The part's own detail still shows its approval in the usual shape.
+    own = call(e, "GET", f"/api/buds/tasks/{review['id']}", e.owner).json()["approval"]
+    assert own["id"] == approval["id"] and "task" not in own
+
+
+def test_no_part_approval_once_the_part_is_cancelled(env):
+    e = env
+    parent, review, _ = part_awaiting(e)
+    # A cancelled part's approval is cancelled with it, so the parent shows none.
+    e.tasks.cancel(review["id"], e.owner)
+    body = call(e, "GET", f"/api/buds/tasks/{parent['id']}", e.owner).json()
+    assert body["approval"] is None
+
+
+def test_part_approval_decided_through_the_parent_view(env):
+    e = env
+    parent, review, approval = part_awaiting(e)
+    path = f"/api/buds/approvals/{approval['id']}"
+    assert call(e, "POST", path, e.member, json={"approve": True}).status_code == 403
+    assert call(e, "POST", path, e.outsider, json={"approve": True}).status_code == 403
+    assert e.tasks.approval(approval["id"])["state"] == "pending"
+    approved = call(e, "POST", path, e.owner, json={"approve": True})
+    assert approved.status_code == 200, approved.text
+    assert e.tasks.approval(approval["id"])["decided_by"] == e.owner
+    assert e.tasks.get(review["id"])["state"] == "running"
+    after = call(e, "GET", f"/api/buds/tasks/{parent['id']}", e.owner).json()
+    assert after["approval"] is None
+
+    _, _, by_admin = part_awaiting(e)
+    path = f"/api/buds/approvals/{by_admin['id']}"
+    assert call(e, "POST", path, e.admin, json={"approve": False}).status_code == 200
+    assert e.tasks.approval(by_admin["id"])["state"] == "rejected"

@@ -8,6 +8,7 @@ the app can find the task again for a question after the chat was closed. While
 answers exactly like a route that does not exist.
 """
 
+import logging
 from types import SimpleNamespace
 from typing import Annotated, Literal
 from urllib.parse import urlencode
@@ -37,11 +38,18 @@ TASK_FIELDS = (
     "error",
     "origin",
     "reply_to",
+    "fit",
+    "topic",
+    "handoff",
     "created",
     "updated",
 )
 STEP_FIELDS = ("seq", "tool", "state", "summary", "external_ref")
 APPROVAL_FIELDS = ("id", "step", "preview", "state", "created")
+CHILD_FIELDS = ("id", "dot", "title", "state")
+HANDOFF_GONE = "That Bud is no longer in this workspace."
+HANDOFF_UNCHECKED = "Could not check this Bud right now."
+log = logging.getLogger(__name__)
 ACTIVITY_FIELDS = (
     "id",
     "actor_kind",
@@ -88,6 +96,48 @@ def _conflict(error):
     return JSONResponse({"error": str(error)}, status_code=409)
 
 
+class _Team:
+    """The workspace's Bud names, fetched from the backend at most once per request.
+
+    A failed fetch fails closed: no names, and ``failed`` set so hand-offs are not shown."""
+
+    def __init__(self, authority, workspace):
+        self.authority, self.workspace, self.names, self.failed = authority, workspace, None, False
+
+    def name(self, bud):
+        if self.names is None:
+            try:
+                self.names = {b["id"]: b["name"] for b in self.authority.team(self.workspace)}
+            except Exception as error:
+                log.warning("Bud team lookup failed: %s", type(error).__name__)
+                self.names, self.failed = {}, True
+        return self.names.get(str(bud))
+
+    def has(self, bud):
+        self.name(bud)
+        return str(bud) in self.names
+
+
+def _task_view(task, team):
+    """Public task fields; a hand-off to a Bud no longer in the workspace loses its target."""
+    # A stored hand-off that is not an object (malformed) is returned as null, never raw.
+    view = _pick(task, TASK_FIELDS)
+    handoff = view.get("handoff")
+    if isinstance(handoff, dict):
+        handoff = {key: handoff.get(key) for key in ("target", "request", "context")}
+        target = handoff["target"]
+        if target != "main":
+            if target is not None and team.has(target):
+                view["handoff_name"] = team.name(target)
+            else:
+                handoff["target"] = None
+                view["handoff_note"] = HANDOFF_UNCHECKED if team.failed else HANDOFF_GONE
+        view["handoff"] = handoff
+    elif handoff is not None:
+        view["handoff"] = None
+    return view
+
+
 def _title(body):
     if body.title and body.title.strip():
         return body.title.strip()
@@ -118,17 +168,47 @@ def install(app, config, store, identity, auth):
         except LookupError:
             raise HTTPException(404) from None
         user = identity.require(token, task["workspace"])["id"]
-        if task["assigned_by"] != user and not is_admin(task["workspace"], user):
+        owner = task["assigned_by"]
+        if task["parent_id"] is not None:  # a delegated part follows its parent's visibility
+            try:
+                owner = service.tasks.get(task["parent_id"])["assigned_by"]
+            except LookupError:
+                raise HTTPException(404) from None
+        if owner != user and not is_admin(task["workspace"], user):
             raise HTTPException(404)
         return task, user
 
     def detail(task_id):
         task = service.tasks.get(task_id)
+        team = _Team(service.authority, task["workspace"])
+        children = service.tasks.children(task_id)
+        approval = _pick(service.tasks.pending_approval(task_id), APPROVAL_FIELDS)
+        if approval is None:
+            approval = part_approval(children, team)
         return {
-            "task": _pick(task, TASK_FIELDS),
+            "task": _task_view(task, team),
+            "children": [
+                {**_pick(child, CHILD_FIELDS), "name": team.name(child["dot"])}
+                for child in children
+            ],
             "steps": [_pick(step, STEP_FIELDS) for step in service.tasks.steps(task_id)],
-            "approval": _pick(service.tasks.pending_approval(task_id), APPROVAL_FIELDS),
+            "approval": approval,
         }
+
+    def part_approval(children, team):
+        """A waiting parent shows its first part's pending approval, with that part's id and
+        Bud name, so the person can decide it from the task they assigned."""
+        for child in children:
+            if child["state"] != "awaiting_approval":
+                continue
+            pending = service.tasks.pending_approval(child["id"])
+            if pending is not None:
+                return {
+                    **_pick(pending, APPROVAL_FIELDS),
+                    "task": child["id"],
+                    "name": team.name(child["dot"]),
+                }
+        return None
 
     @app.get("/api/buds/features")
     def features(request: Request):
@@ -159,7 +239,7 @@ def install(app, config, store, identity, auth):
             reply_to=str(body.question),
         )
         if not created:
-            return {"task": _pick(task, TASK_FIELDS)}
+            return {"task": _task_view(task, _Team(service.authority, workspace))}
         service.activity.record(
             workspace,
             "person",
@@ -169,7 +249,7 @@ def install(app, config, store, identity, auth):
             task=task["id"],
             visible_to="user:" + user,
         )
-        return {"task": _pick(task, TASK_FIELDS)}
+        return {"task": _task_view(task, _Team(service.authority, workspace))}
 
     @app.get("/api/buds/tasks")
     def listing(request: Request, workspace: UUID, dot: UUID | None = None):
@@ -181,8 +261,10 @@ def install(app, config, store, identity, auth):
             user,
             dot=str(dot) if dot else None,
             everyone=is_admin(workspace, user),
+            top_level=True,
         )
-        return {"items": [_pick(row, TASK_FIELDS) for row in rows]}
+        team = _Team(service.authority, workspace)
+        return {"items": [_task_view(row, team) for row in rows]}
 
     @app.get("/api/buds/tasks/{task_id}")
     def read(request: Request, task_id: UUID):
@@ -206,6 +288,7 @@ def install(app, config, store, identity, auth):
             raise HTTPException(404)
         task = service.tasks.get(approval["task"])
         user = identity.require(token, task["workspace"])["id"]
+        # A delegated part carries its parent's assigner, so the same people decide its steps.
         if not service.authority.can_approve(task["workspace"], user, task["assigned_by"]):
             raise Denied("Only the person who assigned this task or a workspace admin can decide.")
         try:
