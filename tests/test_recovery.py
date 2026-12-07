@@ -17,8 +17,16 @@ def test_restored_ledger_preserves_money_replay_private_sessions_and_pending_wor
     store = Store(f"sqlite:///{source}", encryption_key=key)
     store.customer("workspace", "customer")
     now = int(time.time())
-    store.subscription("evt_paid", "customer", "subscription", "monthly", "active",
-                       now - 10, now + 86400, PLAN_POLICY["monthly"])
+    store.subscription(
+        "evt_paid",
+        "customer",
+        "subscription",
+        "monthly",
+        "active",
+        now - 10,
+        now + 86400,
+        PLAN_POLICY["monthly"],
+    )
     store.session("private-session", {"access_token": "synthetic-private-value"})
     token = store.create_run("member", "workspace", "codex", "request-0001")["token"]
     run = store.run(token)
@@ -38,8 +46,19 @@ def test_restored_ledger_preserves_money_replay_private_sessions_and_pending_wor
     assert recovered.reserve(run, "completed", 100)[1] == b"private-result"
     recovered.settle(completed, 80, b"private-result")
     assert recovered.balance("workspace") == before
-    assert recovered.subscription("evt_paid", "customer", "subscription", "monthly", "active",
-                                  now - 10, now + 86400, PLAN_POLICY["monthly"]) is False
+    assert (
+        recovered.subscription(
+            "evt_paid",
+            "customer",
+            "subscription",
+            "monthly",
+            "active",
+            now - 10,
+            now + 86400,
+            PLAN_POLICY["monthly"],
+        )
+        is False
+    )
 
     recovered.settle(pending, None)
     assert recovered.balance("workspace")["spent"] == 280

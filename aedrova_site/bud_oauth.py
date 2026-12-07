@@ -245,7 +245,6 @@ class BudOAuth:
                 payload,
             )
         if provider == "stripe":
-
             from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
             parts = urlsplit(self.config.stripe_bud_authorize_url)
@@ -299,14 +298,11 @@ class BudOAuth:
                 body["code_verifier"] = verifier
         token_url = PROVIDERS[provider][1]
         if provider == "figma" and refresh:
-
-
             token_url = "https://api.figma.com/v1/oauth/refresh"
             body = {"refresh_token": refresh}
         headers = {"Accept": "application/json"}
         kwargs = {"auth": (client_id, client_secret)}
         if provider == "github":
-
             body.update(client_id=client_id, client_secret=client_secret)
             kwargs = {}
         if provider == "tiktok":
@@ -323,7 +319,6 @@ class BudOAuth:
                 if response.status_code in {400, 401, 403} or (
                     provider == "supabase" and refresh and response.status_code == 404
                 ):
-
                     raise Denied("Needs authorization")
                 response.raise_for_status()
                 raw = bytearray()
@@ -335,8 +330,6 @@ class BudOAuth:
             if not isinstance(result, dict):
                 raise Denied("Unsupported authorization response.")
             if result.get("error"):
-
-
                 raise Denied("Needs authorization")
             access = result.get("access_token", "")
             refresh_token = result.get("refresh_token", refresh or "")
@@ -426,8 +419,6 @@ class BudOAuth:
                     **({"team": token.get("team", "")} if provider == "vercel" else {}),
                 )
                 if provider == "vercel" and len(payload["choices"]) == 1:
-
-
                     resource = payload["choices"][0]["id"]
                 else:
                     payload.pop("proof", None)
@@ -453,7 +444,6 @@ class BudOAuth:
             connection_id, status = result["id"], "connected"
             return result
         finally:
-
             if status != "choose_resource":
                 payload = {k: payload[k] for k in ("dot", "user", "provider", "resource")}
             with self.store.tx() as db:

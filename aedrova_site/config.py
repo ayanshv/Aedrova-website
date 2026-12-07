@@ -98,6 +98,7 @@ class Config:
     azure_openai_deployment: str = ""
     azure_openai_key: str = field(default="", repr=False)
     bud_task_budget_microusd: int = 500000
+    bud_monitor_report_budget_microusd: int = 100000
     bud_task_max_steps: int = 24
     usage_limits: dict = field(default_factory=dict)
     company_budget_microusd: int = 100_000_000
@@ -190,7 +191,6 @@ class Config:
         }:
             raise ValueError("Choose development, staging or production environment.")
         if self.deployment_environment == "staging":
-
             if not self.production or not self.supabase_database:
                 raise ValueError("Staging requires HTTPS and a separate Supabase database.")
             if urlparse(self.supabase_url).hostname == "cpelagtufyocepnqcqqd.supabase.co":
@@ -353,6 +353,13 @@ class Config:
             or not 0 < self.bud_task_budget_microusd <= 5_000_000
         ):
             raise ValueError("Configure a Bud task cost budget between 1 and 5000000 micro-USD.")
+        if (
+            type(self.bud_monitor_report_budget_microusd) is not int
+            or not 0 < self.bud_monitor_report_budget_microusd <= 1_000_000
+        ):
+            raise ValueError(
+                "Configure a Bud daily update cost budget between 1 and 1000000 micro-USD."
+            )
         if type(self.bud_task_max_steps) is not int or not 1 <= self.bud_task_max_steps <= 200:
             raise ValueError("Configure a bounded Bud task step limit between 1 and 200.")
         if self.bud_tasks_enabled:
@@ -372,9 +379,7 @@ class Config:
         ):
             raise ValueError("Free activation requires a configured AI or speech service.")
         for name, plan in self.plans.items():
-            if name not in SUBSCRIPTION_POLICY or not plan.get("price_id", "").startswith(
-                "price_"
-            ):
+            if name not in SUBSCRIPTION_POLICY or not plan.get("price_id", "").startswith("price_"):
                 raise ValueError("Use approved Stripe plan and price identifiers.")
             for key in ("amount_cents", "allowance_microusd", "concurrency"):
                 if type(plan.get(key)) is not int or plan[key] <= 0:

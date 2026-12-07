@@ -112,9 +112,7 @@ class PostgresPushData:
     def delivery(self, identifier):
         """One notification with its recipient's devices and unseen count, or None."""
         with self.store.tx(write=False) as db:
-            row = db.execute(
-                text("SELECT public.push_delivery(:id)"), {"id": identifier}
-            ).scalar()
+            row = db.execute(text("SELECT public.push_delivery(:id)"), {"id": identifier}).scalar()
         return dict(row) if row else None
 
     def forget(self, token):

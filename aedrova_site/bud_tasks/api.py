@@ -210,6 +210,10 @@ def install(app, config, store, identity, auth):
                 }
         return None
 
+    from aedrova_site.bud_tasks import monitor_api
+
+    monitor_api.install(app, service, store, identity, signed_in, is_admin)
+
     @app.get("/api/buds/features")
     def features(request: Request):
         identity.user(auth(request))

@@ -60,6 +60,9 @@ def test_all_private_routes_reject_anonymous_schema_valid_requests(tmp_path):
         "/api/buds/tasks/{task_id}/cancel",
         "/api/buds/approvals/{approval_id}",
         "/api/activity",
+        "/api/buds/monitors",
+        "/api/buds/monitors/{monitor_id}",
+        "/api/buds/monitors/{monitor_id}/run",
     }
     by_path = {row["path"]: row["boundary"] for row in rows}
     assert {by_path.get(path) for path in bud_task_routes} == {

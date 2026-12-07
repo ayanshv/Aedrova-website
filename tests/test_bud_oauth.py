@@ -615,11 +615,14 @@ def test_revoked_refresh_returned_with_http_200_requires_reauthorization(system,
     setattr(oauth.config, prefix + "_client_id", "client-id")
     setattr(oauth.config, prefix + "_client_secret", "client-secret")
     oauth.client.close()
-    oauth.client = httpx.Client(transport=httpx.MockTransport(
-        lambda request: httpx.Response(200, json={
-            "error": "invalid_grant", "error_description": "private-provider-details"
-        })
-    ))
+    oauth.client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(
+                200,
+                json={"error": "invalid_grant", "error_description": "private-provider-details"},
+            )
+        )
+    )
     with pytest.raises(Denied, match="^Needs authorization$"):
         oauth.token(provider, refresh="revoked-refresh-private")
 
@@ -629,9 +632,11 @@ def test_supabase_revoked_refresh_not_found_requires_reauthorization(system):
     oauth.config.supabase_bud_client_id = "client-id"
     oauth.config.supabase_bud_client_secret = "client-secret"
     oauth.client.close()
-    oauth.client = httpx.Client(transport=httpx.MockTransport(
-        lambda request: httpx.Response(404, json={"message": "Token not found"})
-    ))
+    oauth.client = httpx.Client(
+        transport=httpx.MockTransport(
+            lambda request: httpx.Response(404, json={"message": "Token not found"})
+        )
+    )
     with pytest.raises(Denied, match="^Needs authorization$"):
         oauth.token("supabase", refresh="revoked-refresh-private")
 

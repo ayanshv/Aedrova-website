@@ -152,7 +152,6 @@ class ReadProvider:
 
     def request(self, token, url, *, headers=None, body=None, list_response=False):
         try:
-
             with self.client.stream(
                 "POST" if body is not None else "GET",
                 url,

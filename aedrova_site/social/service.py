@@ -288,7 +288,6 @@ class SocialService:
             permission = self.permission(db, grant["id"], body.channel)
             channel = json.loads(permission["metadata"])
 
-
             if (
                 channel["platform"] in {"instagram", "tiktok", "youtube", "pinterest"}
                 and not body.assets

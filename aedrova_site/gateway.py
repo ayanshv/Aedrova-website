@@ -23,7 +23,6 @@ def cost(usage, model):
     if type(inputs) is not int or type(outputs) is not int or inputs < 0 or outputs < 0:
         return None
 
-
     details = usage.get("input_tokens_details") or {}
     if not isinstance(details, dict):
         return None
@@ -203,8 +202,6 @@ async def inference(request: Request, provider, config, store, identity, *, comp
     ):
         raise Denied("Invalid tool definitions.")
 
-
-
     def remote_content(value):
         stack = [(value, 0)]
         visited = 0
@@ -269,8 +266,6 @@ async def inference(request: Request, provider, config, store, identity, *, comp
                 if key in {"input", "instructions", "service_tier"}
             }
     else:
-
-
         if (
             body.get("inference_geo", "global") != "global"
             or body.get("speed", "standard") != "standard"
@@ -301,8 +296,6 @@ async def inference(request: Request, provider, config, store, identity, *, comp
         raise Denied("Invalid output limit.") from exc
     body["model"] = model["id"]
     if compact:
-
-
         output = 128000
     else:
         body[output_key] = output
@@ -348,7 +341,6 @@ async def inference(request: Request, provider, config, store, identity, *, comp
             ):
                 async with client.stream("POST", url, headers=headers, content=encoded) as upstream:
                     if upstream.status_code != 200:
-
                         await asyncio.to_thread(store.settle, identifier, 0)
                         settled = True
                         failure = {
@@ -389,8 +381,7 @@ async def inference(request: Request, provider, config, store, identity, *, comp
                 store.settle,
                 identifier,
                 (
-                    (cost(usage, model) or 0)
-                    + searches(result, streaming) * WEB_SEARCH_MICROUSD
+                    (cost(usage, model) or 0) + searches(result, streaming) * WEB_SEARCH_MICROUSD
                     if searching and cost(usage, model) is not None
                     else cost(usage, model)
                 )
@@ -426,7 +417,6 @@ async def inference(request: Request, provider, config, store, identity, *, comp
                 yield b'{"error":{"message":"Managed model connection interrupted."}}'
         finally:
             if not settled:
-
                 try:
                     await asyncio.shield(asyncio.to_thread(store.settle, identifier, None))
                 except SQLAlchemyError:

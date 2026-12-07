@@ -69,7 +69,6 @@ class BufferAdapter:
     @staticmethod
     def disconnect_provider():
 
-
         return "Remove Aedrova from Buffer's connected apps to revoke the provider grant."
 
     def token(self, client_id, client_secret, redirect, *, code=None, verifier=None, refresh=None):
@@ -111,7 +110,6 @@ class BufferAdapter:
         except Denied:
             raise
         except (httpx.HTTPError, ValueError, KeyError, TypeError):
-
             raise Denied("Needs authorization") from None
 
     @staticmethod
@@ -243,7 +241,6 @@ class BufferAdapter:
             mode="customScheduled" if post.get("due_at") else "shareNow",
         )
         if post.get("platform") == "instagram":
-
             payload["metadata"] = {
                 "instagram": {
                     "type": "reel" if any(a["kind"] == "video" for a in post["assets"]) else "post",

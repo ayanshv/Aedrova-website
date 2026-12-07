@@ -183,11 +183,14 @@ def test_waitlist_ai_pilot_only_funds_and_runs_in_the_configured_workspace(tmp_p
         run = start(client, pilot, "pilot-allowed-attempt")
         assert run.status_code == 200
         config.ai_pilot_workspace = sibling
-        assert client.post(
-            "/gateway/codex/v1/responses",
-            headers={"Authorization": "Bearer " + run.json()["token"]},
-            json={},
-        ).status_code == 403
+        assert (
+            client.post(
+                "/gateway/codex/v1/responses",
+                headers={"Authorization": "Bearer " + run.json()["token"]},
+                json={},
+            ).status_code
+            == 403
+        )
         assert app.state.store.balance(pilot)["reserved"] == 0
 
 
