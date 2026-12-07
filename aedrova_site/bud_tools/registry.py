@@ -12,7 +12,7 @@ One calling path for every tool, read or write:
         earlier = tool.find(client, token, grant["resource"], key, clean)
 
 ``find`` receives the same validated input as ``run`` (``input`` defaults to None for finds
-that need only the key) so it can search narrowly, for example one payment's refunds.
+that need only the key) so it can search narrowly, for example one customer's invoices.
 The tools in a Toolset are bound copies: reads already carry the connections service and
 grant they need, and the "resource" choice (present only when one provider has several
 usable grants) is removed from the input before ``run`` sees it. Rows keep only the

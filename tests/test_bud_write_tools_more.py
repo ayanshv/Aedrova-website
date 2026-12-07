@@ -136,42 +136,9 @@ def test_stripe_sends_idempotency_key_and_metadata():
     }
     assert result["total"] == 3500
 
-    refund = {
-        "id": "re_1",
-        "object": "refund",
-        "payment_intent": "pi_123",
-        "amount": 1000,
-        "currency": "usd",
-        "status": "succeeded",
-        "metadata": {"aedrova_key": KEY},
-    }
-    back = tool("stripe.refund")
-    recorder = Recorder(
-        {
-            ("POST", "/v1/refunds"): refund,
-            ("GET", "/v1/refunds/re_1"): refund,
-            ("GET", "/v1/refunds?payment_intent=pi_123&limit=100"): {
-                "data": [refund],
-                "has_more": False,
-            },
-        }
-    )
-    with recorder.client() as client:
-        clean = validate(back, {"payment_intent": "pi_123"})
-        result = back.run(client, "t", ACCOUNT, clean, KEY)
-        assert back.verify(client, "t", ACCOUNT, result) is True
-        assert back.find(client, "t", ACCOUNT, KEY, clean)["id"] == "re_1"
-    assert recorder.seen[0].headers["Idempotency-Key"] == KEY
-    assert form(recorder.seen[0]) == {"payment_intent": "pi_123", "metadata[aedrova_key]": KEY}
-
-    other = {**refund, "metadata": {"aedrova_key": "task-9:1"}}
-    recorder = Recorder({("GET", "/v1/refunds/re_1"): other})
-    with recorder.client() as client:
-        assert back.verify(client, "t", ACCOUNT, result) is False
-
 
 def test_stripe_actions_are_consequential():
-    names = {"stripe.create_coupon", "stripe.create_invoice_draft", "stripe.refund"}
+    names = {"stripe.create_coupon", "stripe.create_invoice_draft"}
     writes = {t.name: t for t in tools() if t.provider == "stripe" and t.effect == "write"}
     assert set(writes) == names
     assert all(t.risk == "consequential" for t in writes.values())
@@ -189,12 +156,6 @@ def test_stripe_actions_are_consequential():
         with pytest.raises(Denied):
             create.run(httpx.Client(), "t", ACCOUNT, validate(create, bad), KEY)
     with pytest.raises(Denied):
-        validate(writes["stripe.refund"], {"payment_intent": "pi_1", "amount": 0})
-    with pytest.raises(Denied):
-        writes["stripe.refund"].run(
-            httpx.Client(), "t", ACCOUNT, {"payment_intent": "ch_1/../x"}, KEY
-        )
-    with pytest.raises(Denied):
         validate(
             writes["stripe.create_invoice_draft"],
             {"customer": "cus_1", "currency": "usd", "items": [{"description": "x", "amount": 0}]},
@@ -210,10 +171,19 @@ def test_stripe_actions_are_consequential():
 
 
 def test_stripe_403_asks_to_reconnect():
-    denied = Recorder({("POST", "/v1/refunds"): httpx.Response(403, json={})})
+    create = tool("stripe.create_coupon")
+    denied = Recorder({("POST", "/v1/coupons"): httpx.Response(403, json={})})
+    clean = validate(create, {"percent_off": 20, "duration": "once"})
     with denied.client() as client:
         with pytest.raises(Denied, match="Reconnect Stripe to allow actions"):
-            tool("stripe.refund").run(client, "t", ACCOUNT, {"payment_intent": "pi_1"}, KEY)
+            create.run(client, "t", ACCOUNT, clean, KEY)
+
+
+def test_no_stripe_refund_tool_is_registered():
+    """The Stripe App has no refund_write permission, so no Bud may offer a refund."""
+    stripe = {t.name for t in tools() if t.provider == "stripe"}
+    assert stripe and "stripe.refund" not in stripe
+    assert not any("refund" in name.split(".", 1)[1] for name in stripe)
 
 
 # ---------------------------------------------------------------- Buffer
@@ -689,65 +659,33 @@ def test_invoice_with_missing_items_is_not_reported_done():
         assert draft.verify(client, "t", ACCOUNT, found) is False
 
 
-def test_refund_find_is_scoped_to_the_payment_and_pages():
-    back = tool("stripe.refund")
+def test_invoice_find_is_scoped_to_the_customer_and_pages():
+    draft = tool("stripe.create_invoice_draft")
     mine = {
-        "id": "re_2",
-        "payment_intent": "pi_123",
-        "amount": 500,
+        "id": "in_2",
+        "status": "draft",
+        "customer": "cus_123",
         "currency": "usd",
-        "status": "succeeded",
-        "metadata": {"aedrova_key": KEY},
+        "subtotal": 500,
+        "metadata": {"aedrova_key": KEY, "aedrova_total": "500", "aedrova_items": "1"},
     }
     recorder = Recorder(
         {
-            ("GET", "/v1/refunds?payment_intent=pi_123&limit=100"): {
-                "data": [{**mine, "id": "re_1", "metadata": {}}],
+            ("GET", "/v1/invoices?customer=cus_123&limit=100"): {
+                "data": [{**mine, "id": "in_1", "metadata": {}}],
                 "has_more": True,
             },
-            ("GET", "/v1/refunds?payment_intent=pi_123&limit=100&starting_after=re_1"): {
+            ("GET", "/v1/invoices?customer=cus_123&limit=100&starting_after=in_1"): {
                 "data": [mine],
                 "has_more": False,
             },
         }
     )
     with recorder.client() as client:
-        assert back.find(client, "t", ACCOUNT, KEY, {"payment_intent": "pi_123"})["id"] == "re_2"
-        with pytest.raises(Denied):
-            back.find(client, "t", ACCOUNT, KEY)
+        assert draft.find(client, "t", ACCOUNT, KEY, {"customer": "cus_123"})["id"] == "in_2"
 
 
 def test_stripe_branches_and_find_misses():
-    back = tool("stripe.refund")
-    partial = {
-        "id": "re_1",
-        "payment_intent": "pi_123",
-        "amount": 500,
-        "currency": "usd",
-        "status": "pending",
-        "metadata": {"aedrova_key": KEY},
-    }
-    recorder = Recorder(
-        {
-            ("POST", "/v1/refunds"): partial,
-            ("GET", "/v1/refunds/re_1"): partial,
-            ("GET", "/v1/refunds?payment_intent=pi_9&limit=100"): {
-                "data": [{**partial, "metadata": {}}],
-                "has_more": False,
-            },
-        }
-    )
-    clean = validate(back, {"payment_intent": "pi_123", "amount": 500})
-    with recorder.client() as client:
-        result = back.run(client, "t", ACCOUNT, clean, KEY)
-        assert back.verify(client, "t", ACCOUNT, result) is True
-        assert back.find(client, "t", ACCOUNT, KEY, {"payment_intent": "pi_9"}) is None
-    assert form(recorder.seen[0]) == {
-        "payment_intent": "pi_123",
-        "amount": "500",
-        "metadata[aedrova_key]": KEY,
-    }
-
     create = tool("stripe.create_coupon")
     fixed = coupon(percent_off=None, amount_off=500, currency="usd", duration="repeating")
     recorder = Recorder(
