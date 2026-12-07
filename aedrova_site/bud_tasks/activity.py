@@ -148,7 +148,7 @@ class Activity:
             )
         return _row(values)
 
-    def _visible(self, workspace, user, channels):
+    def _visible(self, workspace, user, channels, actor=None):
         """WHERE clause and parameters limiting rows to what this caller may read."""
         params = {"w": workspace, "me": f"user:{user}"}
         allowed = ["visible_to='workspace'", "visible_to=:me"]
@@ -158,15 +158,19 @@ class Activity:
             names.append(f":c{index}")
         if names:
             allowed.append(f"visible_to IN ({', '.join(names)})")
-        return f"workspace=:w AND ({' OR '.join(allowed)})", params
+        where = f"workspace=:w AND ({' OR '.join(allowed)})"
+        if actor is not None:
+            where += " AND actor_kind='bud' AND actor=:actor"
+            params["actor"] = str(actor)
+        return where, params
 
-    def search(self, workspace, user, query, *, days=30, limit=8, channels=()):
+    def search(self, workspace, user, query, *, days=30, limit=8, channels=(), actor=None):
         """Entries matching any query word, ranked by how many words match, newest first."""
         _require_user(user)
         words = search_words(query)
         if not words:
             return []
-        where, params = self._visible(workspace, user, channels)
+        where, params = self._visible(workspace, user, channels, actor)
         params["since"] = self.now() - int(days) * DAY
         params["limit"] = max(1, min(int(limit), 50))
         if self.postgres:
@@ -217,9 +221,9 @@ class Activity:
         with self.store.tx(write=False) as db:
             return [_row(row) for row in db.execute(text(sql), params).mappings()]
 
-    def recent(self, workspace, user, *, limit=20, channels=()):
+    def recent(self, workspace, user, *, limit=20, channels=(), actor=None):
         _require_user(user)
-        where, params = self._visible(workspace, user, channels)
+        where, params = self._visible(workspace, user, channels, actor)
         params["limit"] = max(1, min(int(limit), 200))
         sql = (
             f"SELECT * FROM workspace_activity WHERE {where} ORDER BY created DESC, id LIMIT :limit"

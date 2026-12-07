@@ -663,3 +663,82 @@ def test_part_column_is_added_once(tasks):
     parent = leased_parent(tasks)
     tasks.create_children(parent["id"], parts(2), worker_id="worker-p")
     assert [c["title"] for c in tasks.children(parent["id"])] == ["Part 0", "Part 1"]
+
+
+def test_ended_hooks_run_for_terminal_moves_and_cancelled_parts(tasks):
+    seen = []
+    tasks.ended.append(lambda db, task_id: seen.append(task_id))
+    done = new_task(tasks)
+    tasks.transition(done["id"], "planning")
+    assert seen == []
+    tasks.transition(done["id"], "completed", result={"summary": "ok"})
+    assert seen == [done["id"]]
+    parent = leased_parent(tasks)
+    children = tasks.create_children(parent["id"], parts(2), worker_id="worker-p")
+    seen.clear()
+    tasks.cancel(parent["id"], parent["assigned_by"])
+    assert sorted(seen) == sorted([parent["id"], *(child["id"] for child in children)])
+
+
+def device_store(tasks):
+    from aedrova_site.bud_tasks.device import DeviceStore
+
+    devices = DeviceStore(tasks.store, clock=tasks.clock)
+    devices.attach(tasks)
+    return devices
+
+
+def waiting_for_app(tasks, devices, worker="worker-p"):
+    """A running task that asked the desktop for one browser step and now waits for it."""
+    task = leased_parent(tasks, worker)
+    step = devices.enqueue(task["id"], task["workspace"], task["assigned_by"], "read", {}, "step-1")
+    tasks.transition(task["id"], "waiting_for_app", worker_id=worker)
+    return task, step
+
+
+def test_waiting_for_app_transitions(tasks):
+    assert "waiting_for_app" in STATES
+    devices = device_store(tasks)
+    task, _ = waiting_for_app(tasks, devices)
+    waiting = tasks.get(task["id"])
+    assert waiting["state"] == "waiting_for_app"
+    assert waiting["lease_owner"] is None and waiting["attempts"] == 0
+    assert tasks.lease("worker-q") is None  # not leasable
+    with pytest.raises(ValueError):
+        tasks.transition(task["id"], "running")  # only a finished step wakes it
+    with pytest.raises(ValueError):
+        tasks.transition(task["id"], "completed")
+    assigned = new_task(tasks)
+    with pytest.raises(ValueError):
+        tasks.transition(assigned["id"], "waiting_for_app")  # only from running
+
+
+def test_wake_device_tasks_after_step_finished_or_expired(tasks):
+    devices = device_store(tasks)
+    task, step = waiting_for_app(tasks, devices)
+    other, _ = waiting_for_app(tasks, devices, worker="worker-o")
+    assert tasks.wake_device_tasks(devices) == 0  # both still pending
+    devices.beat(task["assigned_by"], "desktop-1")
+    claimed = devices.claim(task["assigned_by"], "desktop-1")
+    assert claimed["id"] == step["id"]
+    assert tasks.wake_device_tasks(devices) == 0  # claimed, not finished
+    devices.finish(step["id"], task["assigned_by"], "desktop-1", "Page text", True)
+    assert tasks.wake_device_tasks(devices) == 1
+    woken = tasks.get(task["id"])
+    assert woken["state"] == "running" and woken["lease_owner"] is None
+    assert tasks.get(other["id"])["state"] == "waiting_for_app"
+    tasks.clock_ref.now += 601  # the other step is never picked up
+    assert tasks.wake_device_tasks(devices) == 1
+    assert tasks.get(other["id"])["state"] == "running"
+    assert tasks.wake_device_tasks(devices) == 0
+    assert {tasks.lease("w1")["id"], tasks.lease("w2")["id"]} == {task["id"], other["id"]}
+
+
+def test_waiting_for_app_task_can_be_cancelled_and_is_never_woken(tasks):
+    devices = device_store(tasks)
+    task, step = waiting_for_app(tasks, devices)
+    tasks.cancel(task["id"], task["assigned_by"])
+    assert tasks.get(task["id"])["state"] == "cancelled"
+    assert devices.get(step["id"])["state"] == "expired"  # the ended hook ran
+    assert tasks.wake_device_tasks(devices) == 0
+    assert tasks.get(task["id"])["state"] == "cancelled"
