@@ -61,7 +61,8 @@ def build_deps(config):
     dots = DotService(config, store, identity)
     dots.connections = BudConnections(dots)
     tasks, activity, authority = TaskStore(store), Activity(store), Authority(store)
-    DeviceStore(store).attach(tasks)  # a task that ends expires its browser steps
+    devices = DeviceStore(store)
+    devices.attach(tasks)  # a task that ends expires its browser steps
     monitors = MonitorStore(store)
     deps = Deps(
         tasks=tasks,
@@ -71,6 +72,7 @@ def build_deps(config):
         connections=dots.connections,
         max_steps=config.bud_task_max_steps,
         monitors=monitors,
+        devices=devices,
         scheduler=Scheduler(monitors, tasks, authority, activity),
     )
 
@@ -95,11 +97,15 @@ def _renew(deps, task_id, worker, done, every):
 def run_once(deps, worker, *, renew_every=RENEW_EVERY):
     """Lease and run at most one task. Returns False when there was nothing to do.
 
-    Parents whose delegated parts have all ended are woken first, so they can be leased,
-    then due monitors become tasks. A scheduler error is logged by type and never stops
+    Parents whose delegated parts have all ended are woken first, then tasks whose browser step
+    on the desktop has finished or expired, so they can be leased; then due monitors become
+    tasks. A scheduler error is logged by type and never stops
     leasing. An unexpected error from the loop is re-raised after the lease is released.
     """
     deps.tasks.wake_parents()
+    devices = getattr(deps, "devices", None)
+    if devices is not None:
+        deps.tasks.wake_device_tasks(devices)
     scheduler = getattr(deps, "scheduler", None)
     if scheduler is not None:
         try:

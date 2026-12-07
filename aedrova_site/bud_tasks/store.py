@@ -17,6 +17,7 @@ STATES = (
     "running",
     "awaiting_approval",
     "waiting_for_children",
+    "waiting_for_app",
     "blocked",
     "completed",
     "failed",
@@ -37,6 +38,7 @@ TRANSITIONS = {
         "planning",
         "awaiting_approval",
         "waiting_for_children",
+        "waiting_for_app",
         "blocked",
         "completed",
         "failed",
@@ -45,6 +47,9 @@ TRANSITIONS = {
     "awaiting_approval": {"running", "failed", "cancelled"},
     # Entered only by create_children; left for running only by wake_parents.
     "waiting_for_children": {"running", "cancelled"},
+    # Entered when a task asks the person's desktop for a browser step; left for running only
+    # by wake_device_tasks, once that step is finished or expired.
+    "waiting_for_app": {"running", "cancelled"},
     "blocked": {"planning", "running", "failed", "cancelled"},
     "completed": set(),
     "failed": set(),
@@ -250,6 +255,8 @@ class TaskStore:
             raise ValueError(f"A task cannot move from {task['state']} to {state}.")
         if task["state"] == "waiting_for_children" and state == "running" and not wake:
             raise ValueError("A task waiting for its parts resumes only when they all end.")
+        if task["state"] == "waiting_for_app" and state == "running" and not wake:
+            raise ValueError("A task waiting for the desktop resumes only when its step ends.")
         values = {"id": task["id"], "state": state, "updated": self.now(), **fields}
         assignments = ", ".join(f"{key}=:{key}" for key in values if key != "id")
         if state not in LEASABLE:
@@ -484,6 +491,8 @@ class TaskStore:
             fields["result"] = json.dumps(result)
         if error is not None:
             fields["error"] = str(error)
+        if state == "waiting_for_app":
+            fields["attempts"] = 0  # waiting is progress, like an approval
         with self.store.tx() as db:
             task = self._get(db, task_id, lock=True)
             self._fence(task, worker_id)
@@ -905,5 +914,40 @@ class TaskStore:
                 if not row["total"] or row["ended"] != row["total"]:
                     continue
                 self._move(db, parent, "running", wake=True, children_ended=row["total"])
+                woken += 1
+        return woken
+
+    def wake_device_tasks(self, devices):
+        """Move each task waiting for the desktop whose browser step is finished or expired
+        back to running. Returns how many.
+
+        ``devices`` is the DeviceStore; its steps older than their expiry are expired first. A
+        task wakes once it has no pending or claimed step left. Candidates are locked (SKIP
+        LOCKED on Postgres) and re-checked under the lock, so a task cancelled meanwhile is
+        never woken."""
+        with self.store.tx(write=False) as db:  # cheap check before taking a write lock
+            if (
+                db.scalar(text("SELECT 1 FROM bud_tasks WHERE state='waiting_for_app' LIMIT 1"))
+                is None
+            ):
+                return 0
+        devices.expire()
+        open_step = (
+            "SELECT 1 FROM bud_device_steps s WHERE s.task=t.id "
+            "AND s.state IN ('pending','claimed')"
+        )
+        ready = (
+            "SELECT id FROM bud_tasks t WHERE state='waiting_for_app' "
+            f"AND NOT EXISTS ({open_step}) ORDER BY id LIMIT 50"
+        )
+        if self.postgres:
+            ready += " FOR UPDATE OF t SKIP LOCKED"
+        woken = 0
+        with self.store.tx() as db:
+            for task_id in db.scalars(text(ready)).all():
+                task = self._get(db, task_id, lock=True)
+                if task["state"] != "waiting_for_app":
+                    continue
+                self._move(db, task, "running", wake=True)
                 woken += 1
         return woken
