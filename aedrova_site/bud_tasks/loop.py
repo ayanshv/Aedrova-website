@@ -1824,7 +1824,7 @@ class _Run:
         if self.deps.devices is None or self.monitor is not None or self._is_part():
             return None
         try:
-            online = self.deps.devices.online(self.task["assigned_by"])
+            online = self.deps.devices.online(self.task["assigned_by"], self.task["workspace"])
         except Exception as error:  # the browser helps; the task can run without it
             LOG.warning("Bud task %s: the desktop could not be checked (%s)", self.id, _kind(error))
             online = False

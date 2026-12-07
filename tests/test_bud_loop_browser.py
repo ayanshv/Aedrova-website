@@ -100,6 +100,23 @@ def test_browser_offered_only_when_device_online(env):
     assert FIX in offline.calls[0]["instructions"]  # listed as unavailable, with the fix
 
 
+def test_browser_not_offered_when_the_app_is_open_on_another_workspace(env):
+    from uuid import uuid4
+
+    store = devices(env, online=False)
+    store.beat(env.user, DEVICE, workspace=str(uuid4()))  # Aedrova is open elsewhere
+    model = ScriptedModel(assess(), finish("Done."))
+    assert run_task(env.task(), deps(env, model), WORKER) == "completed"
+    assert "browser" not in model.calls[1]["functions"]
+    assert FIX in model.calls[0]["instructions"]  # listed as unavailable, with the fix
+
+    store.beat(env.user, DEVICE, workspace=env.workspace)  # now open on the task's workspace
+    here = ScriptedModel(assess(topic="another"), finish("Done."))
+    task = env.task(request="Another page check", title="Another")
+    assert run_task(task, deps(env, here), WORKER) == "completed"
+    assert "browser" in here.calls[1]["functions"]
+
+
 def test_browser_call_enqueues_one_step_and_task_waits(env, monkeypatch):
     devices(env)
     real = env.tasks.transition

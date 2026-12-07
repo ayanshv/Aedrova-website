@@ -31,10 +31,11 @@ log = logging.getLogger(__name__)
 class DeviceBody(BaseModel):
     model_config = {"extra": "forbid"}
     device_id: str = Field(pattern=DEVICE_PATTERN)
+    workspace: UUID | None = None  # the workspace open in the app
 
 
 class ClaimBody(DeviceBody):
-    workspace: UUID | None = None
+    pass
 
 
 class ResultBody(BaseModel):
@@ -86,7 +87,16 @@ def install(app, service, store, identity, signed_in):
         user = caller(request)
         limit(f"bud-device-beat:{user}:{body.device_id}", HEARTBEAT_LIMIT)
         limit("bud-device-beats:" + user, HEARTBEATS_PER_PERSON)
-        service.devices.beat(user, body.device_id)
+        workspace = str(body.workspace) if body.workspace else None
+        if workspace is not None:
+            try:
+                role = service.authority.role(workspace, user)
+            except Exception as error:
+                log.warning("Bud device membership check failed: %s", type(error).__name__)
+                role = None
+            if role is None:  # not recorded: this app cannot run steps there
+                raise HTTPException(403)
+        service.devices.beat(user, body.device_id, workspace)
         return {"ok": True}
 
     @app.post("/api/buds/device/claim")

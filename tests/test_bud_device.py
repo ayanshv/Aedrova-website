@@ -255,6 +255,18 @@ def test_online_window(devices):
             devices.beat(owner, bad)
 
 
+def test_online_matches_the_workspace_the_app_has_open(devices):
+    owner = str(uuid4())
+    here, there = str(uuid4()), str(uuid4())
+    devices.beat(owner, "device-aaa", workspace=here)
+    assert devices.online(owner, here) is True
+    assert devices.online(owner, there) is False
+    devices.beat(owner, "device-aaa", workspace=there)  # the app switched workspace
+    assert devices.online(owner, here) is False and devices.online(owner, there) is True
+    devices.beat(owner, "device-bbb")  # a device that does not say which workspace
+    assert devices.online(owner, here) is True
+
+
 def test_enqueue_requires_the_task_assigner(devices):
     owner, other = str(uuid4()), str(uuid4())
     task = new_task(devices, owner)
@@ -326,3 +338,20 @@ def test_unconfirmed_interaction_is_not_replayed(devices, action, args):
     devices.expire()
     failed = devices.get(step["id"])
     assert failed["state"] == "failed" and "check" in failed["result"].lower()
+
+
+def test_an_older_devices_table_gains_the_workspace_column(tmp_path):
+    store = Store(f"sqlite:///{tmp_path / 'old.db'}", Fernet.generate_key().decode())
+    with store.tx() as db:
+        db.execute(
+            text(
+                "CREATE TABLE bud_devices (user_id TEXT NOT NULL, device_id TEXT NOT NULL, "
+                "last_seen BIGINT NOT NULL, PRIMARY KEY (user_id, device_id))"
+            )
+        )
+        db.execute(text("INSERT INTO bud_devices VALUES ('u1', 'device-old', :now)"), {"now": NOW})
+    devices = DeviceStore(store, clock=Clock())
+    assert devices.online("u1", str(uuid4())) is True  # an unscoped device counts anywhere
+    devices.beat("u1", "device-old", workspace="w1")
+    assert devices.online("u1", "w1") is True and devices.online("u1", "w2") is False
+    DeviceStore(store, clock=Clock())  # creating it again leaves the column alone

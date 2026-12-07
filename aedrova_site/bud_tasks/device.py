@@ -12,7 +12,7 @@ import time
 from urllib.parse import urlsplit
 from uuid import uuid4
 
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 
 from aedrova_site.bud_tasks.store import TERMINAL
 from aedrova_site.credential_patterns import credential_rules
@@ -158,6 +158,9 @@ class DeviceStore:
                 db.execute(text("SELECT pg_advisory_xact_lock(73114031)"))
             for statement in SCHEMA:
                 db.execute(text(statement))
+            columns = {column["name"] for column in inspect(db).get_columns("bud_devices")}
+            if "workspace" not in columns:  # the workspace open in the app; NULL: any
+                db.execute(text("ALTER TABLE bud_devices ADD COLUMN workspace TEXT"))
 
     @property
     def postgres(self):
@@ -182,24 +185,33 @@ class DeviceStore:
         with self.store.tx(write=False) as db:
             return self._get(db, step_id)
 
-    def beat(self, user, device):
-        """Record that this person's desktop app is open on ``device`` now."""
+    def beat(self, user, device, workspace=None):
+        """Record that this person's desktop app is open on ``device`` now, showing
+        ``workspace`` (None: a device that claims steps from any workspace)."""
         device = device_id(device)
         with self.store.tx() as db:
             db.execute(
                 text(
-                    "INSERT INTO bud_devices (user_id, device_id, last_seen) VALUES (:u, :d, :now) "
-                    "ON CONFLICT (user_id, device_id) DO UPDATE SET last_seen=:now"
+                    "INSERT INTO bud_devices (user_id, device_id, last_seen, workspace) "
+                    "VALUES (:u, :d, :now, :w) "
+                    "ON CONFLICT (user_id, device_id) DO UPDATE SET last_seen=:now, workspace=:w"
                 ),
-                {"u": user, "d": device, "now": self.now()},
+                {"u": user, "d": device, "now": self.now(), "w": workspace},
             )
 
-    def online(self, user, within=ONLINE):
-        """True when one of this person's devices sent a heartbeat in the last ``within`` s."""
+    def online(self, user, workspace=None, within=ONLINE):
+        """True when one of this person's devices sent a heartbeat in the last ``within`` s.
+
+        With ``workspace``, only a device showing that workspace (or not saying which) counts:
+        the app claims steps only for the workspace it has open."""
+        scope = " AND (workspace IS NULL OR workspace=:w)" if workspace is not None else ""
         with self.store.tx(write=False) as db:
             row = db.execute(
-                text("SELECT 1 FROM bud_devices WHERE user_id=:u AND last_seen>=:since LIMIT 1"),
-                {"u": user, "since": self.now() - within},
+                text(
+                    f"SELECT 1 FROM bud_devices WHERE user_id=:u AND last_seen>=:since{scope} "
+                    "LIMIT 1"
+                ),
+                {"u": user, "since": self.now() - within, "w": workspace},
             ).first()
         return row is not None
 

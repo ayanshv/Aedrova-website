@@ -62,6 +62,26 @@ def test_heartbeat_marks_online(env):
         assert call(e, "POST", "/api/buds/device/heartbeat", e.owner, json=bad).status_code == 422
 
 
+def test_heartbeat_records_the_workspace_open_in_the_app(env):
+    e = env
+    body = {"device_id": DEVICE, "workspace": e.workspace}
+    response = call(e, "POST", "/api/buds/device/heartbeat", e.owner, json=body)
+    assert response.status_code == 200 and response.json() == {"ok": True}
+    assert e.devices.online(e.owner, e.workspace) is True
+    assert e.devices.online(e.owner, str(uuid4())) is False
+    bad = {"device_id": DEVICE, "workspace": "not-a-uuid"}
+    assert call(e, "POST", "/api/buds/device/heartbeat", e.owner, json=bad).status_code == 422
+
+
+def test_heartbeat_for_a_workspace_the_person_is_not_in_is_ignored(env):
+    e = env
+    body = {"device_id": "device-outsider", "workspace": e.workspace}
+    response = call(e, "POST", "/api/buds/device/heartbeat", e.outsider, json=body)
+    assert response.status_code == 403
+    assert e.devices.online(e.outsider, e.workspace) is False
+    assert e.devices.online(e.outsider) is False
+
+
 def test_claim_returns_only_the_callers_steps(env):
     e = env
     mine = task_for(e, e.owner, title="  Check   the pricing page  ")
@@ -229,6 +249,8 @@ def test_waiting_detail_tracks_assigners_device(env):
     e.tasks.transition(task["id"], "waiting_for_app")
     e.devices.beat(e.admin, DEVICE)
     assert call(e, "GET", path, e.owner).json()["task"]["device_online"] is False
-    e.devices.beat(e.owner, DEVICE)
+    e.devices.beat(e.owner, DEVICE, workspace=str(uuid4()))  # open on another workspace
+    assert call(e, "GET", path, e.owner).json()["task"]["device_online"] is False
+    e.devices.beat(e.owner, DEVICE, workspace=e.workspace)
     assert call(e, "GET", path, e.owner).json()["task"]["device_online"] is True
     assert call(e, "GET", path, e.member).status_code == 404

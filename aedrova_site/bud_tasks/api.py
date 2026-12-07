@@ -187,7 +187,7 @@ def install(app, config, store, identity, auth):
             approval = part_approval(children, team)
         view = _task_view(task, team)
         if task["state"] == "waiting_for_app":
-            view["device_online"] = service.devices.online(task["assigned_by"])
+            view["device_online"] = service.devices.online(task["assigned_by"], task["workspace"])
         return {
             "task": view,
             "children": [

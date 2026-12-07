@@ -325,9 +325,9 @@ def env(tmp_path):
 
 
 def beat(e, device=DESK, who=None):
-    assert e.api("POST", "/api/buds/device/heartbeat", who, json={"device_id": device}) == {
-        "ok": True
-    }
+    """A heartbeat as the desktop sends it: naming the workspace open in the app."""
+    body = {"device_id": device, "workspace": e.workspace}
+    assert e.api("POST", "/api/buds/device/heartbeat", who, json=body) == {"ok": True}
 
 
 def claim(e, device=DESK, who=None):
