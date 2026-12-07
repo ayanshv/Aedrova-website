@@ -35,6 +35,10 @@ class FakeTasks:
         self.order.append("wake")
         return 0
 
+    def wake_device_tasks(self, devices):
+        self.order.append(("wake_device", devices))
+        return 0
+
     def lease(self, worker_id, seconds=120):
         self.order.append("lease")
         self.leased.append((worker_id, seconds))
@@ -50,8 +54,22 @@ class FakeTasks:
 
 
 class Deps:
-    def __init__(self, tasks):
+    def __init__(self, tasks, scheduler=None, devices=None):
         self.tasks = tasks
+        self.scheduler = scheduler
+        self.devices = devices
+
+
+class FakeScheduler:
+    def __init__(self, tasks, error=None):
+        self.tasks, self.error, self.ticks = tasks, error, []
+
+    def tick(self, now):
+        self.tasks.order.append("tick")
+        self.ticks.append(now)
+        if self.error is not None:
+            raise self.error
+        return 0
 
 
 def task(task_id="t1"):
@@ -85,6 +103,39 @@ def test_run_once_wakes_parents_before_leasing(monkeypatch):
     assert tasks.order == ["wake", "lease"]
     assert bud_worker.run_once(Deps(tasks), WORKER) is False  # idle still wakes first
     assert tasks.order == ["wake", "lease", "wake", "lease"]
+
+
+def test_run_once_wakes_device_tasks_before_leasing(monkeypatch):
+    tasks = FakeTasks(task("t1"))
+    devices = object()
+    monkeypatch.setattr(bud_worker, "run_task", lambda *a: "completed")
+    assert bud_worker.run_once(Deps(tasks, devices=devices), WORKER) is True
+    assert tasks.order == ["wake", ("wake_device", devices), "lease"]
+    assert bud_worker.run_once(Deps(tasks, devices=devices), WORKER) is False
+    assert tasks.order[3:] == ["wake", ("wake_device", devices), "lease"]
+
+
+def test_run_once_ticks_scheduler_before_leasing(monkeypatch):
+    tasks = FakeTasks(task("t1"))
+    scheduler = FakeScheduler(tasks)
+    monkeypatch.setattr(bud_worker, "run_task", lambda *a: "completed")
+    monkeypatch.setattr(bud_worker.time, "time", lambda: 1_800_000_000.5)
+    assert bud_worker.run_once(Deps(tasks, scheduler), WORKER) is True
+    assert tasks.order == ["wake", "tick", "lease"]
+    assert scheduler.ticks == [1_800_000_000.5]
+    assert bud_worker.run_once(Deps(tasks), WORKER) is False  # no scheduler: no tick
+    assert tasks.order == ["wake", "tick", "lease", "wake", "lease"]
+
+
+def test_scheduler_error_is_logged_by_type_and_leasing_continues(monkeypatch, caplog):
+    tasks = FakeTasks(task("t1"))
+    scheduler = FakeScheduler(tasks, error=RuntimeError("secret goals text"))
+    monkeypatch.setattr(bud_worker, "run_task", lambda *a: "completed")
+    with caplog.at_level(logging.INFO, logger=bud_worker.LOG.name):
+        assert bud_worker.run_once(Deps(tasks, scheduler), WORKER) is True
+    assert tasks.order == ["wake", "tick", "lease"]
+    assert tasks.released == [("t1", WORKER)]
+    assert "RuntimeError" in caplog.text and "secret goals" not in caplog.text
 
 
 def test_idle_returns_false(monkeypatch):
@@ -272,8 +323,10 @@ def test_build_deps_wires_production_services_without_a_server(tmp_path):
     from cryptography.fernet import Fernet
 
     from aedrova_site.bud_connections import BudConnections
+    from aedrova_site.bud_tasks.device import DeviceStore
     from aedrova_site.bud_tasks.loop import Deps as LoopDeps
     from aedrova_site.bud_tasks.model import BudModel
+    from aedrova_site.bud_tasks.scheduler import Scheduler
     from aedrova_site.bud_tasks.store import TaskStore
     from aedrova_site.config import Config
 
@@ -289,5 +342,10 @@ def test_build_deps_wires_production_services_without_a_server(tmp_path):
         assert deps.connections.dots.connections is deps.connections
         assert deps.max_steps == config.bud_task_max_steps
         assert deps.tasks.lease(WORKER) is None
+        assert isinstance(deps.scheduler, Scheduler)
+        assert deps.scheduler.tick(time.time()) == 0
+        assert isinstance(deps.devices, DeviceStore)
+        assert deps.devices._end_in in deps.tasks.ended  # attached: an ended task expires steps
+        assert deps.tasks.wake_device_tasks(deps.devices) == 0
     finally:
         close()

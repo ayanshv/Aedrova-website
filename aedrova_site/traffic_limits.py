@@ -66,14 +66,11 @@ class TrafficLimits:
             return
         category, maximum, seconds = policy(path, scope["method"])
 
-
         client = scope.get("client")
         address = client[0] if client else "unknown"
         key = "ingress:" + category + ":" + hashlib.sha256(address.encode()).hexdigest()
         try:
             if path == "/health":
-
-
                 window = int(time.monotonic()) // 60
                 if window != self.health_window:
                     self.health_window, self.health_count = window, 0

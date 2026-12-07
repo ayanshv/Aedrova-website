@@ -17,6 +17,7 @@ STATES = (
     "running",
     "awaiting_approval",
     "waiting_for_children",
+    "waiting_for_app",
     "blocked",
     "completed",
     "failed",
@@ -37,6 +38,7 @@ TRANSITIONS = {
         "planning",
         "awaiting_approval",
         "waiting_for_children",
+        "waiting_for_app",
         "blocked",
         "completed",
         "failed",
@@ -45,6 +47,9 @@ TRANSITIONS = {
     "awaiting_approval": {"running", "failed", "cancelled"},
     # Entered only by create_children; left for running only by wake_parents.
     "waiting_for_children": {"running", "cancelled"},
+    # Entered when a task asks the person's desktop for a browser step; left for running only
+    # by wake_device_tasks, once that step is finished or expired.
+    "waiting_for_app": {"running", "cancelled"},
     "blocked": {"planning", "running", "failed", "cancelled"},
     "completed": set(),
     "failed": set(),
@@ -93,6 +98,9 @@ INDEXES = [
     # One open task per topic in a workspace; a task that ended or is blocked releases it.
     "CREATE UNIQUE INDEX IF NOT EXISTS bud_tasks_open_topic2 ON bud_tasks(workspace,topic) "
     "WHERE topic IS NOT NULL AND state NOT IN ('completed','failed','cancelled','blocked')",
+    # One task per monitor run: "<monitor id>:<local date>".
+    "CREATE UNIQUE INDEX IF NOT EXISTS bud_tasks_run_key ON bud_tasks(run_key) "
+    "WHERE run_key IS NOT NULL",
 ]
 
 
@@ -104,7 +112,7 @@ def input_hash(value):
 TASK_COLUMNS = (
     "id, workspace, dot, assigned_by, parent_id, title, request, state, plan, result, error, "
     "attempts, lease_owner, lease_until, created, updated, origin, billing_workspace, "
-    "reply_to, retry_after, fit, topic, handoff, children_ended"
+    "reply_to, retry_after, fit, topic, handoff, children_ended, run_key"
 )  # never the conversation, which only conversation() reads
 OPAQUE = "encrypted_content"
 
@@ -181,6 +189,8 @@ def _step(row):
 class TaskStore:
     def __init__(self, store, *, clock=time.time):
         self.store, self.clock = store, clock
+        # Called as hook(db, task_id) inside the transaction that ends a task (see _move).
+        self.ended = []
         with store.tx() as db:
             if self.postgres:
                 db.execute(text("SELECT pg_advisory_xact_lock(73114011)"))
@@ -199,6 +209,7 @@ class TaskStore:
                 ("handoff", "TEXT"),
                 ("children_ended", "INTEGER"),
                 ("part", "INTEGER"),  # a delegated part's place in its parent's split
+                ("run_key", "TEXT"),  # a monitor run's "<monitor id>:<local date>"
             ):
                 if name not in columns:
                     db.execute(text(f"ALTER TABLE bud_tasks ADD COLUMN {name} {kind}"))
@@ -244,11 +255,16 @@ class TaskStore:
             raise ValueError(f"A task cannot move from {task['state']} to {state}.")
         if task["state"] == "waiting_for_children" and state == "running" and not wake:
             raise ValueError("A task waiting for its parts resumes only when they all end.")
+        if task["state"] == "waiting_for_app" and state == "running" and not wake:
+            raise ValueError("A task waiting for the desktop resumes only when its step ends.")
         values = {"id": task["id"], "state": state, "updated": self.now(), **fields}
         assignments = ", ".join(f"{key}=:{key}" for key in values if key != "id")
         if state not in LEASABLE:
             assignments += ", lease_owner=NULL, lease_until=NULL"
         db.execute(text(f"UPDATE bud_tasks SET {assignments} WHERE id=:id"), values)
+        if state in TERMINAL:
+            for hook in self.ended:
+                hook(db, task["id"])
 
     def create(
         self,
@@ -262,7 +278,10 @@ class TaskStore:
         parent_id=None,
         billing_workspace,
         reply_to=None,
+        run_key=None,
     ):
+        """A new task. With ``run_key``, at most one task exists per key: a repeat returns
+        the task already made for it, unchanged."""
         if origin not in ORIGINS:
             raise ValueError(f"Unknown task origin: {origin}")
         now = self.now()
@@ -280,19 +299,53 @@ class TaskStore:
             created=now,
             updated=now,
         )
+        if run_key is not None and (not isinstance(run_key, str) or not run_key):
+            raise ValueError("A run key must be text.")
         with self.store.tx() as db:
-            return self._insert(db, values)
+            if run_key is None:
+                return self._insert(db, values)
+            # A concurrent insert with the same key waits, then does nothing, on both dialects.
+            self._insert(
+                db,
+                {**values, "run_key": run_key},
+                conflict=" ON CONFLICT (run_key) WHERE run_key IS NOT NULL DO NOTHING",
+            )
+            row = (
+                db.execute(
+                    text(f"SELECT {TASK_COLUMNS} FROM bud_tasks WHERE run_key=:key"),
+                    {"key": run_key},
+                )
+                .mappings()
+                .first()
+            )
+            return _task(row)
 
-    def _insert(self, db, values):
+    def by_run_key(self, run_key):
+        """The task made for a monitor run key, or None."""
+        with self.store.tx(write=False) as db:
+            row = (
+                db.execute(
+                    text(f"SELECT {TASK_COLUMNS} FROM bud_tasks WHERE run_key=:key"),
+                    {"key": run_key},
+                )
+                .mappings()
+                .first()
+            )
+        return _task(row) if row is not None else None
+
+    def _insert(self, db, values, *, conflict=""):
         db.execute(
             text(
                 "INSERT INTO bud_tasks (id, workspace, dot, assigned_by, parent_id, title, "
-                "request, origin, billing_workspace, reply_to, created, updated, part) VALUES "
-                "(:id, :workspace, :dot, :assigned_by, :parent_id, :title, :request, "
-                ":origin, :billing_workspace, :reply_to, :created, :updated, :part)"
+                "request, origin, billing_workspace, reply_to, created, updated, part, "
+                "run_key) VALUES (:id, :workspace, :dot, :assigned_by, :parent_id, :title, "
+                ":request, :origin, :billing_workspace, :reply_to, :created, :updated, :part, "
+                ":run_key)" + conflict
             ),
-            {"part": None, **values},
+            {"part": None, "run_key": None, **values},
         )
+        if conflict:
+            return None
         return self._get(db, values["id"])
 
     def create_for_question(
@@ -438,6 +491,8 @@ class TaskStore:
             fields["result"] = json.dumps(result)
         if error is not None:
             fields["error"] = str(error)
+        if state == "waiting_for_app":
+            fields["attempts"] = 0  # waiting is progress, like an approval
         with self.store.tx() as db:
             task = self._get(db, task_id, lock=True)
             self._fence(task, worker_id)
@@ -662,31 +717,52 @@ class TaskStore:
 
     def cancel(self, task_id, user, *, is_admin=False):
         """Cancel the task and its unfinished delegated parts, with their pending approvals."""
-        terminal = ", ".join(f"'{state}'" for state in TERMINAL)
-        suffix = " FOR UPDATE" if self.postgres else ""
         with self.store.tx() as db:
             # Lock order is the parent, then its children by id, so cancels cannot deadlock.
             task = self._get(db, task_id, lock=True)
             if task["assigned_by"] != user and not is_admin:
                 raise Denied("Only the person who assigned this task can cancel it.")
-            self._move(db, task, "cancelled")
-            children = db.scalars(
+            self._cancel(db, task, user)
+
+    def _cancel(self, db, task, user):
+        terminal = ", ".join(f"'{state}'" for state in TERMINAL)
+        suffix = " FOR UPDATE" if self.postgres else ""
+        self._move(db, task, "cancelled")
+        children = db.scalars(
+            text(
+                "SELECT id FROM bud_tasks WHERE parent_id=:parent AND state NOT IN "
+                f"({terminal}) ORDER BY id" + suffix
+            ),
+            {"parent": task["id"]},
+        ).all()
+        for child_id in children:
+            self._move(db, self._get(db, child_id), "cancelled")
+        for cancelled in (task["id"], *children):
+            db.execute(
                 text(
-                    "SELECT id FROM bud_tasks WHERE parent_id=:parent AND state NOT IN "
+                    "UPDATE bud_approvals SET state='cancelled', decided_by=:user, "
+                    "decided=:now WHERE task=:task AND state='pending'"
+                ),
+                {"task": cancelled, "user": user, "now": self.now()},
+            )
+
+    def cancel_monitor_tasks(self, monitor_id):
+        """Cancel a deleted monitor's unfinished tasks and their parts; returns how many."""
+        terminal = ", ".join(f"'{state}'" for state in TERMINAL)
+        prefix = f"{monitor_id}:"
+        suffix = " FOR UPDATE" if self.postgres else ""
+        with self.store.tx() as db:
+            found = db.scalars(
+                text(
+                    "SELECT id FROM bud_tasks WHERE origin='monitor' AND run_key IS NOT NULL "
+                    "AND substr(run_key, 1, :n)=:prefix AND state NOT IN "
                     f"({terminal}) ORDER BY id" + suffix
                 ),
-                {"parent": task_id},
+                {"n": len(prefix), "prefix": prefix},
             ).all()
-            for child_id in children:
-                self._move(db, self._get(db, child_id), "cancelled")
-            for cancelled in (task_id, *children):
-                db.execute(
-                    text(
-                        "UPDATE bud_approvals SET state='cancelled', decided_by=:user, "
-                        "decided=:now WHERE task=:task AND state='pending'"
-                    ),
-                    {"task": cancelled, "user": user, "now": self.now()},
-                )
+            for task_id in found:
+                self._cancel(db, self._get(db, task_id), None)
+            return len(found)
 
     def set_fit(self, task_id, fit, *, worker_id):
         if fit is not None and fit not in FITS:
@@ -838,5 +914,40 @@ class TaskStore:
                 if not row["total"] or row["ended"] != row["total"]:
                     continue
                 self._move(db, parent, "running", wake=True, children_ended=row["total"])
+                woken += 1
+        return woken
+
+    def wake_device_tasks(self, devices):
+        """Move each task waiting for the desktop whose browser step is finished or expired
+        back to running. Returns how many.
+
+        ``devices`` is the DeviceStore; its steps older than their expiry are expired first. A
+        task wakes once it has no pending or claimed step left. Candidates are locked (SKIP
+        LOCKED on Postgres) and re-checked under the lock, so a task cancelled meanwhile is
+        never woken."""
+        with self.store.tx(write=False) as db:  # cheap check before taking a write lock
+            if (
+                db.scalar(text("SELECT 1 FROM bud_tasks WHERE state='waiting_for_app' LIMIT 1"))
+                is None
+            ):
+                return 0
+        devices.expire()
+        open_step = (
+            "SELECT 1 FROM bud_device_steps s WHERE s.task=t.id "
+            "AND s.state IN ('pending','claimed')"
+        )
+        ready = (
+            "SELECT id FROM bud_tasks t WHERE state='waiting_for_app' "
+            f"AND NOT EXISTS ({open_step}) ORDER BY id LIMIT 50"
+        )
+        if self.postgres:
+            ready += " FOR UPDATE OF t SKIP LOCKED"
+        woken = 0
+        with self.store.tx() as db:
+            for task_id in db.scalars(text(ready)).all():
+                task = self._get(db, task_id, lock=True)
+                if task["state"] != "waiting_for_app":
+                    continue
+                self._move(db, task, "running", wake=True)
                 woken += 1
         return woken

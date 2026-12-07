@@ -47,7 +47,6 @@ def test_user_values_never_become_sql(client, payload):  # noqa: F811
 
 def test_no_interpolated_sql_literals():
 
-
     for path in Path("aedrova_site").glob("*.py"):
         for node in ast.walk(ast.parse(path.read_text())):
             if (

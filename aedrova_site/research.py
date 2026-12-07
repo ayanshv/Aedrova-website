@@ -61,7 +61,8 @@ class Research:
                 if run["user_id"] != user or run["workspace"] != workspace:
                     raise Denied("Research access belongs to another account or workspace.")
                 if run.get("billing_workspace") not in {
-                    context["billing_workspace"], account_billing_key(user)
+                    context["billing_workspace"],
+                    account_billing_key(user),
                 }:
                     raise Denied("Research billing access changed. Start a fresh request.")
                 run["workspace_billing_root"] = context["billing_workspace"]
@@ -119,7 +120,6 @@ class Research:
                 },
             ) as response:
                 if response.status_code >= 400:
-
                     self.store.settle(reservation, 0)
                     reservation = None
                     raise Denied(
@@ -169,7 +169,6 @@ class Research:
             reservation = None
             summary = "\n".join(texts).strip()
 
-
             emit(
                 "research_result",
                 completed=result.get("status") == "completed",
@@ -214,7 +213,6 @@ class Research:
             ) from error
         finally:
             if reservation:
-
                 self.store.settle(reservation, None if sent else 0)
             if owned:
                 self.store.end_run(owned["id"], user)

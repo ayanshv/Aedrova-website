@@ -30,6 +30,30 @@ class Clock:
 class Functions:
     def __init__(self):
         self.roles, self.buds, self.replies = {}, {}, []
+        self.reports, self.report_calls, self.no_general = {}, [], set()
+        self.private_general = set()
+
+    def post_bud_monitor_report(self, id, workspace, dot, owner, body, avatar):
+        """Mirrors public.post_bud_monitor_report: checks in order, idempotent by id."""
+        from aedrova_site.bud_tasks.authority import REFUSALS
+
+        self.report_calls.append(id)
+        if self.roles.get((workspace, owner)) not in ("owner", "admin", "member"):
+            raise Denied(REFUSALS["42501"])
+        bud = self.buds.get(dot)
+        if bud is None or bud["workspace_id"] != workspace:
+            raise Denied(REFUSALS["P0002"])
+        if workspace in self.no_general:
+            raise Denied(REFUSALS["AB404"])
+        if (workspace, owner) in self.private_general:  # a private #general they cannot read
+            raise Denied(REFUSALS["42501"])
+        existing = self.reports.get(id)
+        if existing is not None:
+            if existing["body"] != body:
+                raise Denied(REFUSALS["23505"])
+            return id
+        self.reports[id] = {"workspace": workspace, "dot": dot, "owner": owner, "body": body}
+        return id
 
     def bud_task_authority(self, workspace, user, dot):
         bud = self.buds.get(dot)
