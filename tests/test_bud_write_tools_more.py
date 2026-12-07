@@ -600,8 +600,9 @@ def test_stripe_app_manifest_requests_write_permissions():
         (Path(__file__).parents[1] / "integrations/stripe-buds/stripe-app.json").read_text()
     )
     permissions = {p["permission"]: p["purpose"] for p in manifest["permissions"]}
-    assert {"coupon_write", "invoice_write", "refund_write"} <= set(permissions)
-    assert all(permissions[p] for p in ("coupon_write", "invoice_write", "refund_write"))
+    assert not {"refund_write", "charge_write"} & set(permissions)
+    assert {"coupon_write", "invoice_write"} <= set(permissions)
+    assert all(permissions[p] for p in ("coupon_write", "invoice_write"))
 
 
 # ---------------------------------------------------------------- review fixes

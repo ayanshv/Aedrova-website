@@ -21,10 +21,6 @@
     {
       "permission": "invoice_write",
       "purpose": "Let your Finance Bud prepare a draft invoice you approve. Drafts are not sent or charged."
-    },
-    {
-      "permission": "refund_write",
-      "purpose": "Let your Finance Bud refund a payment you approve."
     }
   ],
   "allowed_redirect_uris": [
