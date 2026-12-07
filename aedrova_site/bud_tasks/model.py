@@ -24,6 +24,15 @@ MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 MAX_RUNS_PER_TASK = 50
 OPENAI_URL = "https://api.openai.com/v1/responses"
 UNAVAILABLE = "The AI service is unavailable right now."
+TASK_LIMIT = "This task reached its AI spending limit. Start a smaller task."
+# A daily update near its cap answers in fewer tokens, but never fewer than this.
+MIN_REPORT_OUTPUT_TOKENS = 1000
+# A daily update answers in short turns, so several fit under its small cost cap.
+MONITOR_OUTPUT_TOKENS = 1500
+
+
+class TaskLimit(Denied):
+    """This task's own spending cap is reached; nothing was sent."""
 
 
 class BudModel:
@@ -98,15 +107,34 @@ class BudModel:
                 self.store.end_run(run["id"], task["assigned_by"])
                 return
 
+    def limit(self, task):
+        """The task's spending cap in micro-USD.
+
+        A daily update gets its own small cap; a delegated part gets half a task's limit, so a
+        split cannot multiply the spend."""
+        if task.get("origin") == "monitor":
+            return self.config.bud_monitor_report_budget_microusd
+        limit = self.config.bud_task_budget_microusd
+        if task.get("parent_id"):
+            limit //= 2
+        return limit
+
     def respond(self, task, instructions, input_items, functions, *, seq=None):
+        """One model call. The result also carries ``spend``: {spent, limit} for the task.
+
+        Raises ``TaskLimit`` when the task's cap is reached. The ledger's typed refusals
+        (``BudgetExhausted``, ``ShortOfBudget``) pass through unchanged. None of them sends
+        anything."""
         if "codex" not in self.config.models:
             raise Denied("Bud AI is not configured yet. No model request was made.")
         model = self.config.models["codex"]
         url, headers, model_id = self._target()
         run, previous = self._run(task)
+        runs = [*previous, run["id"]]
         self.store.rate_limit("inference:" + run["id"], limit=120)
         limits = self.store.run_limits(run)
-        output = max(1, min(MAX_OUTPUT_TOKENS, int(limits["output_tokens"])))
+        ceiling = MONITOR_OUTPUT_TOKENS if task.get("origin") == "monitor" else MAX_OUTPUT_TOKENS
+        output = max(1, min(ceiling, int(limits["output_tokens"])))
         body = {
             "model": model_id,
             "instructions": instructions,
@@ -118,21 +146,35 @@ class BudModel:
             # Stateless calls must carry reasoning forward between tool turns.
             "include": ["reasoning.encrypted_content"],
         }
-        encoded = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
-        input_bound = len(encoded) + 8192
+
+        def priced():
+            encoded = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
+            input_bound = len(encoded) + 8192
+            amount = math.ceil(
+                (
+                    input_bound * model["input_rate"]
+                    + body["max_output_tokens"] * model["output_rate"]
+                )
+                / 1_000_000
+            )
+            return encoded, input_bound, amount
+
+        encoded, input_bound, amount = priced()
         if input_bound > min(model.get("max_input_tokens", 200_000), limits["input_tokens"]):
             raise Denied(
                 "This task's conversation is too long for the model. Start a smaller task."
             )
-        amount = math.ceil(
-            (input_bound * model["input_rate"] + output * model["output_rate"]) / 1_000_000
-        )
-        limit = self.config.bud_task_budget_microusd
-        if task.get("parent_id"):
-            # A delegated part gets half a task's limit, so a split cannot multiply the spend.
-            limit //= 2
-        if self.store.run_spend([*previous, run["id"]]) + amount > limit:
-            raise Denied("This task reached its AI spending limit. Start a smaller task.")
+        limit = self.limit(task)
+        spent = self.store.run_spend(runs)
+        if spent + amount > limit and task.get("origin") == "monitor":
+            # A daily update near its cap writes a shorter answer instead of none.
+            room = (limit - spent) * 1_000_000 - input_bound * model["input_rate"]
+            fits = room // model["output_rate"] if room > 0 else 0
+            if fits >= MIN_REPORT_OUTPUT_TOKENS:
+                body["max_output_tokens"] = min(output, int(fits))
+                encoded, input_bound, amount = priced()
+        if spent + amount > limit:
+            raise TaskLimit(TASK_LIMIT)
         if seq is None:
             # Each call on the run gets a fresh fingerprint, so a retry after a failure is a
             # new, honestly billed request rather than a refused replay.
@@ -143,10 +185,13 @@ class BudModel:
         )
         if cached is not None:
             try:
-                return _parse(json.loads(cached))
+                result = _parse(json.loads(cached))
             except (ValueError, TypeError, RecursionError) as error:
                 raise Denied(UNAVAILABLE) from error
-        return self._call(identifier, url, headers, encoded, model)
+        else:
+            result = self._call(identifier, url, headers, encoded, model)
+        result["spend"] = {"spent": self.store.run_spend(runs), "limit": limit}
+        return result
 
     def _fetch(self, url, headers, encoded):
         with httpx.Client(

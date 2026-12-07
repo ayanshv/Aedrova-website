@@ -213,6 +213,11 @@ def clean(value, limit):
     return " ".join(text.split())[:limit].strip()
 
 
+def display_name(bud, default="Bud"):
+    """A Bud's name as shown in its posts, cleaned like the roster, or ``default``."""
+    return clean((bud or {}).get("name"), NAME_LIMIT) or default
+
+
 def _label(stored):
     """The role's label and task kinds. An unknown role never shows its stored text."""
     prefix, _, _ = stored.partition(" · ")

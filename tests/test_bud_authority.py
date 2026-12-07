@@ -1,4 +1,4 @@
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_URL, UUID, uuid4, uuid5
 
 import pytest
 from cryptography.fernet import Fernet
@@ -13,6 +13,7 @@ class FakeFunctions:
 
     def __init__(self):
         self.roles, self.buds, self.messages, self.team_calls = {}, {}, {}, []
+        self.reports = {}
 
     def bud_team_for_backend(self, workspace):
         self.team_calls.append(workspace)
@@ -27,6 +28,21 @@ class FakeFunctions:
         if bud is not None and bud["workspace_id"] != workspace:
             bud = None
         return {"role": self.roles.get((workspace, user)), "bud": bud}
+
+    def post_bud_monitor_report(self, id, workspace, dot, owner, body, avatar):
+        existing = self.reports.get(id)
+        if existing is not None:
+            if existing["body"] != body:
+                raise Denied("This reply was already posted differently.")
+            return id
+        self.reports[id] = {
+            "workspace": workspace,
+            "dot": dot,
+            "owner": owner,
+            "body": body,
+            "avatar": avatar,
+        }
+        return id
 
     def post_bud_task_reply(self, id, workspace, dot, user, reply_to, body):
         if id in self.messages:
@@ -156,6 +172,7 @@ class PgError(Exception):
         ("22023", "This reply could not be posted. Remove any credentials and keep it shorter."),
         ("55000", "The question for this reply is no longer available."),
         ("23505", "This reply was already posted differently."),
+        ("AB404", "This workspace has no #general conversation to post in."),
     ],
 )
 def test_database_refusals_become_denials(sqlstate, message):
@@ -165,6 +182,8 @@ def test_database_refusals_become_denials(sqlstate, message):
 
 def test_unexpected_database_errors_are_not_denials():
     assert denial(DBAPIError("SELECT 1", {}, PgError("40001"))) is None
+    # Postgres's built-in too_many_rows must never read as "no #general".
+    assert denial(DBAPIError("SELECT 1", {}, PgError("P0003"))) is None
 
 
 class RecordingStore:
@@ -245,3 +264,44 @@ def test_team_uses_backend_function_and_hides_deleted(setup):
     assert params == {"workspace": workspace} and write is False
     store.answer = None
     assert Authority(store).team(workspace) == []
+
+
+def test_post_monitor_report_is_idempotent(setup):
+    authority, functions, workspace, user, dot = setup
+    task = {"id": str(uuid4()), "workspace": workspace, "dot": dot, "assigned_by": user}
+    first = authority.post_monitor_report(task, "  Ledger — Daily update\nNo changes.  ")
+    again = authority.post_monitor_report(dict(task), "Ledger — Daily update\nNo changes.")
+    assert first == again
+    assert first == str(uuid5(NAMESPACE_URL, f"aedrova:bud-monitor-report:{task['id']}"))
+    assert first != authority.post_reply({**task, "reply_to": str(uuid4())}, "x")
+    assert functions.reports == {
+        first: {
+            "workspace": workspace,
+            "dot": dot,
+            "owner": user,
+            "body": "Ledger — Daily update\nNo changes.",
+            "avatar": {},
+        }
+    }
+    with pytest.raises(Denied, match="This reply was already posted differently."):
+        authority.post_monitor_report(task, "A different report")
+    other = authority.post_monitor_report({**task, "id": str(uuid4())}, "x" * 9000)
+    assert other != first and len(functions.reports[other]["body"]) == 8000
+    with pytest.raises(ValueError):
+        authority.post_monitor_report({**task, "id": str(uuid4())}, "   ")
+
+
+def test_postgres_posts_the_monitor_report_with_a_jsonb_avatar():
+    workspace, user, dot, task = (str(uuid4()) for _ in range(4))
+    store = RecordingStore("ignored")
+    Authority(store).post_monitor_report(
+        {"id": task, "workspace": workspace, "dot": dot, "assigned_by": user}, "Done'; --"
+    )
+    sql, params, write = store.calls[-1]
+    assert sql == (
+        "SELECT public.post_bud_monitor_report(CAST(:id AS uuid), CAST(:workspace AS uuid), "
+        "CAST(:dot AS uuid), CAST(:owner AS uuid), CAST(:body AS text), "
+        "CAST(:avatar AS jsonb))"
+    )
+    assert params["body"] == "Done'; --" and params["owner"] == user
+    assert params["avatar"] == "{}" and write is True

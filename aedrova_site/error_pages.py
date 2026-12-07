@@ -257,7 +257,6 @@ class BrowserErrors:
             and not scope.get("path", "").startswith(("/api/", "/gateway/", "/static/", "/stripe/"))
         )
         if not browser:
-
             sent = False
 
             async def machine_response(message):
@@ -283,7 +282,6 @@ class BrowserErrors:
             nonlocal started, replaced
             if message["type"] == "http.response.start":
                 started = True
-
 
                 response_headers = message.get("headers", [])
                 recovery = (b"x-aedrova-branded-error", b"1") in response_headers
