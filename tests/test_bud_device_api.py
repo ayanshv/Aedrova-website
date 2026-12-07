@@ -82,6 +82,19 @@ def test_heartbeat_for_a_workspace_the_person_is_not_in_is_ignored(env):
     assert e.devices.online(e.outsider) is False
 
 
+def test_heartbeat_when_membership_cannot_be_checked_is_not_recorded(env, monkeypatch):
+    e = env
+
+    def broken(workspace, user):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(e.app.state.bud_tasks.authority, "role", broken)
+    body = {"device_id": DEVICE, "workspace": e.workspace}
+    response = call(e, "POST", "/api/buds/device/heartbeat", e.owner, json=body)
+    assert response.status_code == 503
+    assert e.devices.online(e.owner) is False
+
+
 def test_claim_returns_only_the_callers_steps(env):
     e = env
     mine = task_for(e, e.owner, title="  Check   the pricing page  ")

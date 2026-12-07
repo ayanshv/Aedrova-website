@@ -91,9 +91,9 @@ def install(app, service, store, identity, signed_in):
         if workspace is not None:
             try:
                 role = service.authority.role(workspace, user)
-            except Exception as error:
+            except Exception as error:  # not recorded; the app tries again on its next beat
                 log.warning("Bud device membership check failed: %s", type(error).__name__)
-                role = None
+                raise HTTPException(503) from None
             if role is None:  # not recorded: this app cannot run steps there
                 raise HTTPException(403)
         service.devices.beat(user, body.device_id, workspace)
