@@ -315,8 +315,8 @@ def test_render_has_worker_with_same_env_keys():
     assert worker["env"] == web["env"]
     for provider in ("BUFFER", "FIGMA", "GITHUB", "NOTION", "STRIPE", "VERCEL"):
         assert web["env"][f"AEDROVA_{provider}_BUD_WRITES"] == 'value: "true"'
-    assert web["env"]["AEDROVA_BUD_TASKS_ENABLED"] == 'value: "false"'
-    assert worker["env"]["AEDROVA_BUD_TASKS_ENABLED"] == 'value: "false"'
+    assert web["env"]["AEDROVA_BUD_TASKS_ENABLED"] == 'value: "true"'
+    assert worker["env"]["AEDROVA_BUD_TASKS_ENABLED"] == 'value: "true"'
     assert worker["env"]["AEDROVA_DATABASE"] == "sync: false"
     assert worker["env"]["AEDROVA_ENCRYPTION_KEY"] == "sync: false"
 
