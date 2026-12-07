@@ -54,6 +54,18 @@ services:
         value: "false"
       - key: AEDROVA_STRIPE_TEST_MODE
         value: "false"
+      - key: AEDROVA_BUFFER_BUD_WRITES
+        value: "true"
+      - key: AEDROVA_FIGMA_BUD_WRITES
+        value: "true"
+      - key: AEDROVA_GITHUB_BUD_WRITES
+        value: "true"
+      - key: AEDROVA_NOTION_BUD_WRITES
+        value: "true"
+      - key: AEDROVA_STRIPE_BUD_WRITES
+        value: "true"
+      - key: AEDROVA_VERCEL_BUD_WRITES
+        value: "true"
       - key: AEDROVA_BUD_TASKS_ENABLED
         value: "false"
   - type: worker
@@ -109,5 +121,17 @@ services:
         value: "false"
       - key: AEDROVA_STRIPE_TEST_MODE
         value: "false"
+      - key: AEDROVA_BUFFER_BUD_WRITES
+        value: "true"
+      - key: AEDROVA_FIGMA_BUD_WRITES
+        value: "true"
+      - key: AEDROVA_GITHUB_BUD_WRITES
+        value: "true"
+      - key: AEDROVA_NOTION_BUD_WRITES
+        value: "true"
+      - key: AEDROVA_STRIPE_BUD_WRITES
+        value: "true"
+      - key: AEDROVA_VERCEL_BUD_WRITES
+        value: "true"
       - key: AEDROVA_BUD_TASKS_ENABLED
         value: "false"
