@@ -49,25 +49,31 @@ class Config:
     github_dot_client_id: str = ""
     github_dot_client_secret: str = field(default="", repr=False)
     github_dot_webhook_secret: str = field(default="", repr=False)
+    github_bud_writes: bool = False
     figma_bud_client_id: str = ""
     figma_bud_client_secret: str = field(default="", repr=False)
+    figma_bud_writes: bool = False
     tiktok_bud_client_id: str = ""
     tiktok_bud_client_secret: str = field(default="", repr=False)
     buffer_bud_client_id: str = ""
     buffer_bud_client_secret: str = field(default="", repr=False)
+    buffer_bud_writes: bool = False
     social_publishing_enabled: bool = False
     notion_bud_client_id: str = ""
     notion_bud_client_secret: str = field(default="", repr=False)
+    notion_bud_writes: bool = False
     supabase_bud_client_id: str = ""
     supabase_bud_client_secret: str = field(default="", repr=False)
     stripe_bud_client_id: str = ""
     stripe_bud_client_secret: str = field(default="", repr=False)
     stripe_bud_authorize_url: str = "https://marketplace.stripe.com/oauth/v2/authorize"
+    stripe_bud_writes: bool = False
     instagram_bud_client_id: str = ""
     instagram_bud_client_secret: str = field(default="", repr=False)
     vercel_bud_client_id: str = ""
     vercel_bud_client_secret: str = field(default="", repr=False)
     vercel_bud_slug: str = ""
+    vercel_bud_writes: bool = False
     search_bud_key: str = field(default="", repr=False)
     search_bud_daily_limit: int = 100
     search_bud_workspace_daily_limit: int = 10
@@ -86,6 +92,14 @@ class Config:
     gateway_enabled: bool = False
     ai_pilot_workspace: str = ""
     development_ai: bool = False
+    bud_tasks_enabled: bool = False
+    bud_model_provider: str = "openai"
+    azure_openai_endpoint: str = ""
+    azure_openai_deployment: str = ""
+    azure_openai_key: str = field(default="", repr=False)
+    bud_task_budget_microusd: int = 500000
+    bud_monitor_report_budget_microusd: int = 100000
+    bud_task_max_steps: int = 24
     usage_limits: dict = field(default_factory=dict)
     company_budget_microusd: int = 100_000_000
     free_pool_microusd: int = 25_000_000
@@ -177,7 +191,6 @@ class Config:
         }:
             raise ValueError("Choose development, staging or production environment.")
         if self.deployment_environment == "staging":
-
             if not self.production or not self.supabase_database:
                 raise ValueError("Staging requires HTTPS and a separate Supabase database.")
             if urlparse(self.supabase_url).hostname == "cpelagtufyocepnqcqqd.supabase.co":
@@ -316,6 +329,44 @@ class Config:
             for provider in self.models:
                 if not (self.openai_key if provider == "codex" else self.anthropic_key):
                     raise ValueError("Configure every enabled provider's server-only API key.")
+        if self.bud_model_provider not in {"openai", "azure"}:
+            raise ValueError("Choose the openai or azure Bud model provider.")
+        if self.bud_model_provider == "azure":
+            azure = urlparse(self.azure_openai_endpoint)
+            if (
+                not self.azure_openai_deployment
+                or not self.azure_openai_key
+                or azure.scheme != "https"
+                or not azure.hostname
+                or azure.username
+                or azure.password
+                or azure.query
+                or azure.fragment
+                or azure.path not in {"", "/"}
+            ):
+                raise ValueError(
+                    "Azure Bud models require an HTTPS Azure OpenAI endpoint, "
+                    "a deployment name and a server-only key."
+                )
+        if (
+            type(self.bud_task_budget_microusd) is not int
+            or not 0 < self.bud_task_budget_microusd <= 5_000_000
+        ):
+            raise ValueError("Configure a Bud task cost budget between 1 and 5000000 micro-USD.")
+        if (
+            type(self.bud_monitor_report_budget_microusd) is not int
+            or not 0 < self.bud_monitor_report_budget_microusd <= 1_000_000
+        ):
+            raise ValueError(
+                "Configure a Bud daily update cost budget between 1 and 1000000 micro-USD."
+            )
+        if type(self.bud_task_max_steps) is not int or not 1 <= self.bud_task_max_steps <= 200:
+            raise ValueError("Configure a bounded Bud task step limit between 1 and 200.")
+        if self.bud_tasks_enabled:
+            if "codex" not in self.models:
+                raise ValueError("Bud tasks require approved codex model rates.")
+            if self.bud_model_provider == "openai" and not self.openai_key:
+                raise ValueError("Bud tasks require the server-only OpenAI key.")
         from aedrova_site.budgets import policies
 
         usage_policy = policies(self.usage_limits)
@@ -328,9 +379,7 @@ class Config:
         ):
             raise ValueError("Free activation requires a configured AI or speech service.")
         for name, plan in self.plans.items():
-            if name not in SUBSCRIPTION_POLICY or not plan.get("price_id", "").startswith(
-                "price_"
-            ):
+            if name not in SUBSCRIPTION_POLICY or not plan.get("price_id", "").startswith("price_"):
                 raise ValueError("Use approved Stripe plan and price identifiers.")
             for key in ("amount_cents", "allowance_microusd", "concurrency"):
                 if type(plan.get(key)) is not int or plan[key] <= 0:

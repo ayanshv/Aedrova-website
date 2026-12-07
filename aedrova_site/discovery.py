@@ -14,8 +14,7 @@ DESCRIPTION = (
 PUBLIC_PAGES = {
     "/team": (
         "Aedrova co-founders | Ayansh, Minh-Khoa and Abhinav",
-        "Meet Aedrova’s co-founders Ayansh Varma, Minh-Khoa Nguyen and Abhinav "
-        "Thirumala.",
+        "Meet Aedrova’s co-founders Ayansh Varma, Minh-Khoa Nguyen and Abhinav Thirumala.",
     ),
     "/faq": (
         "Aedrova FAQ | Buds, building, access and pricing",
@@ -119,9 +118,6 @@ PRIVATE_PATHS = (
     "/account",
     "/welcome",
     "/onboarding",
-
-
-
     "/download/",
     "/health",
     "/docs",
@@ -255,7 +251,6 @@ def metadata(config, path, fallback):
 def robots(config):
     if not public_deployment(config):
         return "User-agent: *\nDisallow: /\n"
-
 
     groups = ["User-agent: *\n" + "\n".join("Disallow: " + p for p in PRIVATE_PATHS)]
     for agent in (

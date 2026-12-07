@@ -34,8 +34,9 @@ class BufferAdapter:
     API = "https://api.buffer.com"
     SCOPES = "posts:read posts:write account:read offline_access"
 
-    def __init__(self, *, transport=None):
-        self.client = httpx.Client(
+    def __init__(self, *, transport=None, client=None):
+        """``client`` lets a Bud tool reuse its own bounded client; the caller closes it."""
+        self.client = client or httpx.Client(
             timeout=httpx.Timeout(12, connect=5),
             trust_env=False,
             follow_redirects=False,
@@ -67,7 +68,6 @@ class BufferAdapter:
 
     @staticmethod
     def disconnect_provider():
-
 
         return "Remove Aedrova from Buffer's connected apps to revoke the provider grant."
 
@@ -105,11 +105,11 @@ class BufferAdapter:
                 access=access,
                 refresh=renewal,
                 token_expires=int(time.time()) + result["expires_in"],
+                scopes=sorted(scopes),
             )
         except Denied:
             raise
         except (httpx.HTTPError, ValueError, KeyError, TypeError):
-
             raise Denied("Needs authorization") from None
 
     @staticmethod
@@ -215,7 +215,17 @@ class BufferAdapter:
             value
             if isinstance(value, str)
             and value
-            in {"buffer", "sent", "error", "notSent", "draft", "scheduled", "published", "failed"}
+            in {
+                "buffer",
+                "sent",
+                "sending",
+                "error",
+                "notSent",
+                "draft",
+                "scheduled",
+                "published",
+                "failed",
+            }
             else "unknown"
         )
 
@@ -231,7 +241,6 @@ class BufferAdapter:
             mode="customScheduled" if post.get("due_at") else "shareNow",
         )
         if post.get("platform") == "instagram":
-
             payload["metadata"] = {
                 "instagram": {
                     "type": "reel" if any(a["kind"] == "video" for a in post["assets"]) else "post",

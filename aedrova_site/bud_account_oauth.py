@@ -8,6 +8,7 @@ import time
 import httpx
 
 from aedrova_site.bud_providers import validate_resource
+from aedrova_site.bud_tools.scopes import WRITE_SCOPE, grantable_scopes
 from aedrova_site.store import Denied
 
 
@@ -150,6 +151,8 @@ def exchange(oauth, provider, *, code=None, refresh=None):
         raise Denied("Unsupported authorization response.")
     if str(data.get("token_type", "bearer")).lower() != "bearer":
         raise Denied("Unsupported authorization response.")
+    # Stripe and Vercel grant actions through the app's configuration, never the token.
+    scopes = [WRITE_SCOPE] if WRITE_SCOPE in grantable_scopes(oauth.config, provider) else []
     return dict(
         kind="oauth",
         access=access,
@@ -157,6 +160,7 @@ def exchange(oauth, provider, *, code=None, refresh=None):
         actor=actor,
         team=team,
         token_expires=int(time.time()) + seconds,
+        scopes=scopes,
     )
 
 

@@ -12,7 +12,19 @@
     },
     {
       "permission": "balance_read",
-      "purpose": "Let your Finance Bud summarize your available and pending Stripe balance."
+      "purpose": "Let your Finance Bud summarize your Stripe balance and report revenue from your balance transactions."
+    },
+    {
+      "permission": "coupon_write",
+      "purpose": "Let your Finance Bud create a coupon you approve."
+    },
+    {
+      "permission": "invoice_write",
+      "purpose": "Let your Finance Bud prepare a draft invoice you approve. Drafts are not sent or charged."
+    },
+    {
+      "permission": "refund_write",
+      "purpose": "Let your Finance Bud refund a payment you approve."
     }
   ],
   "allowed_redirect_uris": [
