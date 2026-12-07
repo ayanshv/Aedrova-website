@@ -183,3 +183,52 @@ def test_cancelled_task_step_not_handed_out(env):
     assert call(e, "POST", f"/api/buds/tasks/{task['id']}/cancel", e.owner).status_code == 200
     assert claim(e, e.owner).json() == {"step": None}
     assert e.devices.get(step["id"])["state"] == "expired"
+
+
+def scoped_claim(e, workspace):
+    return call(
+        e,
+        "POST",
+        "/api/buds/device/claim",
+        e.owner,
+        json={"device_id": DEVICE, "workspace": workspace},
+    )
+
+
+def test_scoped_claim_filters_before_leasing_and_identifies_task(env):
+    e = env
+    task = task_for(e, e.owner)
+    step = enqueue(e, task)
+    other = str(uuid4())
+    e.functions.roles[(other, e.owner)] = "member"
+    assert scoped_claim(e, other).json() == {"step": None}
+    assert e.devices.get(step["id"])["state"] == "pending"
+    assert scoped_claim(e, "bad").status_code == 422
+    claimed = scoped_claim(e, e.workspace).json()["step"]
+    assert claimed["workspace"] == e.workspace and claimed["task_id"] == task["id"]
+    assert claimed["id"] == step["id"]
+    stored = e.devices.get(step["id"])
+    assert stored["claimed_until"] - stored["updated"] >= 150
+
+
+def test_scoped_claim_does_not_start_without_delivery_time(env):
+    e = env
+    task = task_for(e, e.owner)
+    step = enqueue(e, task)
+    e.devices.clock = lambda: step["created"] + 480
+    assert scoped_claim(e, e.workspace).json() == {"step": None}
+    assert e.devices.get(step["id"])["state"] == "pending"
+
+
+def test_waiting_detail_tracks_assigners_device(env):
+    e = env
+    task = task_for(e, e.owner)
+    path = f"/api/buds/tasks/{task['id']}"
+    e.tasks.lease("worker")
+    e.tasks.transition(task["id"], "running")
+    e.tasks.transition(task["id"], "waiting_for_app")
+    e.devices.beat(e.admin, DEVICE)
+    assert call(e, "GET", path, e.owner).json()["task"]["device_online"] is False
+    e.devices.beat(e.owner, DEVICE)
+    assert call(e, "GET", path, e.owner).json()["task"]["device_online"] is True
+    assert call(e, "GET", path, e.member).status_code == 404

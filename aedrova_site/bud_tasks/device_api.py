@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from aedrova_site.bud_tasks import profiles
-from aedrova_site.bud_tasks.device import RESULT_LIMIT, DeviceStore
+from aedrova_site.bud_tasks.device import DESKTOP_LEASE, RESULT_LIMIT, DeviceStore
 from aedrova_site.store import Denied
 
 DEVICE_PATTERN = r"^[A-Za-z0-9_-]{8,64}$"
@@ -31,6 +31,10 @@ log = logging.getLogger(__name__)
 class DeviceBody(BaseModel):
     model_config = {"extra": "forbid"}
     device_id: str = Field(pattern=DEVICE_PATTERN)
+
+
+class ClaimBody(DeviceBody):
+    workspace: UUID | None = None
 
 
 class ResultBody(BaseModel):
@@ -51,12 +55,12 @@ def install(app, service, store, identity, signed_in):
     def limit(key, count):
         store.rate_limit(key, limit=count, seconds=60)
 
-    def member_workspaces(user):
+    def member_workspaces(user, scope):
         """Workspaces with open steps where ``user`` is still a member. A person who left a
         workspace has their steps there expired; when membership cannot be checked, that
         workspace's steps are left alone and none are handed out."""
         allowed = []
-        for workspace in service.devices.open_workspaces(user):
+        for workspace in service.devices.open_workspaces(user, scope):
             try:
                 role = service.authority.role(workspace, user)
             except Exception as error:
@@ -86,12 +90,16 @@ def install(app, service, store, identity, signed_in):
         return {"ok": True}
 
     @app.post("/api/buds/device/claim")
-    def claim(request: Request, body: DeviceBody):
+    def claim(request: Request, body: ClaimBody):
         user = caller(request)
         limit(f"bud-device-claim:{user}:{body.device_id}", CLAIM_LIMIT)
         limit("bud-device-claims:" + user, CLAIMS_PER_PERSON)
-        allowed = member_workspaces(user)
-        step = service.devices.claim(user, body.device_id, workspaces=allowed) if allowed else None
+        scope = str(body.workspace) if body.workspace else None
+        allowed = member_workspaces(user, scope)
+        if not allowed:
+            return {"step": None}
+        timing = {"lease": DESKTOP_LEASE, "min_lease": DESKTOP_LEASE} if scope else {}
+        step = service.devices.claim(user, body.device_id, workspaces=allowed, **timing)
         if step is None:
             return {"step": None}
         return {
@@ -100,6 +108,7 @@ def install(app, service, store, identity, signed_in):
                 "action": step["action"],
                 "args": step["args"],
                 "task_title": task_title(step, user),
+                **({"task_id": step["task"], "workspace": step["workspace"]} if scope else {}),
             }
         }
 

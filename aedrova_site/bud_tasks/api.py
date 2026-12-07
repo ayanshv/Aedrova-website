@@ -185,8 +185,11 @@ def install(app, config, store, identity, auth):
         approval = _pick(service.tasks.pending_approval(task_id), APPROVAL_FIELDS)
         if approval is None:
             approval = part_approval(children, team)
+        view = _task_view(task, team)
+        if task["state"] == "waiting_for_app":
+            view["device_online"] = service.devices.online(task["assigned_by"])
         return {
-            "task": _task_view(task, team),
+            "task": view,
             "children": [
                 {**_pick(child, CHILD_FIELDS), "name": team.name(child["dot"])}
                 for child in children

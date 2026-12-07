@@ -310,3 +310,19 @@ def test_lease_never_outlives_the_step(devices):
     devices.clock_ref.now += 591  # under 10 seconds left
     assert devices.claim(owner, "device-aaa") is None
     assert devices.get(late["id"])["state"] == "pending"
+
+
+@pytest.mark.parametrize(
+    ("action", "args"),
+    [("click", {"ref": "3"}), ("press", {"text": "Enter"}), ("type", {"ref": "2", "text": "x"})],
+)
+def test_unconfirmed_interaction_is_not_replayed(devices, action, args):
+    owner = str(uuid4())
+    step = enqueue(devices, owner, action, args)
+    assert devices.claim(owner, "device-aaa", lease=30)["id"] == step["id"]
+    devices.clock_ref.now += 31
+    assert devices.claim(owner, "device-bbb") is None
+    assert devices.claim(owner, "device-aaa") is None
+    devices.expire()
+    failed = devices.get(step["id"])
+    assert failed["state"] == "failed" and "check" in failed["result"].lower()

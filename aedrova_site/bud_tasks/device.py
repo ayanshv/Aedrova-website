@@ -39,6 +39,9 @@ RESULT_LIMIT = 12_000
 TRUNCATED = "\n[Result shortened]"
 STEP_AGE = 600  # a step not finished within 10 minutes expires
 LEASE = 120
+DESKTOP_LEASE = 180  # 120 seconds to act, plus delivery time in both directions
+INTERACTIONS = "('click','type','press')"
+UNCERTAIN = "The browser did not confirm this action. Check what happened before trying again."
 MIN_LEASE = 10  # a step with less time than this left before it expires is not handed out
 MAX_WORKSPACES = 20
 ONLINE = 90
@@ -285,25 +288,28 @@ class DeviceStore:
         terminal = ", ".join(f"'{state}'" for state in TERMINAL)
         return (
             f"{alias}user_id=:u AND {alias}created>=:oldest AND ({alias}state='pending' OR "
-            f"({alias}state='claimed' AND {alias}claimed_until<:now)) AND EXISTS (SELECT 1 FROM "
+            f"({alias}state='claimed' AND {alias}claimed_until<:now "
+            f"AND {alias}action NOT IN {INTERACTIONS})) AND EXISTS (SELECT 1 FROM "
             f"bud_tasks t WHERE t.id={alias}task AND t.assigned_by={alias}user_id AND "
             f"t.state NOT IN ({terminal}))"
         )
 
-    def open_workspaces(self, user):
+    def open_workspaces(self, user, workspace=None):
         """The workspaces where ``user`` has steps a device could take now."""
         now = self.now()
+        scope = "AND s.workspace=:workspace " if workspace is not None else ""
         with self.store.tx(write=False) as db:
             return db.scalars(
                 text(
                     f"SELECT DISTINCT s.workspace FROM bud_device_steps s WHERE {self._free('s.')} "
-                    "ORDER BY s.workspace LIMIT :limit"
+                    f"{scope}ORDER BY s.workspace LIMIT :limit"
                 ),
                 {
                     "u": user,
                     "now": now,
                     "oldest": now - STEP_AGE + MIN_LEASE,
                     "limit": MAX_WORKSPACES,
+                    "workspace": workspace,
                 },
             ).all()
 
@@ -318,16 +324,16 @@ class DeviceStore:
                 {"u": user, "w": workspace, "now": self.now()},
             ).rowcount
 
-    def claim(self, user, device, lease=LEASE, *, workspaces=None):
+    def claim(self, user, device, lease=LEASE, *, workspaces=None, min_lease=MIN_LEASE):
         """The oldest open step of ``user`` for ``device``, leased for ``lease`` seconds, or None.
 
-        Open means pending, or claimed with a lease that has ended, of a task ``user`` assigned
-        that has not ended. The lease never runs past the step's 10-minute expiry, and a step
-        with under 10 seconds left is not handed out. With ``workspaces``, only steps in those
+        Only pending steps or retryable steps with an expired lease qualify. Interactions
+        may already have succeeded and cannot be replayed. Require at least ``min_lease``
+        seconds before the 10-minute expiry. With ``workspaces``, only steps in those
         workspaces are considered. Another person's step is never claimed."""
         device = device_id(device)
         now = self.now()
-        params = {"u": user, "now": now, "oldest": now - STEP_AGE + MIN_LEASE}
+        params = {"u": user, "now": now, "oldest": now - STEP_AGE + min_lease}
         scope = ""
         if workspaces is not None:
             if not workspaces:
@@ -385,16 +391,26 @@ class DeviceStore:
         raise Denied(NOT_YOURS)
 
     def expire(self, now=None):
-        """Mark steps older than 10 minutes that are still pending or claimed as expired."""
+        """Fail uncertain interactions on lease loss and expire other steps after ten minutes."""
         now = self.now() if now is None else int(now)
         with self.store.tx() as db:
-            return db.execute(
+            uncertain = db.execute(
                 text(
-                    "UPDATE bud_device_steps SET state='expired', updated=:now "
-                    "WHERE state IN ('pending','claimed') AND created<:oldest"
+                    "UPDATE bud_device_steps SET state='failed', updated=:now, result=:reason "
+                    f"WHERE state='claimed' AND claimed_until<:now AND action IN {INTERACTIONS}"
                 ),
-                {"now": now, "oldest": now - STEP_AGE},
+                {"now": now, "reason": UNCERTAIN},
             ).rowcount
+            return (
+                uncertain
+                + db.execute(
+                    text(
+                        "UPDATE bud_device_steps SET state='expired', updated=:now "
+                        "WHERE state IN ('pending','claimed') AND created<:oldest"
+                    ),
+                    {"now": now, "oldest": now - STEP_AGE},
+                ).rowcount
+            )
 
     def pending_for_task(self, task_id):
         """The task's steps still waiting for a device (pending or claimed), oldest first."""
