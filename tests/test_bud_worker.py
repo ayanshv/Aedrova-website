@@ -317,8 +317,8 @@ def test_render_has_worker_with_same_env_keys():
         assert web["env"][f"AEDROVA_{provider}_BUD_WRITES"] == 'value: "true"'
     # Buffer stays off until its publishing passes staging.
     assert web["env"]["AEDROVA_BUFFER_BUD_WRITES"] == 'value: "false"'
-    assert web["env"]["AEDROVA_BUD_TASKS_ENABLED"] == 'value: "false"'
-    assert worker["env"]["AEDROVA_BUD_TASKS_ENABLED"] == 'value: "false"'
+    assert web["env"]["AEDROVA_BUD_TASKS_ENABLED"] == 'value: "true"'
+    assert worker["env"]["AEDROVA_BUD_TASKS_ENABLED"] == 'value: "true"'
     assert worker["env"]["AEDROVA_DATABASE"] == "sync: false"
     assert worker["env"]["AEDROVA_ENCRYPTION_KEY"] == "sync: false"
 

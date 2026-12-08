@@ -67,7 +67,7 @@ services:
       - key: AEDROVA_VERCEL_BUD_WRITES
         value: "true"
       - key: AEDROVA_BUD_TASKS_ENABLED
-        value: "false"
+        value: "true"
   - type: worker
     name: aedrova-bud-worker
     runtime: docker
@@ -134,4 +134,4 @@ services:
       - key: AEDROVA_VERCEL_BUD_WRITES
         value: "true"
       - key: AEDROVA_BUD_TASKS_ENABLED
-        value: "false"
+        value: "true"
