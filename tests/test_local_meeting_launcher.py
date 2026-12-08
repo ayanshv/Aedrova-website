@@ -95,3 +95,22 @@ def test_missing_anthropic_credentials_cannot_activate(tmp_path, monkeypatch):
     monkeypatch.setattr("scripts.run_local_meetings.ROOT", root)
     with pytest.raises(ValueError, match="setup_anthropic"):
         launch_configuration(desktop, anthropic=True)
+
+
+def test_stripe_bud_secret_is_loaded_beside_its_client_id(tmp_path, monkeypatch):
+    """The Stripe Bud client ID sits in .env.dots and its secret in its own file; loading only
+    one half fails config validation and the launch agent restarts forever."""
+    root, desktop = tmp_path / "site", tmp_path / "desktop"
+    root.mkdir()
+    desktop.mkdir()
+    for path in [
+        root / ".env.meeting-server",
+        root / ".env.dots",
+        root / ".env.stripe-bud-staging",
+        desktop / ".env.meetings",
+    ]:
+        path.write_text("")
+    monkeypatch.setattr("scripts.run_local_meetings.ROOT", root)
+    command, _ = launch_configuration(desktop)
+    files = [command[i + 1] for i, arg in enumerate(command) if arg == "--env-file"]
+    assert files.index(str(root / ".env.stripe-bud-staging")) > files.index(str(root / ".env.dots"))
