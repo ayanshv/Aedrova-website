@@ -55,7 +55,7 @@ services:
       - key: AEDROVA_STRIPE_TEST_MODE
         value: "false"
       - key: AEDROVA_BUFFER_BUD_WRITES
-        value: "true"
+        value: "false"
       - key: AEDROVA_FIGMA_BUD_WRITES
         value: "true"
       - key: AEDROVA_GITHUB_BUD_WRITES
@@ -122,7 +122,7 @@ services:
       - key: AEDROVA_STRIPE_TEST_MODE
         value: "false"
       - key: AEDROVA_BUFFER_BUD_WRITES
-        value: "true"
+        value: "false"
       - key: AEDROVA_FIGMA_BUD_WRITES
         value: "true"
       - key: AEDROVA_GITHUB_BUD_WRITES
