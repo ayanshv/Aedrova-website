@@ -313,8 +313,10 @@ def test_render_has_worker_with_same_env_keys():
         assert f"\n    {line}\n" in worker["text"]
     assert "healthCheckPath" not in worker["text"] and "domains" not in worker["text"]
     assert worker["env"] == web["env"]
-    for provider in ("BUFFER", "FIGMA", "GITHUB", "NOTION", "STRIPE", "VERCEL"):
+    for provider in ("FIGMA", "GITHUB", "NOTION", "STRIPE", "VERCEL"):
         assert web["env"][f"AEDROVA_{provider}_BUD_WRITES"] == 'value: "true"'
+    # Buffer stays off until its publishing passes staging.
+    assert web["env"]["AEDROVA_BUFFER_BUD_WRITES"] == 'value: "false"'
     assert web["env"]["AEDROVA_BUD_TASKS_ENABLED"] == 'value: "false"'
     assert worker["env"]["AEDROVA_BUD_TASKS_ENABLED"] == 'value: "false"'
     assert worker["env"]["AEDROVA_DATABASE"] == "sync: false"
