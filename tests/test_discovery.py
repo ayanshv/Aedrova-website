@@ -256,3 +256,12 @@ def test_slack_teams_alternative_page_is_public_honest_and_listed(public_client)
     assert path in public_client.get("/llms.txt").text
     assert f'href="{path}"' in public_client.get("/").text
     assert "Slack" in public_client.get("/faq").text
+
+
+def test_home_page_names_the_site_aedrova_for_search_results(public_client):
+    # Google shows the WebSite name above the result's URL.
+    graph = json.loads("".join(Schema(public_client.get("/").text).parts))["@graph"]
+    website = next(item for item in graph if item["@type"] == "WebSite")
+    assert website["name"] == "Aedrova"
+    assert website["url"] == "https://aedrova.com/"
+    assert website["alternateName"] == ["Aedrova Inc", "aedrova"]

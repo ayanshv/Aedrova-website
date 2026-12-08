@@ -170,6 +170,7 @@ def metadata(config, path, fallback):
                     "@type": "WebSite",
                     "@id": CANONICAL + "/#website",
                     "name": "Aedrova",
+                    "alternateName": ["Aedrova Inc", "aedrova"],
                     "url": CANONICAL + "/",
                     "publisher": {"@id": CANONICAL + "/#brand"},
                 },
