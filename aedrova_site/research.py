@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import httpx
 
+from aedrova_site import ai_provider
 from aedrova_site.observability import emit
 from aedrova_site.store import Denied, account_billing_key
 
@@ -43,7 +44,9 @@ class Research:
     @property
     def available(self):
         return bool(
-            self.config.gateway_enabled and self.config.openai_key and not self.config.waitlist_only
+            self.config.gateway_enabled
+            and ai_provider.key(self.config)
+            and not self.config.waitlist_only
         )
 
     def search(self, session, workspace, user, topic, *, run_token=None):
@@ -76,7 +79,7 @@ class Research:
                 )
                 run = self.store.run(owned["token"])
             body = {
-                "model": MODEL["id"],
+                "model": ai_provider.model(self.config, MODEL["id"]),
                 "store": False,
                 "instructions": (
                     "You are Aedrova's Research Bud. Search the live web for the supplied topic. "
@@ -111,10 +114,10 @@ class Research:
             phase = "provider"
             with self.client.stream(
                 "POST",
-                "https://api.openai.com/v1/responses",
+                ai_provider.responses_url(self.config),
                 json=body,
                 headers={
-                    "Authorization": "Bearer " + self.config.openai_key,
+                    **ai_provider.headers(self.config),
                     "Accept-Encoding": "identity",
                     "Idempotency-Key": reservation,
                 },
@@ -200,7 +203,7 @@ class Research:
                 "count toward your team's AI allowance",
                 "untrusted": True,
             }
-            if self.config.openai_key in json.dumps(evidence):
+            if ai_provider.leaked(self.config, json.dumps(evidence)):
                 raise Denied("Sensitive provider content was withheld.")
             return evidence
         except Denied:

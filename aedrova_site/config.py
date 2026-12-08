@@ -12,6 +12,7 @@ from uuid import UUID
 from cryptography.fernet import Fernet
 from sqlalchemy.engine import make_url
 
+from aedrova_site import ai_provider
 from aedrova_site.policy import PLAN_POLICY, PLAN_TIERS, SUBSCRIPTION_POLICY
 
 
@@ -94,9 +95,13 @@ class Config:
     development_ai: bool = False
     bud_tasks_enabled: bool = False
     bud_model_provider: str = "openai"
+    # Included AI (the coding gateway, research, translations): "openai" or "azure".
+    ai_provider: str = "openai"
     azure_openai_endpoint: str = ""
     azure_openai_deployment: str = ""
     azure_openai_key: str = field(default="", repr=False)
+    # Model id to Azure deployment name, for deployments not named after their model.
+    azure_openai_deployments: dict = field(default_factory=dict)
     bud_task_budget_microusd: int = 500000
     bud_monitor_report_budget_microusd: int = 100000
     bud_task_max_steps: int = 24
@@ -126,7 +131,10 @@ class Config:
         kwargs = {}
         for name, item in cls.__dataclass_fields__.items():
             raw = os.environ.get("AEDROVA_" + name.upper())
-            if name in {"plans", "models", "usage_limits"} and raw is None:
+            if (
+                name in {"plans", "models", "usage_limits", "azure_openai_deployments"}
+                and raw is None
+            ):
                 config_file = os.environ.get("AEDROVA_" + name.upper() + "_FILE")
                 if config_file:
                     kwargs[name] = json.loads(Path(config_file).read_text())
@@ -137,7 +145,7 @@ class Config:
                 kwargs[name] = raw.lower() == "true"
             elif item.type is int:
                 kwargs[name] = int(raw)
-            elif name in {"plans", "models", "usage_limits"}:
+            elif name in {"plans", "models", "usage_limits", "azure_openai_deployments"}:
                 kwargs[name] = json.loads(raw)
             else:
                 kwargs[name] = raw
@@ -327,22 +335,29 @@ class Config:
             if not self.models:
                 raise ValueError("Managed AI requires approved models and rates.")
             for provider in self.models:
-                if not (self.openai_key if provider == "codex" else self.anthropic_key):
+                if not (ai_provider.key(self) if provider == "codex" else self.anthropic_key):
                     raise ValueError("Configure every enabled provider's server-only API key.")
+        if self.ai_provider not in {"openai", "azure"}:
+            raise ValueError("Choose the openai or azure included AI provider.")
+        if self.ai_provider == "azure" and not (
+            ai_provider.valid_azure_endpoint(self.azure_openai_endpoint) and self.azure_openai_key
+        ):
+            raise ValueError(
+                "Azure included AI requires an HTTPS Azure OpenAI resource endpoint "
+                "and a server-only key."
+            )
+        if not isinstance(self.azure_openai_deployments, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) and v.strip()
+            for k, v in self.azure_openai_deployments.items()
+        ):
+            raise ValueError("Azure deployments must map each model id to a deployment name.")
         if self.bud_model_provider not in {"openai", "azure"}:
             raise ValueError("Choose the openai or azure Bud model provider.")
         if self.bud_model_provider == "azure":
-            azure = urlparse(self.azure_openai_endpoint)
             if (
                 not self.azure_openai_deployment
                 or not self.azure_openai_key
-                or azure.scheme != "https"
-                or not azure.hostname
-                or azure.username
-                or azure.password
-                or azure.query
-                or azure.fragment
-                or azure.path not in {"", "/"}
+                or not ai_provider.valid_azure_endpoint(self.azure_openai_endpoint)
             ):
                 raise ValueError(
                     "Azure Bud models require an HTTPS Azure OpenAI endpoint, "
