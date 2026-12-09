@@ -182,8 +182,8 @@ def test_limit_refusals_are_typed(ledger):
     with pytest.raises(ShortOfBudget, match="Not enough included AI remains"):
         ledger.reserve(run, "huge", USAGE_POLICY["monthly"]["budget"] + 1)
     five = USAGE_POLICY["monthly"]["five_hour_budget"]
-    identifier, _ = ledger.reserve(run, "burst", five - 1)
-    ledger.settle(identifier, five - 1, b"done")
+    identifier, _ = ledger.reserve(run, "burst", five)
+    ledger.settle(identifier, five, b"done")
     with pytest.raises(BudgetExhausted) as caught:
         ledger.reserve(run, "more", 2)
     assert isinstance(caught.value, BudgetDenied) and isinstance(caught.value, Denied)
