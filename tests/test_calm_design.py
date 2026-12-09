@@ -49,9 +49,14 @@ def test_home_opens_on_the_film_and_then_the_real_app(site):
 
     videos = re.findall(r"<video[^>]*>", page)
     assert len(videos) == 2
-    for part in ("muted", "loop", "playsinline", 'preload="none"',
-                 'poster="/static/overhead-pedestrians.jpg"',
-                 'data-src="/static/overhead-pedestrians.mp4"'):
+    for part in (
+        "muted",
+        "loop",
+        "playsinline",
+        'preload="none"',
+        'poster="/static/overhead-pedestrians.jpg"',
+        'data-src="/static/overhead-pedestrians.mp4"',
+    ):
         assert part in videos[0], part
     assert " src=" not in videos[0]  # nothing downloads until it is allowed to play
     assert 'class="film-toggle"' in page
@@ -224,8 +229,16 @@ def test_words_are_never_hidden_waiting_to_scroll(browser, site):
 def test_home_tells_one_story_in_one_light(site):
     page = html(site)
 
-    anchors = ("how-it-works", "build-evidence", "ai-teammates", "features", "meetings",
-               "product-memory", "questions", "meet-the-team")
+    anchors = (
+        "how-it-works",
+        "build-evidence",
+        "ai-teammates",
+        "features",
+        "meetings",
+        "product-memory",
+        "questions",
+        "meet-the-team",
+    )
     assert [page.index(f'id="{a}"') for a in anchors] == sorted(
         page.index(f'id="{a}"') for a in anchors
     )
@@ -264,8 +277,13 @@ def test_the_real_app_is_shown_and_drawings_are_labelled(site):
         assert site.get(f"/static/shot-thread-{theme}.webp").status_code == 200
     assert "shown with sample data" in page
     assert "Applying changes and publishing require approval" in page
-    for label in ("Illustrated build", "Illustrated review", "Illustrated replies",
-                  "Illustrated notes", "Illustrated connections"):
+    for label in (
+        "Illustrated build",
+        "Illustrated review",
+        "Illustrated replies",
+        "Illustrated notes",
+        "Illustrated connections",
+    ):
         assert label in page, label
 
 
@@ -493,9 +511,7 @@ DEMO = """() => { const v = document.querySelector('.demo-video');
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
 @pytest.mark.parametrize("width,shape", [(1280, "wide"), (390, "tall")])
-def test_the_demo_matches_screen_and_theme_and_waits_to_be_seen(
-    browser, site, width, shape, theme
-):
+def test_the_demo_matches_screen_and_theme_and_waits_to_be_seen(browser, site, width, shape, theme):
     page, errors = open_page(browser, site, "/", width)
     try:
         page.evaluate(f"document.documentElement.dataset.theme='{theme}'")
@@ -856,7 +872,8 @@ def test_meeting_notes_play_once_when_seen(browser, site, motion):
         page.wait_for_timeout(300)
         assert (page.evaluate(NOTES) == 0) == (motion == "reduce")
         page.locator("#meetings").evaluate(
-            "el => el.scrollIntoView({block: 'center', behavior: 'instant'})")
+            "el => el.scrollIntoView({block: 'center', behavior: 'instant'})"
+        )
         page.wait_for_timeout(4200)
         assert page.evaluate(NOTES) == 0
         assert errors == []
@@ -923,12 +940,12 @@ ILLUSTRATIONS = """() => ({
 def test_each_illustration_plays_once_and_rests_finished(browser, site, motion):
     page, errors = open_page(browser, site, "/", 1280, reduced_motion=motion)
     try:
-        for target in ('.ask-bar', '#meetings .art', '#access .art'):
+        for target in (".ask-bar", "#meetings .art", "#access .art"):
             page.locator(target).evaluate(
-                "el => el.scrollIntoView({block: 'center', behavior: 'instant'})")
+                "el => el.scrollIntoView({block: 'center', behavior: 'instant'})"
+            )
             page.wait_for_timeout(4200)
-        assert page.evaluate(ILLUSTRATIONS) == {
-            "waiting": 0, "clock": "00:12", "state": "Recorded"}
+        assert page.evaluate(ILLUSTRATIONS) == {"waiting": 0, "clock": "00:12", "state": "Recorded"}
         running = "document.getAnimations().filter(a => a.playState === 'running').length"
         assert page.evaluate(running) == 0
         assert errors == []
@@ -943,14 +960,16 @@ def test_the_comparison_can_be_dragged_and_keyed(browser, site, width):
         slider = page.get_by_role("slider", name="Compare your project with Aedrova’s copy")
         split = "() => document.querySelector('[data-compare]').style.getPropertyValue('--split')"
         page.locator(".step[data-step='2']").evaluate(
-            "el => el.scrollIntoView({block: 'center', behavior: 'instant'})")
+            "el => el.scrollIntoView({block: 'center', behavior: 'instant'})"
+        )
         slider.scroll_into_view_if_needed()
         page.wait_for_timeout(1800)
         assert page.evaluate(split) == "5%"  # rests on the copy
         clear = page.evaluate(
             """() => [...document.querySelectorAll('.compare .line')]
                 .filter(el => /rgba\\(.*, 0\\)|transparent/.test(
-                    getComputedStyle(el).webkitTextFillColor)).length""")
+                    getComputedStyle(el).webkitTextFillColor)).length"""
+        )
         assert clear == 0  # every line of code is actually painted
         slider.focus()
         page.keyboard.press("End")
@@ -972,7 +991,8 @@ def test_the_wave_is_black_and_the_lit_key_has_no_halo(browser, site):
         bar, halo = page.evaluate(
             """() => [getComputedStyle(document.querySelector('.wave i')).backgroundColor,
                 getComputedStyle(document.querySelector('.keycaps .key'), '::before')
-                    .backgroundImage]""")
+                    .backgroundImage]"""
+        )
         assert bar == "rgb(32, 36, 44)"  # the page's own ink
         assert halo == "none"
     finally:
@@ -987,9 +1007,11 @@ def test_the_keys_keep_pressing_in_order_while_in_view(browser, site):
                 document.querySelectorAll('.keycaps .key').forEach((key, i) =>
                     new MutationObserver(() => {
                         if (key.classList.contains('lit')) order.push(i); })
-                        .observe(key, {attributes: true})); }""")
+                        .observe(key, {attributes: true})); }"""
+        )
         page.locator(".keycaps").evaluate(
-            "el => el.scrollIntoView({block: 'center', behavior: 'instant'})")
+            "el => el.scrollIntoView({block: 'center', behavior: 'instant'})"
+        )
         page.wait_for_timeout(5600)
         assert page.evaluate("order")[:4] == [0, 1, 0, 1]  # first key, then second, again
         page.evaluate("window.scrollTo({top: 0, behavior: 'instant'})")
@@ -1002,8 +1024,19 @@ def test_the_keys_keep_pressing_in_order_while_in_view(browser, site):
         page.close()
 
 
-SHARED_LOOK_PAGES = ["/plans", "/product", "/team", "/about", "/faq", "/support", "/enterprise",
-                     "/download", "/waitlist", "/onboarding", "/account"]
+SHARED_LOOK_PAGES = [
+    "/plans",
+    "/product",
+    "/team",
+    "/about",
+    "/faq",
+    "/support",
+    "/enterprise",
+    "/download",
+    "/waitlist",
+    "/onboarding",
+    "/account",
+]
 
 
 @pytest.mark.parametrize("path", SHARED_LOOK_PAGES)
@@ -1012,7 +1045,7 @@ def test_every_page_ends_in_the_same_wash_and_stands_on_white(site, path):
 
     assert re.search(r'<footer id="footer" class="trust-footer[^"]*page-end', page)
     assert "band-dark" not in page
-    assert '/static/look.css' in page
+    assert "/static/look.css" in page
 
 
 @pytest.mark.parametrize("theme", ["light", "dark"])
@@ -1025,7 +1058,8 @@ def test_pages_share_one_canvas_and_a_footer_that_fades_in(browser, site, path, 
         canvas, footer, fade = page.evaluate(
             """() => [getComputedStyle(document.body).backgroundColor,
                 getComputedStyle(document.querySelector('.trust-footer')).backgroundColor,
-                getComputedStyle(document.querySelector('.trust-footer'), '::before').maskImage]""")
+                getComputedStyle(document.querySelector('.trust-footer'), '::before').maskImage]"""
+        )
         want = "rgb(255, 255, 255)" if theme == "light" else "rgb(11, 14, 21)"
         assert canvas == footer == want  # no step between the page and its footer
         if path == "/plans":  # its closing section carries the wash down instead
@@ -1037,15 +1071,23 @@ def test_pages_share_one_canvas_and_a_footer_that_fades_in(browser, site, path, 
         page.close()
 
 
-@pytest.mark.parametrize("path, card", [
-    ("/plans", ".plan"), ("/waitlist", ".account-panel"), ("/onboarding", ".wizard"),
-    ("/team", ".team-member")])
+@pytest.mark.parametrize(
+    "path, card",
+    [
+        ("/plans", ".plan"),
+        ("/waitlist", ".account-panel"),
+        ("/onboarding", ".wizard"),
+        ("/team", ".team-member"),
+    ],
+)
 def test_cards_are_soft_fields_not_outlined_boxes(browser, site, path, card):
     page, _ = open_page(browser, site, path, 1280)
     try:
         radius, border = page.evaluate(
             """(sel) => { const s = getComputedStyle(document.querySelector(sel));
-                return [s.borderTopLeftRadius, s.borderTopWidth]; }""", card)
+                return [s.borderTopLeftRadius, s.borderTopWidth]; }""",
+            card,
+        )
         assert radius == "24px" and border == "0px"
     finally:
         page.close()
@@ -1061,7 +1103,8 @@ def test_the_film_reaches_the_bottom_of_the_first_screen(browser, site, size):
     try:
         page.wait_for_timeout(300)
         bottom = page.evaluate(
-            "document.querySelector('.hero-film').getBoundingClientRect().bottom")
+            "document.querySelector('.hero-film').getBoundingClientRect().bottom"
+        )
         assert bottom >= height  # no strip of white under the film
     finally:
         page.close()
@@ -1074,7 +1117,8 @@ def test_a_dark_system_setting_never_turns_the_site_dark(browser, site, path):
         page.wait_for_timeout(300)
         canvas, scheme = page.evaluate(
             """() => [getComputedStyle(document.body).backgroundColor,
-                getComputedStyle(document.documentElement).colorScheme]""")
+                getComputedStyle(document.documentElement).colorScheme]"""
+        )
         assert "dark" not in scheme
         assert sum(int(v) for v in re.findall(r"\d+", canvas)[:3]) > 600  # near white
     finally:
@@ -1095,8 +1139,12 @@ def test_no_page_or_script_follows_the_system_theme():
     root = Path(__file__).parent.parent / "aedrova_site"
     offenders = [
         str(path.relative_to(root))
-        for path in (*root.glob("static/*.js"), *root.glob("static/*.css"), *root.glob("*.py"),
-                     *root.glob("templates/*.html"))
+        for path in (
+            *root.glob("static/*.js"),
+            *root.glob("static/*.css"),
+            *root.glob("*.py"),
+            *root.glob("templates/*.html"),
+        )
         if "prefers-color-scheme" in path.read_text(encoding="utf-8", errors="ignore")
     ]
     assert offenders == []
@@ -1132,14 +1180,16 @@ def test_the_comparison_code_never_wraps_or_clips_on_a_phone(browser, site, widt
         bad = page.evaluate(
             """() => [...document.querySelectorAll('.compare .line')]
                 .filter(el => el.getBoundingClientRect().height > 30
-                    || el.scrollWidth > el.clientWidth + 1).map(el => el.textContent.trim())""")
+                    || el.scrollWidth > el.clientWidth + 1).map(el => el.textContent.trim())"""
+        )
         tabs = page.evaluate(
             """() => [...document.querySelectorAll('.review-files span')].filter(el => {
                 const box = el.closest('.review-files').getBoundingClientRect();
                 const b = el.getBoundingClientRect();
                 return b.width > 0
                     && (b.right > box.right + 1 || el.scrollWidth > el.clientWidth + 1);
-            }).map(el => el.textContent)""")
+            }).map(el => el.textContent)"""
+        )
         assert bad == [] and tabs == []
     finally:
         page.close()
@@ -1153,7 +1203,8 @@ def test_the_keys_never_touch_the_closing_headline(browser, site, width):
             """() => { const k = document.querySelector('.keycaps').getBoundingClientRect();
                 const h = document.querySelector('#cta-heading').getBoundingClientRect();
                 const overlapX = k.left < h.right && k.right > h.left;
-                return overlapX ? h.top - k.bottom : 999; }""")
+                return overlapX ? h.top - k.bottom : 999; }"""
+        )
         assert gap >= 8
     finally:
         page.close()

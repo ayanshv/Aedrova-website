@@ -216,7 +216,6 @@ class Payments:
                 if prior["expires"] <= int(time.time()):
                     raise Denied("Checkout expired. Start a new checkout.")
 
-
             waiting = db.execute(
                 text("SELECT id FROM checkout WHERE workspace=:w AND expires>:now"),
                 {"w": workspace, "now": int(time.time())},
@@ -241,14 +240,16 @@ class Payments:
             subscription_data={
                 "metadata": {"workspace": workspace, "plan": plan, "coverage": coverage},
                 "description": (
-                    f"Aedrova {PLAN_NAMES[plan]} · Individual subscription" if personal
+                    f"Aedrova {PLAN_NAMES[plan]} · Individual subscription"
+                    if personal
                     else f"Aedrova {PLAN_NAMES[plan]} · {workspace_name or workspace}"
                 ),
             },
             custom_text={
                 "submit": {
-                    "message": "This subscription is for your Aedrova account." if personal else
-                    "One subscription covers "
+                    "message": "This subscription is for your Aedrova account."
+                    if personal
+                    else "One subscription covers "
                     + (workspace_name or "your entire team")
                     + ". Additional member charges: $0."
                 }
@@ -256,15 +257,14 @@ class Payments:
             success_url=config.origin + "/welcome?session_id={CHECKOUT_SESSION_ID}",
             cancel_url=config.origin
             + "/account?"
-            + urlencode({
-                "cancelled": "1", "plan": plan, **({} if personal else {"workspace": workspace})
-            }),
+            + urlencode(
+                {"cancelled": "1", "plan": plan, **({} if personal else {"workspace": workspace})}
+            ),
             expires_at=prior["expires"] if prior else checkout_expiry,
             allow_promotion_codes=False,
             idempotency_key="aedrova-checkout-" + identifier,
             api_key=config.stripe_key,
         )
-
 
         api_key = parameters.pop("api_key")
         parameters = self.store.checkout_parameters(identifier, parameters)
@@ -336,7 +336,6 @@ class Payments:
             + hashlib.sha256((workspace + request_id).encode()).hexdigest(),
             api_key=self.config.stripe_key,
         )
-
 
         api_key = parameters.pop("api_key")
         parameters = self.store.checkout_parameters(identifier, parameters)
@@ -448,8 +447,11 @@ class Payments:
             raise Denied("Free has no payment subscription to manage.")
         result = stripe.billing_portal.Session.create(
             customer=customer,
-            return_url=self.config.origin + "/account" + (
-                "" if workspace.startswith("account:")
+            return_url=self.config.origin
+            + "/account"
+            + (
+                ""
+                if workspace.startswith("account:")
                 else "?" + urlencode({"workspace": workspace})
             ),
             api_key=self.config.stripe_key,
@@ -546,7 +548,6 @@ class Payments:
         expected_state = fingerprint(current)
 
         def recheck():
-
 
             latest = stripe.Subscription.retrieve(
                 subscription, expand=["latest_invoice"], api_key=self.config.stripe_key

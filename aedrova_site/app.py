@@ -393,6 +393,9 @@ def create_app(config=None):
     from aedrova_site.dots import install as install_dots
 
     install_dots(app, config, store, identity, auth)
+    from aedrova_site.bud_tasks.api import install as install_bud_tasks
+
+    install_bud_tasks(app, config, store, identity, auth)
     from aedrova_site.translations import install as install_translations
 
     install_translations(app, config, store, identity, auth)
@@ -447,6 +450,10 @@ def create_app(config=None):
     def public_faq(request: Request):
         return page(request, "faq", "Aedrova FAQ")
 
+    @app.get("/alternatives/slack-and-teams")
+    def slack_teams_alternative(request: Request):
+        return page(request, "alternative-slack-teams", "Slack and Microsoft Teams alternative")
+
     @app.get("/about")
     def public_about(request: Request):
         return page(request, "about", "About Aedrova")
@@ -470,6 +477,10 @@ def create_app(config=None):
     @app.get("/robots.txt")
     def crawl_rules():
         return Response(discovery.robots(config), media_type="text/plain")
+
+    @app.get("/llms.txt")
+    def crawl_llms():
+        return Response(discovery.llms(config), media_type="text/plain; charset=utf-8")
 
     @app.get("/sitemap.xml")
     def crawl_sitemap():
