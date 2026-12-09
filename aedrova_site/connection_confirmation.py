@@ -39,6 +39,7 @@ def confirmation(request, provider, bud, *, selecting=False):
             "provider": CATALOG[provider][0],
             "bud_name": bud["name"],
             "look": look,
+            "bud_color": str(bud.get("color", "")).upper(),
             "capability": COPY[provider],
             "selecting": selecting,
             "publishing": provider == "buffer",
