@@ -1,9 +1,9 @@
 
 (() => {
   const eyes = [
-    [[257,309,35,79],[349,308,34,77]], [[222,303,36,80],[322,303,36,80]],
-    [[181,289,36,80],[281,289,36,80]], [[201,246,34,73],[318,244,34,74]],
-    [[175,258,35,75],[267,258,35,75]], [[149,269,34,70],[231,269,34,71]]
+    [[257,206,26,52],[317,205,24,53]], [[245,199,29,59],[326,196,28,62]],
+    [[217,202,28,56],[297,203,28,55]], [[252,167,24,48],[322,167,22,48]],
+    [[230,202,26,54],[296,206,26,50]], [[211,217,24,48],[269,216,24,49]]
   ];
   const looks = ['builder','designer','marketing','finance','research','product'];
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
@@ -35,9 +35,18 @@
     const x0 = index % 3 * sizeX, y0 = Math.floor(index / 3) * sizeY;
     ctx.clearRect(0,0,512,512);
     ctx.drawImage(atlas,x0,y0,sizeX,sizeY,0,0,512,512);
-    if (closed) eyes[index].forEach(([x,y,w,h]) => {
-      ctx.drawImage(atlas, x0+(x-9)*sizeX/512, y0+y*sizeY/512, 4*sizeX/512, h*sizeY/512, x,y,w,h);
-      ctx.drawImage(atlas,x0+x*sizeX/512,y0+y*sizeY/512,w*sizeX/512,h*sizeY/512,x,y+h/2-2,w,4);
+    if (closed) eyes[index].forEach(([x,y,w,h], side) => {
+      // Fill the eye with satin from its outer side, then draw a soft closed lid.
+      const sx = side === 0 ? x - 9 : x + w + 5;
+      ctx.drawImage(atlas, x0+sx*sizeX/512, y0+y*sizeY/512, 4*sizeX/512, h*sizeY/512, x,y,w,h);
+      const line = y + h/2 - 2;
+      ctx.beginPath();
+      ctx.moveTo(x+3, line);
+      ctx.quadraticCurveTo(x+w/2, line+11, x+w-3, line);
+      ctx.strokeStyle = 'rgba(24,24,30,.92)';
+      ctx.lineWidth = 4.2;
+      ctx.lineCap = 'round';
+      ctx.stroke();
     });
     row.closed = closed;
   }
@@ -58,7 +67,7 @@
     new MutationObserver(() => { mount(); }).observe(document.body,{childList:true,subtree:true});
   };
 
-  atlas.src = '/static/buds-atlas.png';
+  atlas.src = '/static/buds-atlas.png?v=20261209';
   document.addEventListener('visibilitychange', schedule);
   motion.addEventListener('change', schedule);
 })();
