@@ -730,3 +730,9 @@ input[type=checkbox]:disabled{opacity:.5;cursor:default}
 
 .beta-gate{max-width:380px;margin:10px auto 60px;padding:0 24px;text-align:center}.beta-gate h2{font-size:34px;margin-bottom:18px}.beta-gate form{display:grid;gap:12px}.beta-gate .form-label{margin:0;text-align:left}.beta-gate .button{width:100%;justify-content:center}.beta-gate .notice{margin:6px 0 0}
 .site-bud,.connected-bud{position:relative;isolation:isolate}.site-bud::before,.connected-bud::before{content:"";position:absolute;left:13%;right:13%;bottom:-1%;height:8%;z-index:-1;border-radius:50%;background:radial-gradient(closest-side,rgba(0,0,0,.34),rgba(0,0,0,.14) 55%,transparent);pointer-events:none}
+
+/* Shared color choices for the Bud illustrations. */
+.bud-colors{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin:20px auto}
+.bud-colors button{border:1px solid var(--border,#d5d7de);border-radius:999px;padding:8px 14px;background:var(--bg,#fff);color:var(--text,#202127);cursor:pointer}
+.bud-colors button[aria-pressed=true]{outline:2px solid currentColor;outline-offset:2px}
+.bud-colors button:focus-visible{outline:3px solid #4388f5;outline-offset:3px}
