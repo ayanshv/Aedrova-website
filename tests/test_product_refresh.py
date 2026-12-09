@@ -38,7 +38,7 @@ def test_team_is_server_rendered_on_dedicated_page(client):  # noqa: F811
             assert founders < markup.index(person["name"])
         assert "Bio coming soon" not in markup
         assert 'href="/team"' in markup
-        assert '/static/team/ayansh-varma.jpg' in markup
+        assert "/static/team/ayansh-varma.jpg" in markup
     for path in ("/", "/about"):
         markup = client.get(path).text
         assert 'href="/team"' in markup

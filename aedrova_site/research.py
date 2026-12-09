@@ -9,6 +9,7 @@ from uuid import uuid4
 
 import httpx
 
+from aedrova_site import ai_provider
 from aedrova_site.observability import emit
 from aedrova_site.store import Denied, account_billing_key
 
@@ -43,7 +44,9 @@ class Research:
     @property
     def available(self):
         return bool(
-            self.config.gateway_enabled and self.config.openai_key and not self.config.waitlist_only
+            self.config.gateway_enabled
+            and ai_provider.key(self.config)
+            and not self.config.waitlist_only
         )
 
     def search(self, session, workspace, user, topic, *, run_token=None):
@@ -61,7 +64,8 @@ class Research:
                 if run["user_id"] != user or run["workspace"] != workspace:
                     raise Denied("Research access belongs to another account or workspace.")
                 if run.get("billing_workspace") not in {
-                    context["billing_workspace"], account_billing_key(user)
+                    context["billing_workspace"],
+                    account_billing_key(user),
                 }:
                     raise Denied("Research billing access changed. Start a fresh request.")
                 run["workspace_billing_root"] = context["billing_workspace"]
@@ -75,7 +79,7 @@ class Research:
                 )
                 run = self.store.run(owned["token"])
             body = {
-                "model": MODEL["id"],
+                "model": ai_provider.model(self.config, MODEL["id"]),
                 "store": False,
                 "instructions": (
                     "You are Aedrova's Research Bud. Search the live web for the supplied topic. "
@@ -110,16 +114,15 @@ class Research:
             phase = "provider"
             with self.client.stream(
                 "POST",
-                "https://api.openai.com/v1/responses",
+                ai_provider.responses_url(self.config),
                 json=body,
                 headers={
-                    "Authorization": "Bearer " + self.config.openai_key,
+                    **ai_provider.headers(self.config),
                     "Accept-Encoding": "identity",
                     "Idempotency-Key": reservation,
                 },
             ) as response:
                 if response.status_code >= 400:
-
                     self.store.settle(reservation, 0)
                     reservation = None
                     raise Denied(
@@ -169,7 +172,6 @@ class Research:
             reservation = None
             summary = "\n".join(texts).strip()
 
-
             emit(
                 "research_result",
                 completed=result.get("status") == "completed",
@@ -201,7 +203,7 @@ class Research:
                 "count toward your team's AI allowance",
                 "untrusted": True,
             }
-            if self.config.openai_key in json.dumps(evidence):
+            if ai_provider.leaked(self.config, json.dumps(evidence)):
                 raise Denied("Sensitive provider content was withheld.")
             return evidence
         except Denied:
@@ -214,7 +216,6 @@ class Research:
             ) from error
         finally:
             if reservation:
-
                 self.store.settle(reservation, None if sent else 0)
             if owned:
                 self.store.end_run(owned["id"], user)

@@ -12,8 +12,11 @@ def launch_configuration(desktop, *, openai=False, anthropic=False):
     files = [desktop / ".env.meetings", ROOT / ".env.meeting-server"]
     if not all(path.is_file() for path in files):
         raise ValueError("The existing private local meeting configuration files are required.")
-    if (ROOT / ".env.dots").is_file():
-        files.append(ROOT / ".env.dots")
+    # Bud credentials are optional; the Stripe Bud secret lives apart from its client ID in
+    # .env.dots, and config refuses to start with only one half.
+    for name in (".env.dots", ".env.stripe-bud-staging"):
+        if (ROOT / name).is_file():
+            files.append(ROOT / name)
     if openai:
         files.append(ROOT / ".env.openai")
         if not files[-1].is_file():

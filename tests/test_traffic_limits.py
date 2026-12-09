@@ -22,7 +22,6 @@ def test_login_limit_persists_across_workers_and_forwarded_header_is_not_a_bypas
 
         return app
 
-
     from unittest.mock import patch
 
     with patch.object(time, "time", return_value=1800000001):
