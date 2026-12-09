@@ -21,16 +21,25 @@ def test_private_monitor_detects_budget_and_stale_work_without_mutation(tmp_path
     config = Config(company_budget_microusd=1000, free_pool_microusd=100)
     period, _ = month()
     with store.tx() as db:
-        db.execute(text("INSERT INTO budget_reservations VALUES('x','company',:p,900,NULL)"),
-                   {"p": period})
-        db.execute(text("INSERT INTO budget_reservations VALUES('x','free-pool',:p,90,NULL)"),
-                   {"p": period})
-        db.execute(text("""INSERT INTO runs(id,user_id,workspace,provider,token_hash,expires,
+        db.execute(
+            text("INSERT INTO budget_reservations VALUES('x','company',:p,900,NULL)"), {"p": period}
+        )
+        db.execute(
+            text("INSERT INTO budget_reservations VALUES('x','free-pool',:p,90,NULL)"),
+            {"p": period},
+        )
+        db.execute(
+            text("""INSERT INTO runs(id,user_id,workspace,provider,token_hash,expires,
             state,request_key)
             VALUES('r','u','w','codex','hash',:t,
-            'active','request')"""), {"t": int(time.time()) - 1})
-        db.execute(text("""INSERT INTO inference(id,run_id,period_start,amount,state,created)
-            VALUES('i','r',:p,10,'pending',:p)"""), {"p": period})
+            'active','request')"""),
+            {"t": int(time.time()) - 1},
+        )
+        db.execute(
+            text("""INSERT INTO inference(id,run_id,period_start,amount,state,created)
+            VALUES('i','r',:p,10,'pending',:p)"""),
+            {"p": period},
+        )
     with store.engine.connect() as db, db.begin():
         report = database_checks(db, config)
         assert report["expired_pending_requests"] == 1
@@ -44,10 +53,16 @@ def test_private_monitor_detects_budget_and_stale_work_without_mutation(tmp_path
     store.engine.dispose()
 
 
-@pytest.mark.parametrize("status,body", [
-    (503, '{"status":"unavailable"}'), (302, '{}'), (200, '{"status":"ok"}'),
-    (200, 'x' * 16385), (200, '{"status":"ready"}'),
-])
+@pytest.mark.parametrize(
+    "status,body",
+    [
+        (503, '{"status":"unavailable"}'),
+        (302, "{}"),
+        (200, '{"status":"ok"}'),
+        (200, "x" * 16385),
+        (200, '{"status":"ready"}'),
+    ],
+)
 def test_readiness_requires_bounded_exact_ready_response(status, body):
     calls = []
 

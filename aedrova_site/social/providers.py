@@ -35,8 +35,9 @@ class BufferAdapter:
     API = "https://api.buffer.com"
     SCOPES = "posts:read posts:write account:read offline_access"
 
-    def __init__(self, *, transport=None):
-        self.client = httpx.Client(
+    def __init__(self, *, transport=None, client=None):
+        """``client`` lets a Bud tool reuse its own bounded client; the caller closes it."""
+        self.client = client or httpx.Client(
             timeout=httpx.Timeout(12, connect=5),
             trust_env=False,
             follow_redirects=False,
@@ -105,6 +106,7 @@ class BufferAdapter:
                 access=access,
                 refresh=renewal,
                 token_expires=int(time.time()) + result["expires_in"],
+                scopes=sorted(scopes),
             )
         except Denied:
             raise
@@ -258,7 +260,17 @@ class BufferAdapter:
             value
             if isinstance(value, str)
             and value
-            in {"buffer", "sent", "error", "notSent", "draft", "scheduled", "published", "failed"}
+            in {
+                "buffer",
+                "sent",
+                "sending",
+                "error",
+                "notSent",
+                "draft",
+                "scheduled",
+                "published",
+                "failed",
+            }
             else "unknown"
         )
 

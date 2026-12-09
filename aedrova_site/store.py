@@ -12,7 +12,12 @@ from sqlalchemy import create_engine, event, inspect, text
 
 from aedrova_site import budgets, promotion
 from aedrova_site.policy import LEGACY_PLAN_POLICY, PLAN_TIERS
-from aedrova_site.store_errors import BudgetDenied
+from aedrova_site.store_errors import (  # noqa: F401 - Denied is re-exported here
+    BudgetDenied,
+    BudgetExhausted,
+    Denied,
+    ShortOfBudget,
+)
 
 SCHEMA = [
     (
@@ -86,10 +91,6 @@ def account_billing_key(user):
     return "account:" + digest(user)
 
 
-class Denied(ValueError):
-    pass
-
-
 class RateLimited(Denied):
     def __init__(self, retry_after=60):
         super().__init__("Too many requests. Wait a minute and try again.")
@@ -140,10 +141,8 @@ class Store:
             ),
         )
         if self.engine.dialect.name == "postgresql":
-
             with self.engine.begin() as db:
                 db.execute(text("SELECT pg_advisory_xact_lock(73114011)"))
-
 
                 missing = db.scalar(text("SELECT to_regnamespace('aedrova_billing') IS NULL"))
                 if missing:
@@ -495,7 +494,6 @@ class Store:
             )
             row = self.billing_lock(db, workspace)
             if promotion.is_grant(row):
-
                 return row["budget_owner"] == user
             if (
                 row["subscription"]
@@ -929,7 +927,7 @@ class Store:
             else:
                 remaining = row["allowance"] - row["spent"] - row["reserved"]
             if remaining + wallet["balance"] - wallet["reserved"] <= 0:
-                raise Denied("Your workspace's included AI allowance has been used.")
+                raise BudgetExhausted("Your workspace's included AI allowance has been used.")
             key = digest(user + origin + request_key)
             if db.execute(text("SELECT id FROM runs WHERE request_key=:k"), {"k": key}).first():
                 raise Denied("This request already has a run. It will not be started twice.")
@@ -961,6 +959,47 @@ class Store:
                 },
             )
         return {"id": run_id, "token": token, "expires": now + 7200}
+
+    def run_for_request(self, user, workspace, request_key):
+        """The run created for this user, originating workspace and request key, if any."""
+        with self.tx(write=False) as db:
+            row = (
+                db.execute(
+                    text("SELECT * FROM runs WHERE request_key=:k"),
+                    {"k": digest(user + workspace + request_key)},
+                )
+                .mappings()
+                .first()
+            )
+        return dict(row) if row else None
+
+    def run_spend(self, run_ids):
+        """Settled charges plus pending reservations across runs, in micro-USD."""
+        run_ids = list(run_ids)
+        if not run_ids:
+            return 0
+        names = {f"r{i}": run_id for i, run_id in enumerate(run_ids)}
+        with self.tx(write=False) as db:
+            return int(
+                db.execute(
+                    text(
+                        "SELECT COALESCE(SUM(CASE WHEN state='pending' THEN amount "
+                        "ELSE COALESCE(actual, amount) END),0) FROM inference WHERE run_id IN ("
+                        + ",".join(":" + name for name in names)
+                        + ")"
+                    ),
+                    names,
+                ).scalar()
+            )
+
+    def run_calls(self, run_id):
+        """How many model requests this run has reserved, whatever their outcome."""
+        with self.tx(write=False) as db:
+            return int(
+                db.execute(
+                    text("SELECT count(*) FROM inference WHERE run_id=:id"), {"id": run_id}
+                ).scalar()
+            )
 
     def run(self, token):
         with self.tx(write=False) as db:
@@ -1007,7 +1046,9 @@ class Store:
             account = account_billing_key(run["user_id"])
             personal = run.get("billing_workspace") == account
             root = self.billing_root(
-                db, run["workspace"], run["user_id"],
+                db,
+                run["workspace"],
+                run["user_id"],
                 run.get("workspace_billing_root") if personal else run.get("billing_workspace"),
             )
             workspace = account if personal else root
@@ -1058,9 +1099,13 @@ class Store:
                 base = min(amount, max(0, self.usage_policy[row["plan"]]["budget"] - used))
             credit = amount - base
             if row["plan"] == "free" and credit:
-                raise Denied("Free AI allowance reached. Upgrade or wait for the monthly reset.")
+                raise BudgetExhausted(
+                    "Free AI allowance reached. Upgrade or wait for the monthly reset."
+                )
             if credit > wallet["balance"] - wallet["reserved"]:
-                raise Denied("Not enough included AI remains for this request. No overage charged.")
+                raise ShortOfBudget(
+                    "Not enough included AI remains for this request. No overage charged."
+                )
             active = db.execute(
                 text(
                     "SELECT COUNT(*) FROM runs WHERE billing_workspace=:w AND "
@@ -1076,8 +1121,8 @@ class Store:
             )
             try:
                 budgets.reserve(self, db, row, identifier, amount, base)
-            except BudgetDenied as error:
-                raise Denied(str(error)) from error
+            except BudgetDenied:
+                raise  # already a typed Denied (BudgetExhausted)
             db.execute(
                 text("UPDATE billing SET reserved=reserved+:n WHERE workspace=:w"),
                 {"n": base, "w": workspace},
@@ -1151,7 +1196,6 @@ class Store:
                 .one()
             )
             row = self.billing_lock(db, entry["workspace"])
-
 
             entry = (
                 db.execute(text("SELECT * FROM inference WHERE id=:id"), {"id": identifier})

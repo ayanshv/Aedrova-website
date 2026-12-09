@@ -64,6 +64,7 @@ def test_public_crawl_rules_allow_discovery_not_private_routes(public_client):
         "Google-Extended",
         "GPTBot",
         "ClaudeBot",
+        "PerplexityBot",
     ]:
         assert parser.can_fetch(agent, "https://aedrova.com/product")
         for path in [
@@ -234,3 +235,33 @@ def test_home_founders_match_visible_team_summary(public_client):
     for person in organization["founder"]:
         assert person["name"] in body
     assert 'href="/team"' in body
+
+
+def test_llms_txt_is_public_and_points_to_public_pages(public_client):
+    response = public_client.get("/llms.txt")
+    assert response.status_code == 200
+    assert "x-robots-tag" not in response.headers
+    assert response.text.startswith("# Aedrova")
+    assert "https://aedrova.com/product" in response.text
+    assert "/account" not in response.text
+
+
+def test_slack_teams_alternative_page_is_public_honest_and_listed(public_client):
+    path = "/alternatives/slack-and-teams"
+    response = public_client.get(path)
+    assert response.status_code == 200
+    assert "index, follow" in response.text
+    assert "not affiliated" in response.text
+    assert "<loc>https://aedrova.com" + path + "</loc>" in public_client.get("/sitemap.xml").text
+    assert path in public_client.get("/llms.txt").text
+    assert f'href="{path}"' in public_client.get("/").text
+    assert "Slack" in public_client.get("/faq").text
+
+
+def test_home_page_names_the_site_aedrova_for_search_results(public_client):
+    # Google shows the WebSite name above the result's URL.
+    graph = json.loads("".join(Schema(public_client.get("/").text).parts))["@graph"]
+    website = next(item for item in graph if item["@type"] == "WebSite")
+    assert website["name"] == "Aedrova"
+    assert website["url"] == "https://aedrova.com/"
+    assert website["alternateName"] == ["Aedrova Inc", "aedrova"]

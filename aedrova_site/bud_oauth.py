@@ -18,12 +18,13 @@ from sqlalchemy import text
 
 from aedrova_site.bud_discovery import PICKERS, resources
 from aedrova_site.bud_providers import validate_resource
+from aedrova_site.bud_tools.scopes import REQUESTED, WRITE_SCOPE, grantable_scopes, requested
 from aedrova_site.connection_confirmation import TEMPLATES, confirmation
 from aedrova_site.social.providers import BufferAdapter
 from aedrova_site.store import Denied
 
 PROVIDERS = {
-    "buffer": (BufferAdapter.AUTHORIZE, BufferAdapter.TOKEN, BufferAdapter.SCOPES),
+    "buffer": (BufferAdapter.AUTHORIZE, BufferAdapter.TOKEN, REQUESTED["buffer"]),
     "stripe": (
         "https://marketplace.stripe.com/oauth/v2/authorize",
         "https://api.stripe.com/v1/oauth/token",
@@ -32,7 +33,7 @@ PROVIDERS = {
     "instagram": (
         "https://www.instagram.com/oauth/authorize",
         "https://api.instagram.com/oauth/access_token",
-        "instagram_business_basic",
+        REQUESTED["instagram"],
     ),
     "vercel": (
         "https://vercel.com/integrations/",
@@ -42,17 +43,17 @@ PROVIDERS = {
     "tiktok": (
         "https://www.tiktok.com/v2/auth/authorize/",
         "https://open.tiktokapis.com/v2/oauth/token/",
-        "user.info.basic,video.list",
+        REQUESTED["tiktok"],
     ),
     "github": (
         "https://github.com/login/oauth/authorize",
         "https://github.com/login/oauth/access_token",
-        "offline_access",
+        REQUESTED["github"],
     ),
     "figma": (
         "https://www.figma.com/oauth",
         "https://api.figma.com/v1/oauth/token",
-        "file_content:read",
+        REQUESTED["figma"],  # plus comment scopes while Figma writes are on
     ),
     "notion": (
         "https://api.notion.com/v1/oauth/authorize",
@@ -229,7 +230,8 @@ class BudOAuth:
             return BufferAdapter.connect_provider(
                 self.credentials(provider)[0], self.redirect(provider), state, payload["verifier"]
             ), payload
-        target, _, scope = PROVIDERS[provider]
+        target, _, _ = PROVIDERS[provider]
+        scope = requested(self.config, provider)
         params = dict(
             client_id=self.credentials(provider)[0],
             redirect_uri=self.redirect(provider),
@@ -245,7 +247,6 @@ class BudOAuth:
                 payload,
             )
         if provider == "stripe":
-
             from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
             parts = urlsplit(self.config.stripe_bud_authorize_url)
@@ -299,14 +300,11 @@ class BudOAuth:
                 body["code_verifier"] = verifier
         token_url = PROVIDERS[provider][1]
         if provider == "figma" and refresh:
-
-
             token_url = "https://api.figma.com/v1/oauth/refresh"
             body = {"refresh_token": refresh}
         headers = {"Accept": "application/json"}
         kwargs = {"auth": (client_id, client_secret)}
         if provider == "github":
-
             body.update(client_id=client_id, client_secret=client_secret)
             kwargs = {}
         if provider == "tiktok":
@@ -323,7 +321,6 @@ class BudOAuth:
                 if response.status_code in {400, 401, 403} or (
                     provider == "supabase" and refresh and response.status_code == 404
                 ):
-
                     raise Denied("Needs authorization")
                 response.raise_for_status()
                 raw = bytearray()
@@ -335,8 +332,6 @@ class BudOAuth:
             if not isinstance(result, dict):
                 raise Denied("Unsupported authorization response.")
             if result.get("error"):
-
-
                 raise Denied("Needs authorization")
             access = result.get("access_token", "")
             refresh_token = result.get("refresh_token", refresh or "")
@@ -356,13 +351,14 @@ class BudOAuth:
                 scopes = set(scope.replace(",", " ").split() if isinstance(scope, str) else scope)
                 allowed = {
                     "tiktok": {"user.info.basic", "video.list"},
-                    "figma": {"file_content:read"},
+                    # Reading the design, plus posting and reading back Bud comments.
+                    "figma": {"file_content:read", "file_comments:read", "file_comments:write"},
                     "supabase": {"projects:read"},
                 }[provider]
                 if not scopes <= allowed:
                     raise Denied(
                         "This OAuth app requests excessive permissions. Ask the owner "
-                        "to configure read-only scopes."
+                        "to configure only the scopes Aedrova requests."
                     )
             if provider == "tiktok":
                 scopes = set(str(scope or "").replace(",", " ").split())
@@ -372,12 +368,24 @@ class BudOAuth:
             seconds = result.get("expires_in", 28800 if provider == "github" else 3600)
             if type(seconds) is not int or not 1 <= seconds <= 31536000:
                 raise Denied("Unsupported authorization expiry.")
+            granted = set(
+                scope.replace(",", " ").split()
+                if isinstance(scope, str)
+                else map(str, scope if isinstance(scope, list) else ())
+            )
+            if provider == "figma" and scope is None:
+                # Figma's token response omits the scope; the consent covered what was requested.
+                granted = set(requested(self.config, "figma").split(","))
+            granted.discard(WRITE_SCOPE)  # only Aedrova's own configuration may grant it
+            if WRITE_SCOPE in grantable_scopes(self.config, provider):
+                granted.add(WRITE_SCOPE)
             return {
                 "actor": str(result.get("open_id", "")) if provider == "tiktok" else "",
                 "kind": "oauth",
                 "access": access,
                 "refresh": refresh_token,
                 "token_expires": int(time.time()) + seconds,
+                "scopes": sorted(granted),
             }
         except Denied:
             raise
@@ -413,8 +421,6 @@ class BudOAuth:
                     **({"team": token.get("team", "")} if provider == "vercel" else {}),
                 )
                 if provider == "vercel" and len(payload["choices"]) == 1:
-
-
                     resource = payload["choices"][0]["id"]
                 else:
                     payload.pop("proof", None)
@@ -440,7 +446,6 @@ class BudOAuth:
             connection_id, status = result["id"], "connected"
             return result
         finally:
-
             if status != "choose_resource":
                 payload = {k: payload[k] for k in ("dot", "user", "provider", "resource")}
             with self.store.tx() as db:

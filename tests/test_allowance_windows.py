@@ -7,6 +7,7 @@ import pytest
 from aedrova_site import budgets
 from aedrova_site.policy import LEGACY_PLAN_POLICY, PLAN_POLICY, PLAN_TIERS, USAGE_POLICY
 from aedrova_site.store import Denied, Store
+from aedrova_site.store_errors import BudgetDenied, BudgetExhausted, ShortOfBudget
 
 # Retail price per person, per month on annual billing (the weaker case), from the real plan
 # table, and the configured model's provider rates in dollars per million tokens
@@ -49,8 +50,10 @@ def test_windows_are_ordered_so_a_burst_cannot_exceed_the_week_or_the_month():
 
 def test_tokens_per_window_match_the_published_figures():
     price = blended_dollars_per_million()
+
     def tokens(plan, key):
         return USAGE_POLICY[plan][key] / price
+
     assert 1_150_000 < tokens("monthly", "weekly_budget") < 1_250_000
     assert 470_000 < tokens("monthly", "five_hour_budget") < 500_000
     assert 2_300_000 < tokens("annual", "weekly_budget") < 2_500_000
@@ -80,7 +83,13 @@ def pro(ledger):
     ledger.customer("one", "cus_one")
     now = int(time.time())
     ledger.subscription(
-        "evt", "cus_one", "sub", "monthly", "active", now, now + 30 * 86400,
+        "evt",
+        "cus_one",
+        "sub",
+        "monthly",
+        "active",
+        now,
+        now + 30 * 86400,
         LEGACY_PLAN_POLICY["monthly"],
     )
     return ledger.run(ledger.create_run("owner", "one", "codex", "key")["token"])
@@ -165,3 +174,18 @@ def test_the_window_pauses_work_only_when_the_meter_reaches_zero(ledger):
     ledger.settle(identifier, five, b"done")
     with pytest.raises(Denied, match="five-hour"):
         ledger.reserve(run, "after", 1)
+
+
+def test_limit_refusals_are_typed(ledger):
+    run = pro(ledger)
+    # One request larger than what remains: short, not used up.
+    with pytest.raises(ShortOfBudget, match="Not enough included AI remains"):
+        ledger.reserve(run, "huge", USAGE_POLICY["monthly"]["budget"] + 1)
+    five = USAGE_POLICY["monthly"]["five_hour_budget"]
+    identifier, _ = ledger.reserve(run, "burst", five)
+    ledger.settle(identifier, five, b"done")
+    with pytest.raises(BudgetExhausted) as caught:
+        ledger.reserve(run, "more", 2)
+    assert isinstance(caught.value, BudgetDenied) and isinstance(caught.value, Denied)
+    assert not isinstance(caught.value, ShortOfBudget)
+    assert not issubclass(ShortOfBudget, BudgetExhausted)
