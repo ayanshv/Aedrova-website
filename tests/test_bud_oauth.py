@@ -452,12 +452,13 @@ def test_every_provider_uses_shared_confirmation_and_escapes_bud_name(provider):
 
     request = Request({"type": "http", "method": "GET", "path": "/", "headers": []})
     response = confirmation(
-        request, provider, {"name": "<script>bad</script>", "appearance": "finance"}
+        request, provider, {"name": "<script>bad</script>", "appearance": "finance", "color": "#55cca3"}
     )
     html = response.body.decode()
     assert CATALOG[provider][0] + " is connected</h1>" in html
     assert COPY[provider] in html
     assert "connected-bud look-finance" in html
+    assert 'data-bud-color="#55CCA3"' in html
     assert "&lt;script&gt;bad&lt;/script&gt;" in html
     assert "<script>bad</script>" not in html
 
