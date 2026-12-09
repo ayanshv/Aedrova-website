@@ -729,3 +729,4 @@ input[type=checkbox]:disabled{opacity:.5;cursor:default}
 .annual-equivalent{display:block;font-size:14px;font-weight:400;color:var(--muted);letter-spacing:normal;line-height:1.5;margin-top:6px}
 
 .beta-gate{max-width:380px;margin:10px auto 60px;padding:0 24px;text-align:center}.beta-gate h2{font-size:34px;margin-bottom:18px}.beta-gate form{display:grid;gap:12px}.beta-gate .form-label{margin:0;text-align:left}.beta-gate .button{width:100%;justify-content:center}.beta-gate .notice{margin:6px 0 0}
+.site-bud,.connected-bud{position:relative;isolation:isolate}.site-bud::before,.connected-bud::before{content:"";position:absolute;left:13%;right:13%;bottom:-1%;height:8%;z-index:-1;border-radius:50%;background:radial-gradient(closest-side,rgba(0,0,0,.34),rgba(0,0,0,.14) 55%,transparent);pointer-events:none}

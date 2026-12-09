@@ -21,3 +21,4 @@
 @media(prefers-reduced-motion:reduce){.connected-bud{animation:none}}
 
 
+.site-bud,.connected-bud{position:relative;isolation:isolate}.site-bud::before,.connected-bud::before{content:"";position:absolute;left:13%;right:13%;bottom:-1%;height:8%;z-index:-1;border-radius:50%;background:radial-gradient(closest-side,rgba(0,0,0,.34),rgba(0,0,0,.14) 55%,transparent);pointer-events:none}
