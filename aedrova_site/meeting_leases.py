@@ -164,7 +164,6 @@ class MeetingLeases:
         if not await asyncio.to_thread(self.revoke_current, row):
             return False
         try:
-
             await asyncio.wait_for(
                 service.room.remove_participant(
                     api.RoomParticipantIdentity(

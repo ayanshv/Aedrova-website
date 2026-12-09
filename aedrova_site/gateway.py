@@ -11,6 +11,7 @@ from fastapi import Request
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.responses import Response, StreamingResponse
 
+from aedrova_site import ai_provider
 from aedrova_site.observability import emit
 from aedrova_site.store import Denied, account_billing_key
 
@@ -22,7 +23,6 @@ def cost(usage, model):
     outputs = usage.get("output_tokens")
     if type(inputs) is not int or type(outputs) is not int or inputs < 0 or outputs < 0:
         return None
-
 
     details = usage.get("input_tokens_details") or {}
     if not isinstance(details, dict):
@@ -150,10 +150,10 @@ async def authorize_run(request: Request, provider, config, store, identity):
     return run
 
 
-async def counted_input(body, provider, headers):
+async def counted_input(body, provider, headers, config):
     """Count large CLI harnesses at the fixed provider endpoint; fail closed."""
     if provider == "codex":
-        url = "https://api.openai.com/v1/responses/input_tokens"
+        url = ai_provider.responses_url(config, "/input_tokens")
         fields = {"model", "input", "instructions", "tools", "text", "tool_choice"}
     else:
         url = "https://api.anthropic.com/v1/messages/count_tokens"
@@ -167,6 +167,15 @@ async def counted_input(body, provider, headers):
             ) as client,
         ):
             async with client.stream("POST", url, headers=headers, content=payload) as response:
+                if (
+                    response.status_code == 404
+                    and provider == "codex"
+                    and ai_provider.azure(config)
+                ):
+                    # Azure does not offer token counting on every deployment. Bound the
+                    # request instead: JSON averages well over 3 bytes a token, so this
+                    # over-counts, which keeps the context check and reservation safe.
+                    return math.ceil(len(payload) / 3) + 1024
                 if response.status_code != 200:
                     raise ValueError("Token count rejected")
                 data = bytearray()
@@ -203,8 +212,6 @@ async def inference(request: Request, provider, config, store, identity, *, comp
     ):
         raise Denied("Invalid tool definitions.")
 
-
-
     def remote_content(value):
         stack = [(value, 0)]
         visited = 0
@@ -234,9 +241,9 @@ async def inference(request: Request, provider, config, store, identity, *, comp
     model = config.models[provider]
     searching = False
     if provider == "codex":
-        key, output_key = config.openai_key, "max_output_tokens"
-        url = "https://api.openai.com/v1/responses"
-        headers = {"Authorization": "Bearer " + key, "Content-Type": "application/json"}
+        key, output_key = ai_provider.key(config), "max_output_tokens"
+        url = ai_provider.responses_url(config)
+        headers = ai_provider.headers(config)
         if any(
             tool.get("type") not in {"function", "custom", "web_search"}
             for tool in body.get("tools", [])
@@ -269,8 +276,6 @@ async def inference(request: Request, provider, config, store, identity, *, comp
                 if key in {"input", "instructions", "service_tier"}
             }
     else:
-
-
         if (
             body.get("inference_geo", "global") != "global"
             or body.get("speed", "standard") != "standard"
@@ -299,10 +304,8 @@ async def inference(request: Request, provider, config, store, identity, *, comp
         output = min(limits["output_tokens"], max(1, int(body.get(output_key, 4096))))
     except (ValueError, TypeError) as exc:
         raise Denied("Invalid output limit.") from exc
-    body["model"] = model["id"]
+    body["model"] = ai_provider.model(config, model["id"]) if provider == "codex" else model["id"]
     if compact:
-
-
         output = 128000
     else:
         body[output_key] = output
@@ -310,7 +313,7 @@ async def inference(request: Request, provider, config, store, identity, *, comp
     input_bound = len(encoded) + 8192
     context_limit = min(model.get("max_input_tokens", 200_000), limits["input_tokens"])
     if input_bound > context_limit:
-        input_bound = await counted_input(body, provider, headers)
+        input_bound = await counted_input(body, provider, headers, config)
     if input_bound > context_limit:
         raise Denied(
             "This request exceeds the beta model context limit. "
@@ -348,7 +351,6 @@ async def inference(request: Request, provider, config, store, identity, *, comp
             ):
                 async with client.stream("POST", url, headers=headers, content=encoded) as upstream:
                     if upstream.status_code != 200:
-
                         await asyncio.to_thread(store.settle, identifier, 0)
                         settled = True
                         failure = {
@@ -389,8 +391,7 @@ async def inference(request: Request, provider, config, store, identity, *, comp
                 store.settle,
                 identifier,
                 (
-                    (cost(usage, model) or 0)
-                    + searches(result, streaming) * WEB_SEARCH_MICROUSD
+                    (cost(usage, model) or 0) + searches(result, streaming) * WEB_SEARCH_MICROUSD
                     if searching and cost(usage, model) is not None
                     else cost(usage, model)
                 )
@@ -426,7 +427,6 @@ async def inference(request: Request, provider, config, store, identity, *, comp
                 yield b'{"error":{"message":"Managed model connection interrupted."}}'
         finally:
             if not settled:
-
                 try:
                     await asyncio.shield(asyncio.to_thread(store.settle, identifier, None))
                 except SQLAlchemyError:

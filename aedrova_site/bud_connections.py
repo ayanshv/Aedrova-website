@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field, SecretStr
 from sqlalchemy import inspect, text
 
 from aedrova_site.bud_providers import CATALOG, ReadProvider, descriptor, validate_resource
+from aedrova_site.bud_tools import actions
 from aedrova_site.store import Denied
 
 BUFFER_HISTORY = "recent_published_posts"
@@ -18,13 +19,21 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS bud_connections (
  id TEXT PRIMARY KEY, dot TEXT NOT NULL, workspace TEXT NOT NULL, user_id TEXT NOT NULL,
  provider TEXT NOT NULL, resource TEXT NOT NULL, dot_version INTEGER NOT NULL,
  secret TEXT NOT NULL, expires BIGINT NOT NULL, synced BIGINT NOT NULL DEFAULT 0,
- status TEXT NOT NULL DEFAULT 'Connected',
+ status TEXT NOT NULL DEFAULT 'Connected', scopes TEXT NOT NULL DEFAULT '',
  UNIQUE(dot,user_id,provider,resource))"""
+
+
+def granted_scopes(oauth):
+    """Sorted scopes from an OAuth envelope; a string may be space or comma separated."""
+    value = oauth.get("scopes") if isinstance(oauth, dict) else None
+    if isinstance(value, str):
+        value = value.replace(",", " ").split()
+    return sorted({str(item) for item in value or () if str(item).strip()})
 
 
 class BudConnections:
     def __init__(self, dots, *, transport=None):
-        self.dots, self.store = dots, dots.store
+        self.dots, self.store, self.transport = dots, dots.store, transport
         from aedrova_site.research import Research
 
         self.research = Research(dots.config, self.store, dots.identity, transport=transport)
@@ -37,14 +46,17 @@ class BudConnections:
             if self.store.engine.dialect.name == "postgresql":
                 db.execute(text("SELECT pg_advisory_xact_lock(73114012)"))
             db.execute(text(SCHEMA))
-            if "status" not in {
-                column["name"] for column in inspect(db).get_columns("bud_connections")
-            }:
+            columns = {column["name"] for column in inspect(db).get_columns("bud_connections")}
+            if "status" not in columns:
                 db.execute(
                     text(
                         "ALTER TABLE bud_connections ADD COLUMN status "
                         "TEXT NOT NULL DEFAULT 'Connected'"
                     )
+                )
+            if "scopes" not in columns:
+                db.execute(
+                    text("ALTER TABLE bud_connections ADD COLUMN scopes TEXT NOT NULL DEFAULT ''")
                 )
             db.execute(
                 text(
@@ -63,11 +75,13 @@ class BudConnections:
             if key != "github":
                 provider.close()
 
-    def rows(self, dot, user):
+    def rows(self, dot, user, *, prune=True):
+        """prune=False keeps expired grants so callers can explain why a tool is blocked."""
         with self.store.tx() as db:
-            db.execute(
-                text("DELETE FROM bud_connections WHERE expires<:t"), {"t": int(time.time())}
-            )
+            if prune:
+                db.execute(
+                    text("DELETE FROM bud_connections WHERE expires<:t"), {"t": int(time.time())}
+                )
             rows = (
                 db.execute(
                     text(
@@ -101,6 +115,7 @@ class BudConnections:
                     if r["dot_version"] == dot["version"]
                     else "Needs authorization",
                     "tools": tools,
+                    "actions": actions(r, self.dots.config),
                     "version": self.connection_version(r, scope),
                 }
             )
@@ -195,9 +210,10 @@ class BudConnections:
             db.execute(
                 text(
                     "INSERT INTO bud_connections(id,dot,workspace,user_id,provider,resource,"
-                    "dot_version,secret,expires) VALUES(:id,:d,:w,:u,:p,:r,:v,:s,:e) "
+                    "dot_version,secret,expires,scopes) VALUES(:id,:d,:w,:u,:p,:r,:v,:s,:e,:sc) "
                     "ON CONFLICT(dot,user_id,provider,resource) DO UPDATE SET "
-                    "id=:id,dot_version=:v,secret=:s,expires=:e,synced=0,status='Connected'"
+                    "id=:id,dot_version=:v,secret=:s,expires=:e,synced=0,status='Connected',"
+                    "scopes=:sc"
                 ),
                 {
                     "id": connection_id,
@@ -211,6 +227,7 @@ class BudConnections:
                         (json.dumps(oauth) if oauth else credential).encode()
                     ).decode(),
                     "e": int(time.time()) + hours * 3600,
+                    "sc": " ".join(granted_scopes(oauth)),
                 },
             )
         self.dots.audit(dot, user, "connector_authorized:" + provider)
@@ -274,6 +291,17 @@ class BudConnections:
             access, resource, tool, oauth=oauth if provider == "vercel" else True
         )
 
+    def grant_kind(self, grant):
+        """The kind of a search grant (``openai_search`` or ``managed_search``), or None.
+
+        Only the kind leaves this method; tokens are handed out by ``access`` alone."""
+        if grant["provider"] != "search":
+            return None
+        secret = self.store.cipher.decrypt(grant["secret"].encode()).decode()
+        if not secret.startswith("{"):
+            return None
+        return json.loads(secret).get("kind")
+
     def access(self, grant, *, force=False):
         """Serialize token rotation without ever recreating a disconnected grant."""
         if grant["provider"] == "buffer":
@@ -333,7 +361,7 @@ class BudConnections:
             if result.rowcount != 1:
                 raise Denied("Needs authorization")
             grant = {**grant, "secret": encoded}
-        return grant, refreshed["access"], True
+        return grant, refreshed["access"], refreshed if grant["provider"] == "vercel" else True
 
     def disconnect(self, session, workspace, dot_id, connection_id):
         dot, user = self.dots.dot(session, workspace, dot_id)

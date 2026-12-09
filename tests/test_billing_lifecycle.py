@@ -18,9 +18,7 @@ def lifecycle(tmp_path, monkeypatch):
     store = Store(f"sqlite:///{tmp_path / 'lifecycle.sqlite'}")
     store.customer("workspace", "cus_team")
     store.customer("other-workspace", "cus_other")
-    plans = {
-        p: {**PLAN_POLICY[p], "price_id": "price_" + p} for p in ("monthly", "annual")
-    }
+    plans = {p: {**PLAN_POLICY[p], "price_id": "price_" + p} for p in ("monthly", "annual")}
     config = Config(webhook_secret="whsec_fixture", plans=plans)
     current = {
         "id": "sub_team",
@@ -28,19 +26,33 @@ def lifecycle(tmp_path, monkeypatch):
         "metadata": {"workspace": "workspace", "plan": "monthly"},
         "status": "active",
         "latest_invoice": {"id": "in_paid", "status": "paid"},
-        "items": {"data": [{
-            "price": {"id": "price_monthly"}, "quantity": 1,
-            "current_period_start": int(time.time()) - 100,
-            "current_period_end": int(time.time()) + 86400,
-        }]},
+        "items": {
+            "data": [
+                {
+                    "price": {"id": "price_monthly"},
+                    "quantity": 1,
+                    "current_period_start": int(time.time()) - 100,
+                    "current_period_end": int(time.time()) + 86400,
+                }
+            ]
+        },
     }
     monkeypatch.setattr("stripe.Subscription.retrieve", lambda *a, **kw: current)
     payments = Payments(config, store)
 
     def deliver(identifier, kind="customer.subscription.updated"):
-        payload = json.dumps({"id": identifier, "type": kind, "data": {"object": {
-            "subscription": "sub_team", "id": "sub_team",
-        }}}).encode()
+        payload = json.dumps(
+            {
+                "id": identifier,
+                "type": kind,
+                "data": {
+                    "object": {
+                        "subscription": "sub_team",
+                        "id": "sub_team",
+                    }
+                },
+            }
+        ).encode()
         payments.webhook(payload, sign(payload, config.webhook_secret))
 
     yield store, payments, current, deliver
@@ -95,15 +107,25 @@ def test_plan_changes_do_not_replenish_spending_and_renewal_resets_once(lifecycl
 def test_full_subscription_refund_blocks_delayed_paid_event(lifecycle, monkeypatch):
     store, payments, current, deliver = lifecycle
     deliver("evt_initial")
-    monkeypatch.setattr("stripe.Charge.retrieve", lambda *a, **kw: {
-        "amount": 1000, "amount_refunded": 1000, "invoice": "in_paid",
-        "customer": "cus_team", "payment_intent": "pi_team",
-    })
-    monkeypatch.setattr("stripe.Invoice.retrieve", lambda *a, **kw: {
-        "parent": {"subscription_details": {"subscription": "sub_team"}},
-    })
-    payload = json.dumps({"id": "evt_refund", "type": "charge.refunded",
-                          "data": {"object": {"id": "ch_team"}}}).encode()
+    monkeypatch.setattr(
+        "stripe.Charge.retrieve",
+        lambda *a, **kw: {
+            "amount": 1000,
+            "amount_refunded": 1000,
+            "invoice": "in_paid",
+            "customer": "cus_team",
+            "payment_intent": "pi_team",
+        },
+    )
+    monkeypatch.setattr(
+        "stripe.Invoice.retrieve",
+        lambda *a, **kw: {
+            "parent": {"subscription_details": {"subscription": "sub_team"}},
+        },
+    )
+    payload = json.dumps(
+        {"id": "evt_refund", "type": "charge.refunded", "data": {"object": {"id": "ch_team"}}}
+    ).encode()
     payments.webhook(payload, sign(payload, "whsec_fixture"))
     deliver("evt_delayed_paid", "invoice.paid")
     assert store.balance("workspace")["status"] == "inactive"

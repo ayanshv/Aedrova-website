@@ -35,3 +35,7 @@ v0.1.1 is prepared locally with the additional Aedrova Beta Staging HTTPS callba
 It preserves both read permissions and the original callback. Upload and moving
 matching test developer credentials into staging await the explicit approval request;
 preparing/committing the manifest is not evidence the version is uploaded or active.
+
+Stripe accepted the v0.1.2 upload with coupon and invoice writes and balance reads.
+Stripe rejected refund_write. This version omits refunds and does not request
+charge_write. Upload completion alone does not establish distribution approval.

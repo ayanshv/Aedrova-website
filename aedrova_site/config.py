@@ -12,6 +12,7 @@ from uuid import UUID
 from cryptography.fernet import Fernet
 from sqlalchemy.engine import make_url
 
+from aedrova_site import ai_provider
 from aedrova_site.policy import PLAN_POLICY, PLAN_TIERS, SUBSCRIPTION_POLICY
 
 
@@ -49,26 +50,32 @@ class Config:
     github_dot_client_id: str = ""
     github_dot_client_secret: str = field(default="", repr=False)
     github_dot_webhook_secret: str = field(default="", repr=False)
+    github_bud_writes: bool = False
     figma_bud_client_id: str = ""
     figma_bud_client_secret: str = field(default="", repr=False)
+    figma_bud_writes: bool = False
     tiktok_bud_client_id: str = ""
     tiktok_bud_client_secret: str = field(default="", repr=False)
     buffer_bud_client_id: str = ""
     buffer_bud_client_secret: str = field(default="", repr=False)
+    buffer_bud_writes: bool = False
     social_publishing_enabled: bool = False
     buffer_primary_social: bool = False
     notion_bud_client_id: str = ""
     notion_bud_client_secret: str = field(default="", repr=False)
+    notion_bud_writes: bool = False
     supabase_bud_client_id: str = ""
     supabase_bud_client_secret: str = field(default="", repr=False)
     stripe_bud_client_id: str = ""
     stripe_bud_client_secret: str = field(default="", repr=False)
     stripe_bud_authorize_url: str = "https://marketplace.stripe.com/oauth/v2/authorize"
+    stripe_bud_writes: bool = False
     instagram_bud_client_id: str = ""
     instagram_bud_client_secret: str = field(default="", repr=False)
     vercel_bud_client_id: str = ""
     vercel_bud_client_secret: str = field(default="", repr=False)
     vercel_bud_slug: str = ""
+    vercel_bud_writes: bool = False
     search_bud_key: str = field(default="", repr=False)
     search_bud_daily_limit: int = 100
     search_bud_workspace_daily_limit: int = 10
@@ -87,6 +94,18 @@ class Config:
     gateway_enabled: bool = False
     ai_pilot_workspace: str = ""
     development_ai: bool = False
+    bud_tasks_enabled: bool = False
+    bud_model_provider: str = "openai"
+    # Included AI (the coding gateway, research, translations): "openai" or "azure".
+    ai_provider: str = "openai"
+    azure_openai_endpoint: str = ""
+    azure_openai_deployment: str = ""
+    azure_openai_key: str = field(default="", repr=False)
+    # Model id to Azure deployment name, for deployments not named after their model.
+    azure_openai_deployments: dict = field(default_factory=dict)
+    bud_task_budget_microusd: int = 500000
+    bud_monitor_report_budget_microusd: int = 100000
+    bud_task_max_steps: int = 24
     usage_limits: dict = field(default_factory=dict)
     company_budget_microusd: int = 100_000_000
     free_pool_microusd: int = 25_000_000
@@ -131,7 +150,10 @@ class Config:
         kwargs = {}
         for name, item in cls.__dataclass_fields__.items():
             raw = os.environ.get("AEDROVA_" + name.upper())
-            if name in {"plans", "models", "usage_limits"} and raw is None:
+            if (
+                name in {"plans", "models", "usage_limits", "azure_openai_deployments"}
+                and raw is None
+            ):
                 config_file = os.environ.get("AEDROVA_" + name.upper() + "_FILE")
                 if config_file:
                     kwargs[name] = json.loads(Path(config_file).read_text())
@@ -142,7 +164,7 @@ class Config:
                 kwargs[name] = raw.lower() == "true"
             elif item.type is int:
                 kwargs[name] = int(raw)
-            elif name in {"plans", "models", "usage_limits"}:
+            elif name in {"plans", "models", "usage_limits", "azure_openai_deployments"}:
                 kwargs[name] = json.loads(raw)
             else:
                 kwargs[name] = raw
@@ -342,8 +364,53 @@ class Config:
             if not self.models:
                 raise ValueError("Managed AI requires approved models and rates.")
             for provider in self.models:
-                if not (self.openai_key if provider == "codex" else self.anthropic_key):
+                if not (ai_provider.key(self) if provider == "codex" else self.anthropic_key):
                     raise ValueError("Configure every enabled provider's server-only API key.")
+        if self.ai_provider not in {"openai", "azure"}:
+            raise ValueError("Choose the openai or azure included AI provider.")
+        if self.ai_provider == "azure" and not (
+            ai_provider.valid_azure_endpoint(self.azure_openai_endpoint) and self.azure_openai_key
+        ):
+            raise ValueError(
+                "Azure included AI requires an HTTPS Azure OpenAI resource endpoint "
+                "and a server-only key."
+            )
+        if not isinstance(self.azure_openai_deployments, dict) or not all(
+            isinstance(k, str) and isinstance(v, str) and v.strip()
+            for k, v in self.azure_openai_deployments.items()
+        ):
+            raise ValueError("Azure deployments must map each model id to a deployment name.")
+        if self.bud_model_provider not in {"openai", "azure"}:
+            raise ValueError("Choose the openai or azure Bud model provider.")
+        if self.bud_model_provider == "azure":
+            if (
+                not self.azure_openai_deployment
+                or not self.azure_openai_key
+                or not ai_provider.valid_azure_endpoint(self.azure_openai_endpoint)
+            ):
+                raise ValueError(
+                    "Azure Bud models require an HTTPS Azure OpenAI endpoint, "
+                    "a deployment name and a server-only key."
+                )
+        if (
+            type(self.bud_task_budget_microusd) is not int
+            or not 0 < self.bud_task_budget_microusd <= 5_000_000
+        ):
+            raise ValueError("Configure a Bud task cost budget between 1 and 5000000 micro-USD.")
+        if (
+            type(self.bud_monitor_report_budget_microusd) is not int
+            or not 0 < self.bud_monitor_report_budget_microusd <= 1_000_000
+        ):
+            raise ValueError(
+                "Configure a Bud daily update cost budget between 1 and 1000000 micro-USD."
+            )
+        if type(self.bud_task_max_steps) is not int or not 1 <= self.bud_task_max_steps <= 200:
+            raise ValueError("Configure a bounded Bud task step limit between 1 and 200.")
+        if self.bud_tasks_enabled:
+            if "codex" not in self.models:
+                raise ValueError("Bud tasks require approved codex model rates.")
+            if self.bud_model_provider == "openai" and not self.openai_key:
+                raise ValueError("Bud tasks require the server-only OpenAI key.")
         from aedrova_site.budgets import policies
 
         usage_policy = policies(self.usage_limits)

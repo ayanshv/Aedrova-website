@@ -15,6 +15,7 @@ import httpx
 from fastapi import Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from aedrova_site import ai_provider
 from aedrova_site.research import MODEL
 from aedrova_site.store import Denied
 
@@ -138,7 +139,7 @@ class Translations:
         context = self.identity.billing_context(session, workspace)
         if (
             not self.config.gateway_enabled
-            or not self.config.openai_key
+            or not ai_provider.key(self.config)
             or self.config.waitlist_only
         ):
             raise Denied(
@@ -173,7 +174,7 @@ class Translations:
                 MAX_OUTPUT, max(512, sum(len(p[0].encode()) for p in prepared) * 3 + 128)
             )
             body = {
-                "model": MODEL["id"],
+                "model": ai_provider.model(self.config, MODEL["id"]),
                 "store": False,
                 "instructions": instruction,
                 "input": json.dumps([p[0] for p in prepared], ensure_ascii=False),
@@ -208,10 +209,10 @@ class Translations:
             sent = True
             with self.client.stream(
                 "POST",
-                "https://api.openai.com/v1/responses",
+                ai_provider.responses_url(self.config),
                 json=body,
                 headers={
-                    "Authorization": "Bearer " + self.config.openai_key,
+                    **ai_provider.headers(self.config),
                     "Idempotency-Key": reservation,
                     "Accept-Encoding": "identity",
                 },
@@ -259,7 +260,7 @@ class Translations:
             ):
                 raise ValueError("Invalid translation batch")
             result = [restore(t, p[1]) for t, p in zip(result, prepared, strict=True)]
-            if self.config.openai_key in json.dumps(result):
+            if ai_provider.leaked(self.config, json.dumps(result)):
                 raise ValueError("Sensitive provider output")
             with self.lock:
                 self.cache[key] = (time.monotonic() + 900, result)

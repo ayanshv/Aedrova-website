@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from uuid import uuid4
 
 import pytest
 from fastapi.testclient import TestClient
@@ -113,3 +114,16 @@ def test_scanner_runs_outside_project_without_pythonpath(tmp_path):
     )
     assert result.returncode == 0, result.stdout + result.stderr
     assert "PASS tracked-file credential patterns" in result.stdout
+
+
+def test_disabled_bud_task_routes_look_missing_but_still_need_sign_in(app):
+    with TestClient(app) as client:
+        missing = client.get("/api/missing")
+        assert client.get("/api/buds/tasks", params={"workspace": str(uuid4())}).status_code == 403
+        app.state.identity.user = lambda _token: {"id": "fixture"}
+        headers = {"authorization": "Bearer fixture"}
+        hidden = client.get("/api/buds/tasks", params={"workspace": str(uuid4())}, headers=headers)
+        assert (hidden.status_code, hidden.json()) == (404, missing.json())
+        require_headers(hidden)
+        features = client.get("/api/buds/features", headers=headers)
+        assert features.json() == {"tasks": False}
