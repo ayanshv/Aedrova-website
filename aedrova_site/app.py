@@ -683,7 +683,8 @@ def create_app(config=None):
         try:
             with store.tx(write=False) as db:
                 db.execute(text("SELECT 1"))
-        except SQLAlchemyError:
+        except SQLAlchemyError as error:
+            emit("database_readiness_failure", category=type(error).__name__)
             return JSONResponse({"status": "unavailable"}, status_code=503)
         return {"status": "ready"}
 
