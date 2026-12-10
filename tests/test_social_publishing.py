@@ -488,3 +488,36 @@ def test_current_buffer_status_vocabulary_is_preserved(status):
         assert adapter.get_post_status("fixture-token", "post-1")["status"] == status
     finally:
         adapter.close()
+
+
+def test_removing_a_bud_keeps_other_workspaces_channel_choices(social):
+    service, dot, user, connection, _, _ = social
+    dots = service.connections.dots
+    dots.connections, service.connections.social = service.connections, service
+    mine, theirs = str(uuid4()), str(uuid4())
+    with dots.store.tx() as db:
+        for grant, workspace in ((mine, dot["workspace_id"]), (theirs, str(uuid4()))):
+            db.execute(
+                text(
+                    "INSERT INTO bud_connections(id,dot,workspace,user_id,provider,resource,"
+                    "dot_version,secret,expires) VALUES(:i,:d,:w,:u,'buffer','org-1',1,'x',:e)"
+                ),
+                {"i": grant, "d": str(uuid4()), "w": workspace, "u": user, "e": 2**40},
+            )
+        for kept in (connection, mine, theirs):
+            db.execute(
+                text("INSERT INTO social_channels VALUES(:c,'channel-9','write','{}')"),
+                {"c": kept},
+            )
+
+    def channels():
+        with dots.store.tx() as db:
+            return set(db.execute(text("SELECT connection FROM social_channels")).scalars())
+
+    # Before the per-Bud migration has run, no channel choice is pruned.
+    dots.remove("session", dot["workspace_id"], dot["id"], 1)
+    assert channels() == {connection, mine, theirs}
+    with dots.store.tx() as db:
+        db.execute(text("INSERT INTO workspace_connection_migrations VALUES('bud_connections',1)"))
+    dots.remove("session", dot["workspace_id"], dot["id"], 1)
+    assert channels() == {connection, theirs}

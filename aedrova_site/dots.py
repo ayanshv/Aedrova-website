@@ -681,16 +681,30 @@ class DotService:
                     {"d": dot_id, "w": workspace},
                 )
         if hasattr(self, "connections") and hasattr(self.connections, "social"):
+            from aedrova_site.workspace_connections import MIGRATION
+
             with self.store.tx() as db:
+                # Channel choices outlive a Bud; only this workspace's choices for a
+                # connection that is gone are pruned, and only once per-Bud grants have
+                # moved into workspace connections (before, that table is still empty).
+                migrated = db.execute(
+                    text("SELECT 1 FROM workspace_connection_migrations WHERE name=:n"),
+                    {"n": MIGRATION},
+                ).first()
+                if migrated:
+                    db.execute(
+                        text(
+                            "DELETE FROM social_channels WHERE connection NOT IN "
+                            "(SELECT id FROM workspace_connections) AND ("
+                            "connection IN (SELECT id FROM bud_connections WHERE workspace=:w) "
+                            "OR connection IN "
+                            "(SELECT connection FROM social_posts WHERE workspace=:w))"
+                        ),
+                        {"w": dot["workspace_id"]},
+                    )
                 db.execute(
                     text("DELETE FROM social_posts WHERE dot=:d AND workspace=:w"),
                     {"d": dot_id, "w": workspace},
-                )
-                db.execute(
-                    text(
-                        "DELETE FROM social_channels WHERE connection NOT IN "
-                        "(SELECT id FROM workspace_connections)"
-                    )
                 )
         revoked = all(
             [
