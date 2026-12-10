@@ -100,6 +100,7 @@ def system(dot_system, vendor, monkeypatch):  # noqa: F811
     )
     monkeypatch.setitem(bud_providers.META, "acme", Meta("mcp", {"product": True}))
     monkeypatch.setitem(auth.MCP_ENDPOINTS, "acme", ENDPOINT)
+    monkeypatch.setattr(dots.config, "acme_mcp", True, raising=False)
     connections = BudConnections(dots)
     oauth = BudOAuth(connections, transport=httpx.MockTransport(vendor))
     connections.oauth = oauth
