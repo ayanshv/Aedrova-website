@@ -704,3 +704,22 @@ def test_connections_without_native_tools_leave_the_bud_roll_up_alone(connection
     assert [c["provider"] for c in row["connections"]] == ["linear"]
     assert row["status"] == "Needs authorization"
     assert row["tools"] == before["tools"]
+
+
+def test_catalog_shows_linear_and_supabase_as_being_set_up_until_their_flags_are_on(tmp_path):
+    from fastapi.testclient import TestClient
+
+    app, _ = workspace_app(tmp_path)
+    bearer = {"authorization": "Bearer fixture"}
+    with TestClient(app) as client:
+        catalog = client.get("/api/buds/connectors", headers=bearer).json()["providers"]
+        found = {p["id"]: p for p in catalog}
+        for key, name in (("linear", "Linear"), ("supabase", "Supabase")):
+            assert found[key]["oauth_available"] is False
+            assert (
+                found[key]["oauth_setup_hint"]
+                == name + " is being set up. It will be available soon."
+            )
+        app.state.dots.config.linear_mcp = True
+        catalog = client.get("/api/buds/connectors", headers=bearer).json()["providers"]
+        assert {p["id"]: p for p in catalog}["linear"]["oauth_setup_hint"] == ""

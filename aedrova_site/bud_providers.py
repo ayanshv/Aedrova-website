@@ -276,6 +276,17 @@ def is_browser(provider):
     return meta is not None and meta.kind == "browser"
 
 
+def mcp_setup(provider, config):
+    """Copy for an MCP provider whose connection is still switched off, else "".
+
+    Each MCP provider has its own ``<provider>_mcp`` flag, default off."""
+    if META.get(provider) is None or META[provider].kind != "mcp":
+        return ""
+    if getattr(config, provider + "_mcp", False):
+        return ""
+    return CATALOG[provider][0] + " is being set up. It will be available soon."
+
+
 def fits(provider, role):
     """True when a Bud with this role key may use the provider's tools."""
     meta = META.get(provider)

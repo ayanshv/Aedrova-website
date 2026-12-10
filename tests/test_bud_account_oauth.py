@@ -202,6 +202,7 @@ def test_refresh_cannot_replace_authorized_account(system, provider, actor):
     result = oauth.callback(provider, state, payload["proof"], "code")
     original = oauth.connections.rows(dot, user)[0]["secret"]
     oauth.token.return_value["actor"] = "acct_Different123"
+    dot["role"] = "Finance · Keeps the books"
     with pytest.raises(Denied, match="Needs authorization"):
         oauth.connections.execute(
             "session",

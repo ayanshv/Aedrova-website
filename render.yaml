@@ -66,6 +66,10 @@ services:
         value: "true"
       - key: AEDROVA_VERCEL_BUD_WRITES
         value: "true"
+      - key: AEDROVA_LINEAR_MCP
+        value: "false"
+      - key: AEDROVA_SUPABASE_MCP
+        value: "false"
       - key: AEDROVA_BUD_TASKS_ENABLED
         value: "false"
   - type: worker
@@ -133,5 +137,9 @@ services:
         value: "true"
       - key: AEDROVA_VERCEL_BUD_WRITES
         value: "true"
+      - key: AEDROVA_LINEAR_MCP
+        value: "false"
+      - key: AEDROVA_SUPABASE_MCP
+        value: "false"
       - key: AEDROVA_BUD_TASKS_ENABLED
         value: "false"

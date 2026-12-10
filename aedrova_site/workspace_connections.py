@@ -48,8 +48,11 @@ REAUTHORIZE = text(
 
 
 class WorkspaceConnections:
-    def __init__(self, store, *, functions=None):
-        """``functions`` stands in for ``public.bud_task_authority`` where Postgres has none."""
+    def __init__(self, store, *, functions=None, supabase_mcp=False):
+        """``functions`` stands in for ``public.bud_task_authority`` where Postgres has none.
+
+        Old Supabase grants are marked for reauthorization only once ``supabase_mcp`` is on;
+        until then they keep their reads."""
         self.store, self.functions = store, functions
         with store.tx() as db:
             if store.engine.dialect.name == "postgresql":
@@ -72,7 +75,7 @@ class WorkspaceConnections:
                 )
             # Every start, after the per-Bud migration (which may have been deferred), so a
             # grant it carries over later is caught too. Idempotent; never deletes.
-            marked = db.execute(REAUTHORIZE).rowcount
+            marked = db.execute(REAUTHORIZE).rowcount if supabase_mcp else 0
             if marked:
                 LOG.info("Supabase connections needing reauthorization: %d", marked)
 

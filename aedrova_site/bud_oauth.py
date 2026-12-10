@@ -17,7 +17,14 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 from aedrova_site.bud_discovery import PICKERS, resources
-from aedrova_site.bud_providers import CATALOG, MCP_PINNED, MCP_RESOURCE, META, validate_resource
+from aedrova_site.bud_providers import (
+    CATALOG,
+    MCP_PINNED,
+    MCP_RESOURCE,
+    META,
+    mcp_setup,
+    validate_resource,
+)
 from aedrova_site.bud_tools.mcp.auth import MCP_ENDPOINTS, InvalidClient, McpAuth, endpoint
 from aedrova_site.bud_tools.scopes import REQUESTED, WRITE_SCOPE, grantable_scopes, requested
 from aedrova_site.connection_confirmation import TEMPLATES, confirmation
@@ -143,6 +150,8 @@ class BudOAuth:
                     "The Aedrova owner must configure this provider’s OAuth app first. "
                     "Your Bud can be saved while account sign-in is set up."
                 )
+            if mcp_setup(provider, self.config):
+                return mcp_setup(provider, self.config)
             if provider == "supabase" and not self.config.origin.startswith("https://"):
                 return (
                     "Supabase requires an HTTPS callback. Aedrova’s owner must configure "

@@ -19,6 +19,7 @@ from aedrova_site.bud_providers import (
     descriptor,
     fits,
     is_browser,
+    mcp_setup,
     validate_resource,
 )
 from aedrova_site.bud_roles import role_for
@@ -85,7 +86,9 @@ class BudConnections:
                 ),
                 {"retired": sorted(RETIRED)},
             )
-        self.workspace = WorkspaceConnections(self.store, functions=functions)
+        self.workspace = WorkspaceConnections(
+            self.store, functions=functions, supabase_mcp=dots.config.supabase_mcp
+        )
 
     def close(self):
         self.research.client.close()
@@ -211,6 +214,8 @@ class BudConnections:
                 "Connect Buffer through account sign-in; personal API keys are not accepted."
             )
         mcp = META[provider].kind == "mcp"
+        if mcp and mcp_setup(provider, self.dots.config):
+            raise Denied(mcp_setup(provider, self.dots.config))
         if mcp and (not isinstance(oauth, dict) or oauth.get("kind") != "mcp"):
             raise Denied("Connect " + CATALOG[provider][0] + " through account sign-in.")
         resource = validate_resource(provider, resource)

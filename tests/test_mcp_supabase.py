@@ -160,6 +160,7 @@ def system(dot_system, vendor, monkeypatch):  # noqa: F811
     connections = BudConnections(dots, transport=transport)
     connections.oauth = BudOAuth(connections, transport=transport)
     dots.connections = connections
+    monkeypatch.setattr(dots.config, "supabase_mcp", True)
     dot["role"] = "Builder · Ship the app"
     yield connections, dot, user
     connections.close()
@@ -476,8 +477,11 @@ def test_old_management_api_grants_need_authorization_at_startup(tmp_path):
                 ),
                 dict(i=ident, w=ws, p=provider, r=resource, k=kind, e=later, s=status),
             )
+    # While Supabase's MCP connection is switched off, old grants keep working.
+    WorkspaceConnections(store)
+    assert {r["status"] for r in service.rows(ws)} == {"Connected", "Error"}
     for _ in range(2):  # idempotent
-        WorkspaceConnections(store)
+        WorkspaceConnections(store, supabase_mcp=True)
         statuses = {r["id"]: (r["status"], r["secret"]) for r in service.rows(ws)}
         assert statuses == {
             "old-oauth": ("Needs authorization", "sealed"),
@@ -500,7 +504,9 @@ def test_an_old_grant_blocks_its_tools_until_reconnected(system):
         int(time.time()) + 86400,
         "",
     )
-    WorkspaceConnections(connections.store, functions=connections.workspace.functions)
+    WorkspaceConnections(
+        connections.store, functions=connections.workspace.functions, supabase_mcp=True
+    )
     available, blocked = supabase_tools(toolset(connections, dot, user))
     assert not available
     assert blocked["supabase.list_tables"]["reason"] == "needs authorization"
@@ -513,3 +519,20 @@ def test_a_revoked_refresh_token_needs_authorization(system, vendor):
     vendor.token_status = 404  # Supabase answers a revoked refresh token with 404
     with pytest.raises(Denied, match="^Needs authorization$"):
         oauth.token("supabase", refresh="revoked-refresh-private", issuer=ISSUER)
+
+
+def test_supabase_stays_off_until_its_flag_is_on(system, monkeypatch):
+    connections, dot, user = system
+    assert Config().supabase_mcp is False
+    monkeypatch.setattr(connections.dots.config, "supabase_mcp", False)
+    hint = "Supabase is being set up. It will be available soon."
+    assert connections.oauth.setup_hint("supabase") == hint
+    assert not connections.oauth.available("supabase")
+    with pytest.raises(Denied, match="^Supabase is being set up"):
+        connections.oauth.start("session", dot["workspace_id"], None, "supabase", "", 24)
+    connect(connections, dot, user)
+    available, blocked = supabase_tools(toolset(connections, dot, user))
+    assert not available and blocked
+    assert {(b["reason"], b["fix"]) for b in blocked.values()} == {
+        ("being set up", "Supabase will be available soon")
+    }

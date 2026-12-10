@@ -122,6 +122,7 @@ def system(dot_system, vendor, monkeypatch):  # noqa: F811
     connections = BudConnections(dots, transport=transport)
     connections.oauth = BudOAuth(connections, transport=transport)
     dots.connections = connections
+    monkeypatch.setattr(dots.config, "linear_mcp", True)
     dot["role"] = "Product · Plan the next release"
     yield connections, dot, user
     connections.close()
@@ -353,6 +354,7 @@ def test_catalog_reports_linear_sign_in_supported_and_available(tmp_path):
             database=f"sqlite:///{tmp_path / 'catalog.db'}",
             encryption_key=Fernet.generate_key().decode(),
             dots_enabled=True,
+            linear_mcp=True,
         )
     )
     app.state.identity.user = MagicMock(return_value={"id": "owner"})
@@ -363,3 +365,20 @@ def test_catalog_reports_linear_sign_in_supported_and_available(tmp_path):
     assert entry["oauth_supported"] is True
     assert entry["oauth_available"] is True
     assert entry["roles"] == {"product": True, "builder": True}
+
+
+def test_linear_stays_off_until_its_flag_is_on(system, monkeypatch):
+    connections, dot, user = system
+    assert Config().linear_mcp is False
+    monkeypatch.setattr(connections.dots.config, "linear_mcp", False)
+    hint = "Linear is being set up. It will be available soon."
+    assert connections.oauth.setup_hint("linear") == hint
+    assert not connections.oauth.available("linear")
+    with pytest.raises(Denied, match="^Linear is being set up"):
+        connections.oauth.start("session", dot["workspace_id"], None, "linear", "", 24)
+    connect(connections, dot, user)
+    available, blocked = linear_tools(toolset(connections, dot, user))
+    assert not available and blocked
+    assert {(b["reason"], b["fix"]) for b in blocked.values()} == {
+        ("being set up", "Linear will be available soon")
+    }

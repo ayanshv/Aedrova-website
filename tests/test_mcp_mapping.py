@@ -133,6 +133,7 @@ def system(dot_system, vendor, monkeypatch):  # noqa: F811
     monkeypatch.setattr(registry, "_TOOLS", dict(registry._TOOLS))
     monkeypatch.setitem(registry.WRITE_FLAGS, "acme", "acme_bud_writes")
     monkeypatch.setattr(mapping, "_LIVE", {})
+    monkeypatch.setattr(dots.config, "acme_mcp", True, raising=False)
     register_vendor("acme", ENDPOINT, MAPPED)
     connections = BudConnections(dots, transport=httpx.MockTransport(vendor))
     dots.connections = connections

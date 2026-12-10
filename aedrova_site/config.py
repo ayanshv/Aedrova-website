@@ -84,6 +84,10 @@ class Config:
     vercel_bud_writes: bool = False
     linear_bud_writes: bool = False
     supabase_bud_writes: bool = False
+    # Linear and Supabase connect over their hosted MCP servers; each stays off until its
+    # tool pins are re-captured from a live connection.
+    linear_mcp: bool = False
+    supabase_mcp: bool = False
     search_bud_key: str = field(default="", repr=False)
     search_bud_daily_limit: int = 100
     search_bud_workspace_daily_limit: int = 10

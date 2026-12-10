@@ -25,7 +25,7 @@ from dataclasses import dataclass, field, replace
 
 import httpx
 
-from aedrova_site.bud_providers import CATALOG, META, fits, is_browser
+from aedrova_site.bud_providers import CATALOG, META, fits, is_browser, mcp_setup
 from aedrova_site.bud_roles import role_for
 from aedrova_site.store import Denied
 
@@ -315,6 +315,9 @@ def toolset(connections, dot, user, *, session=None, run_token=None):
                     tool, "switched off for this Bud", "Switch " + name + " back on for this Bud"
                 )
             )
+            continue
+        if mcp_setup(tool.provider, config):
+            result.blocked.append(_blocked(tool, "being set up", name + " will be available soon"))
             continue
         if tool.review:
             result.blocked.append(
