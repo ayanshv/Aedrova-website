@@ -493,3 +493,129 @@ def test_drift_is_recorded_once_per_task_per_tool(loop_env):  # noqa: F811
 
 def test_function_name_of_mapped_tool():
     assert function_name("acme.list_issues") == "acme__list_issues"
+
+
+def connect_figma(connections, dot, user):
+    connections.workspace.upsert(
+        dot["workspace_id"],
+        "figma",
+        "fileKey123",
+        user,
+        "token",
+        connections.store.cipher.encrypt(b"figma-private-token").decode(),
+        int(time.time()) + 86400,
+        "",
+    )
+
+
+@pytest.mark.parametrize("where", ["access", "endpoint"])
+def test_unexpected_vendor_failure_blocks_only_that_vendor(
+    system, vendor, monkeypatch, caplog, where
+):
+    connections, dot, user = system
+    connect(connections, dot, user)
+    connect_figma(connections, dot, user)
+    if where == "access":
+        original = connections.access
+
+        def access(grant, *, force=False):
+            if grant["provider"] == "acme":
+                raise RuntimeError("private detail")
+            return original(grant, force=force)
+
+        monkeypatch.setattr(connections, "access", access)
+    else:
+
+        def endpoint(row):
+            raise RuntimeError("private detail")
+
+        register_vendor("acme", endpoint, MAPPED)
+    ts = toolset(connections, dot, user)
+    available, blocked = acme(ts)
+    assert not available
+    assert {b["reason"] for b in blocked.values()} == {"temporarily unavailable"}
+    assert any(t.provider == "figma" for t, _ in ts.available)
+    assert "private detail" not in caplog.text
+    assert "RuntimeError" in caplog.text
+
+
+def test_failing_vendor_is_asked_again_only_after_a_minute(system, vendor, monkeypatch):
+    connections, dot, user = system
+    now = [1000.0]
+    monkeypatch.setattr(mapping, "clock", lambda: now[0])
+    connect(connections, dot, user)
+    vendor.tools = "not a list"
+    toolset(connections, dot, user)
+    now[0] += 59
+    _, blocked = acme(toolset(connections, dot, user))
+    assert blocked["acme.list_issues"]["reason"] == "temporarily unavailable"
+    assert len(vendor.methods("tools/list")) == 1
+    now[0] += 2
+    vendor.tools = live_tools()
+    available, _ = acme(toolset(connections, dot, user))
+    assert len(vendor.methods("tools/list")) == 2
+    assert "acme.list_issues" in available
+
+
+def test_reconnect_skips_the_failure_wait(system, vendor):
+    connections, dot, user = system
+    connect(connections, dot, user)
+    vendor.tools = "not a list"
+    toolset(connections, dot, user)
+    vendor.tools = live_tools()
+    connect(connections, dot, user)  # a new secret
+    available, _ = acme(toolset(connections, dot, user))
+    assert len(vendor.methods("tools/list")) == 2
+    assert "acme.list_issues" in available
+
+
+def test_resource_choice_is_never_sent_to_the_vendor(system, vendor):
+    connections, dot, user = system
+    connect(connections, dot, user)
+    connect(connections, dot, user, resource="second")
+    ts = toolset(connections, dot, user)
+    [issues] = [f for f in ts.functions() if f["name"] == "acme__list_issues"]
+    assert issues["parameters"]["properties"]["resource"]["enum"] == ["account", "second"]
+    _, _, _, _ = run_tool(
+        connections, ts, "acme__list_issues", {"team": "ENG", "resource": "second"}
+    )
+    [call] = vendor.methods("tools/call")
+    assert call["params"]["arguments"] == {"team": "ENG"}
+
+
+DOCS = {
+    "type": "object",
+    "properties": {"resource": {"type": "string"}},
+    "required": ["resource"],
+}
+FIND_DOC = McpTool(
+    vendor="find_doc",
+    name="find_doc",
+    title="Doc",
+    description="Find a doc.",
+    effect="read",
+    risk="low",
+    schema_hash=schema_hash(DOCS),
+)
+
+
+def test_vendor_resource_argument_conflicts_with_two_connections(system, vendor):
+    connections, dot, user = system
+    register_vendor("acme", ENDPOINT, [*MAPPED, FIND_DOC])
+    vendor.tools.append({"name": "find_doc", "inputSchema": DOCS})
+    connect(connections, dot, user)
+    connect(connections, dot, user, resource="second")
+    available, blocked = acme(toolset(connections, dot, user))
+    assert "acme.find_doc" not in available and "acme.list_issues" in available
+    assert blocked["acme.find_doc"]["reason"] == "conflicts with Aedrova's resource choice"
+
+
+def test_vendor_resource_argument_is_kept_with_one_connection(system, vendor):
+    connections, dot, user = system
+    register_vendor("acme", ENDPOINT, [*MAPPED, FIND_DOC])
+    vendor.tools.append({"name": "find_doc", "inputSchema": DOCS})
+    connect(connections, dot, user)
+    ts = toolset(connections, dot, user)
+    run_tool(connections, ts, "acme__find_doc", {"resource": "doc-1"})
+    [call] = vendor.methods("tools/call")
+    assert call["params"]["arguments"] == {"resource": "doc-1"}

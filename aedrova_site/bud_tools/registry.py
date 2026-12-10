@@ -353,10 +353,17 @@ def toolset(connections, dot, user, *, session=None, run_token=None):
             if not usable:
                 result.blocked.append(problem)
                 continue
+            if len(usable) > 1 and "resource" in (tool.schema.get("properties") or {}):
+                # Never overwrite a vendor argument with Aedrova's choice of connection.
+                result.blocked.append(
+                    _blocked(tool, "conflicts with Aedrova's resource choice", DRIFT_FIX)
+                )
+                continue
         if usable:
             resources = [row["resource"] for row in usable]
+            bound = {**context, "schema": tool.schema} if tool.live is not None else context
             for row in usable:
-                result.available.append((_bind(tool, connections, row, context, resources), row))
+                result.available.append((_bind(tool, connections, row, bound, resources), row))
             continue
         reason, fix = states[0][0]
         result.blocked.append(

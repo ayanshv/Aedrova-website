@@ -13,6 +13,7 @@ capped at 12,000 characters.
 
 import hashlib
 import json
+import logging
 import threading
 import time
 from collections.abc import Callable
@@ -25,6 +26,8 @@ from aedrova_site.bud_tools.registry import WRITE_FLAGS, Drift, Tool, register
 from aedrova_site.store import Denied
 
 TTL = 600
+FAILED_TTL = 60  # a vendor that failed is not asked again for a minute, unless reconnected
+LOG = logging.getLogger("aedrova.bud_tools.mcp")
 RESULT_LIMIT = 12_000
 CUT = " (cut short)"
 # Placeholder until the live schema replaces it at toolset time; never offered as is.
@@ -32,8 +35,9 @@ PENDING = {"type": "object", "properties": {}, "required": []}
 SHOWN = frozenset({"image", "audio", "resource", "resource_link"})
 
 clock = time.monotonic
-# (workspace, connection id) -> (secret digest, expires at, {vendor tool name: input schema})
-_LIVE: dict[tuple, tuple[str, float, dict]] = {}
+# (workspace, connection id) -> (secret digest, expires at, {vendor tool name: input schema}
+# or the Denied a failed listing raised)
+_LIVE: dict[tuple, tuple[str, float, dict | Denied]] = {}
 _lock = threading.Lock()
 
 
@@ -76,13 +80,31 @@ def _digest(secret):
 
 
 def _fetch(endpoint, wanted, connections, row, client):
-    """Mapped vendor tool name -> live input schema, cached per workspace connection."""
+    """Mapped vendor tool name -> live input schema, cached per workspace connection.
+
+    A failure is cached for a minute under the same key, so a vendor that is down is not
+    asked on every toolset; a reconnect (a new secret) asks again at once."""
     key = (row.get("workspace"), row["id"])
     now = clock()
     with _lock:
         entry = _LIVE.get(key)
     if entry and entry[0] == _digest(row["secret"]) and entry[1] > now:
+        if isinstance(entry[2], Denied):
+            raise entry[2]
         return entry[2]
+    try:
+        return _list(endpoint, wanted, connections, row, client, key, now)
+    except Denied as error:
+        failure = error
+    except Exception as error:  # one vendor's failure must never break the whole toolset
+        LOG.warning("MCP tool list failed: %s", type(error).__name__)
+        failure = Denied(CATALOG[row["provider"]][0] + " is temporarily unavailable.")
+    with _lock:
+        _LIVE[key] = (_digest(row["secret"]), now + FAILED_TTL, failure)
+    raise failure
+
+
+def _list(endpoint, wanted, connections, row, client, key, now):
     grant, token, _ = connections.access(row)
     with client() as http:
         listed = McpClient(_endpoint(endpoint, grant), token, http).list_tools()
@@ -110,6 +132,11 @@ class _Live:
                 memo[memo_key] = _fetch(self.endpoint, self.wanted, connections, row, client)
             except Denied as error:
                 memo[memo_key] = error
+            except Exception as error:
+                LOG.warning("MCP tool list failed: %s", type(error).__name__)
+                memo[memo_key] = Denied(
+                    CATALOG[row["provider"]][0] + " is temporarily unavailable."
+                )
         found = memo[memo_key]
         if isinstance(found, Denied):
             raise found
@@ -144,8 +171,15 @@ class _Run:
     def bind(self, connections, row, context):
         spec, provider = self.spec, self.provider
 
+        # The live schema the registry checked; Aedrova's own "resource" choice is never sent
+        # to a vendor whose schema does not define it.
+        schema = (context or {}).get("schema") or {}
+        drop = set(spec.drop_args)
+        if "resource" not in (schema.get("properties") or {}):
+            drop.add("resource")
+
         def run(client, token, resource, input, key):
-            arguments = {k: v for k, v in (input or {}).items() if k not in spec.drop_args}
+            arguments = {k: v for k, v in (input or {}).items() if k not in drop}
             mcp = McpClient(_endpoint(self.endpoint, row), token, client)
             try:
                 answer = mcp.call(spec.vendor, arguments)
