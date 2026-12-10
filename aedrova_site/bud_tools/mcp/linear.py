@@ -84,7 +84,8 @@ TOOLS = [
         title="Update issue",
         description="Update a Linear issue by its ID or identifier.",
         effect="write",
-        risk="low",
+        # Can set an issue done or canceled, or mark it a duplicate: that closes others' work.
+        risk="consequential",
         schema_hash="4416879284d7608b",
         drop_args=("template", "patch"),
         require_args=("id",),

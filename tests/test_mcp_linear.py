@@ -179,11 +179,12 @@ def test_fixture_replays_to_the_pinned_hashes(vendor):
     assert {"linear." + spec.name for spec in linear.TOOLS} == READS | WRITES
 
 
-def test_reads_are_read_low_and_writes_are_low_risk_writes():
+def test_reads_are_low_risk_and_only_update_issue_is_consequential():
     specs = {"linear." + spec.name: spec for spec in linear.TOOLS}
     assert {name for name, s in specs.items() if s.effect == "read"} == READS
     assert {name for name, s in specs.items() if s.effect == "write"} == WRITES
-    assert all(s.risk == "low" for s in specs.values())
+    assert specs["linear.update_issue"].risk == "consequential"
+    assert all(s.risk == "low" for n, s in specs.items() if n != "linear.update_issue")
     assert {s.vendor for s in specs.values()} == {
         "list_teams",
         "list_projects",
