@@ -25,7 +25,8 @@ from dataclasses import dataclass, field, replace
 
 import httpx
 
-from aedrova_site.bud_providers import CATALOG
+from aedrova_site.bud_providers import CATALOG, fits
+from aedrova_site.bud_roles import role_for
 from aedrova_site.store import Denied
 
 
@@ -110,13 +111,13 @@ def _name(provider):
     return CATALOG[provider][0]
 
 
-def _state(tool, row, dot, now):
+def _state(tool, row, now):
     """Return None when usable, else (reason, fix)."""
     name = _name(tool.provider)
     if row["expires"] <= now:
-        return "expired", "Reconnect " + name + " in this Bud's apps"
+        return "expired", "Reconnect " + name + " in workspace apps"
     if row["status"] not in {"Connected", "Error"}:
-        return "needs authorization", "Reconnect " + name + " in this Bud's apps"
+        return "needs authorization", "Reconnect " + name + " in workspace apps"
     if not tool.scopes <= scopes(row):
         return "missing permission", "Reconnect " + name + " to allow actions"
     return None
@@ -227,17 +228,46 @@ def _background(connections, rows):
     return usable, app_only
 
 
+def _switched_off(connections, dot):
+    """Providers this Bud has switched off for itself."""
+    workspace = getattr(connections, "workspace", None)
+    if workspace is None:
+        return set()
+    return workspace.off(dot["workspace_id"], dot["id"])
+
+
+def _blocked(tool, reason, fix):
+    return {"name": tool.name, "provider": tool.provider, "reason": reason, "fix": fix}
+
+
 def toolset(connections, dot, user, *, session=None, run_token=None):
     """Split every registered tool into available (bound to its grant) or blocked.
 
-    Without a session (the background worker) app-only live research is blocked."""
+    Connections belong to the workspace; a Bud gets a provider's tools only when its role
+    fits the provider and it has not switched the provider off. Without a session (the
+    background worker) app-only live research is blocked."""
     now = int(time.time())
     rows = sorted(connections.rows(dot, user, prune=False), key=lambda r: r["resource"])
     context = {"session": session, "run_token": run_token}
     result = Toolset(connections)
     config = getattr(getattr(connections, "dots", None), "config", None)
+    role = role_for(dot.get("role"))
+    off = _switched_off(connections, dot)
     for tool in _TOOLS.values():
         if not offered(tool, config):
+            continue
+        name = _name(tool.provider)
+        if not fits(tool.provider, role):
+            result.blocked.append(
+                _blocked(tool, "not for this Bud", "Use a Bud whose role works with " + name)
+            )
+            continue
+        if tool.provider in off:
+            result.blocked.append(
+                _blocked(
+                    tool, "switched off for this Bud", "Switch " + name + " back on for this Bud"
+                )
+            )
             continue
         if tool.review:
             result.blocked.append(
@@ -256,7 +286,7 @@ def toolset(connections, dot, user, *, session=None, run_token=None):
                     "name": tool.name,
                     "provider": tool.provider,
                     "reason": "not connected",
-                    "fix": "Connect " + _name(tool.provider) + " in this Bud's apps",
+                    "fix": "Connect " + _name(tool.provider) + " in workspace apps",
                 }
             )
             continue
@@ -272,7 +302,7 @@ def toolset(connections, dot, user, *, session=None, run_token=None):
                     }
                 )
                 continue
-        states = [(_state(tool, row, dot, now), row) for row in candidates]
+        states = [(_state(tool, row, now), row) for row in candidates]
         usable = [row for state, row in states if state is None]
         if usable:
             resources = [row["resource"] for row in usable]

@@ -137,7 +137,7 @@ def test_create_validates_time_tz_sources(env):
     # Only a source connected in this workspace right now can be chosen.
     other = create(e, e.member, sources=[{"provider": "github", "resource": "someone/else"}])
     assert other.status_code == 422
-    assert "Connect GitHub in this Bud's apps" in other.json()["error"]
+    assert "Connect GitHub in workspace apps" in other.json()["error"]
     # The connection belongs to the workspace, so the admin may use it too.
     assert create(e, e.admin).status_code == 200
     assert listing(e, e.member) == []
@@ -159,7 +159,7 @@ def test_create_validates_time_tz_sources(env):
             "resource": REPO,
             "available": False,
             "reason": "needs authorization",
-            "fix": "Reconnect GitHub in this Bud's apps",
+            "fix": "Reconnect GitHub in workspace apps",
         }
     ]
 
@@ -264,7 +264,7 @@ def test_patch_recomputes_next_run_for_new_tz(env):
         e, "PATCH", path, e.owner, json={"sources": [{"provider": "notion", "resource": "x"}]}
     )
     assert unconnected.status_code == 422
-    assert "Connect Notion in this Bud's apps" in unconnected.json()["error"]
+    assert "Connect Notion in workspace apps" in unconnected.json()["error"]
     assert e.monitors.get(monitor["id"])["sources"] == [{"provider": "github", "resource": REPO}]
 
 

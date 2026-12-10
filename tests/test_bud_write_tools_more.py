@@ -398,7 +398,7 @@ def test_vercel_redeploy_stays_in_the_project_and_team():
 
 @pytest.mark.parametrize("provider,resource", [("stripe", ACCOUNT), ("vercel", PROJECT)])
 def test_stripe_and_vercel_writes_follow_their_flags(provider, resource):
-    dot = {"version": 1}
+    dot = {"version": 1, "role": "Finance" if provider == "stripe" else "Builder"}
     writes = {t.name for t in tools() if t.provider == provider and t.effect == "write"}
     assert writes
     off = grant(provider, resource, WRITE_SCOPE, Config())
@@ -565,14 +565,14 @@ def test_figma_comments_follow_the_write_flag(oauth_system, enabled):  # noqa: F
 
     config = Config(figma_bud_writes=enabled, bud_tasks_enabled=True)
     existing = FakeConnections("figma", FILE, "file_content:read", config)
-    result = toolset(existing, {"version": 1}, "u")
+    result = toolset(existing, {"version": 1, "role": "Designer"}, "u")
     listed = {t.name for t, _ in result.available} | {b["name"] for b in result.blocked}
     assert ("figma.comment" in listed) is enabled
     assert actions(existing.row, config) == ("reconnect" if enabled else "none")
     if enabled:
         granted = FakeConnections("figma", FILE, requested.replace(",", " "), config)
         assert "figma.comment" in {
-            t.name for t, _ in toolset(granted, {"version": 1}, "u").available
+            t.name for t, _ in toolset(granted, {"version": 1, "role": "Designer"}, "u").available
         }
         assert actions(granted.row, config) == "ready"
 
@@ -696,7 +696,7 @@ def test_vercel_find_miss_returns_none():
 
 
 def test_buffer_writes_follow_their_flag_and_tasks_flag():
-    dot = {"version": 1}
+    dot = {"version": 1, "role": "Marketing"}
     writes = {t.name for t in tools() if t.provider == "buffer" and t.effect == "write"}
     assert writes
     scopes = " ".join(sorted(set().union(*(tool(w).scopes for w in writes))))

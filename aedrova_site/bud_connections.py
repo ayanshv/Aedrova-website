@@ -13,6 +13,7 @@ from sqlalchemy import bindparam, inspect, text
 
 from aedrova_site.bud_providers import (
     CATALOG,
+    META,
     RETIRED,
     ReadProvider,
     descriptor,
@@ -424,6 +425,9 @@ def install(app, dots, auth):
             "providers": [
                 {
                     **descriptor(key),
+                    "kind": META[key].kind,
+                    "roles": dict(META[key].roles),
+                    "home": META[key].home,
                     "available": dots.config.dots_enabled,
                     "oauth_available": service.oauth.available(key),
                     "oauth_supported": key in PROVIDERS,

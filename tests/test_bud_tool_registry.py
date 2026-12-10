@@ -32,6 +32,7 @@ def connections(system):
 
     service = BudConnections(dots, transport=httpx.MockTransport(transport))
     dots.connections = service
+    dot["role"] = "Product · Plan the next release"  # fits Figma, GitHub, Notion and search
     yield service, dot, user
     service.close()
 
@@ -212,7 +213,7 @@ def test_unconnected_provider_tools_are_blocked_with_fix(connections):
         "name": "notion.read_page",
         "provider": "notion",
         "reason": "not connected",
-        "fix": "Connect Notion in this Bud's apps",
+        "fix": "Connect Notion in workspace apps",
     }
     offered = [t for t in tools() if registry.offered(t, service.dots.config)]
     assert set(blocked) == {t.name for t in offered}
@@ -227,7 +228,7 @@ def test_expired_connection_blocks(connections):
     result = toolset(service, dot, user)
     blocked = {b["name"]: b for b in result.blocked}
     assert blocked["figma.read_design"]["reason"] == "expired"
-    assert blocked["figma.read_design"]["fix"] == "Reconnect Figma in this Bud's apps"
+    assert blocked["figma.read_design"]["fix"] == "Reconnect Figma in workspace apps"
     assert all(tool.provider != "figma" for tool, _ in result.available)
 
 
@@ -242,7 +243,7 @@ def test_changed_bud_settings_keep_the_workspace_connection(connections):
         db.execute(text("UPDATE workspace_connections SET status='Needs authorization'"))
     blocked = {b["name"]: b for b in toolset(service, dot, user).blocked}
     assert blocked["figma.read_design"]["reason"] == "needs authorization"
-    assert blocked["figma.read_design"]["fix"] == "Reconnect Figma in this Bud's apps"
+    assert blocked["figma.read_design"]["fix"] == "Reconnect Figma in workspace apps"
 
 
 def test_write_tool_needs_scope(connections, isolated):
@@ -459,3 +460,40 @@ def test_reads_take_their_mode_from_access_without_decrypting_again(connections,
         output = tool.run(client, token, grant["resource"], {}, "key-1", mode=mode)
     assert output["records"]["name"] == "Product"
     assert len(decrypted) == 1  # access() only
+
+
+def test_tool_blocked_when_role_does_not_fit(connections):
+    service, dot, user = connections
+    insert(service, dot, user, "github", "owner/web")
+    finance = {**dot, "role": "Finance · Watch revenue and refunds"}
+    result = toolset(service, finance, user)
+    assert all(tool.provider != "github" for tool, _ in result.available)
+    github = [b for b in result.blocked if b["provider"] == "github"]
+    names = {t.name for t in tools() if t.provider == "github" and registry.offered(t, None)}
+    assert {b["name"] for b in github} == names and names
+    for blocked in github:
+        assert blocked["reason"] == "not for this Bud"
+        assert blocked["fix"] == "Use a Bud whose role works with GitHub"
+
+
+def test_tool_shared_by_two_fitting_buds(connections, monkeypatch):
+    service, dot, user = connections
+    monkeypatch.setattr(service.dots.config, "notion_bud_writes", True)  # test-only
+    insert(service, dot, user, "notion", str(uuid4()), scopes="aedrova:write")
+    for role in ("Designer · Shape the brand", "Product · Plan the next release"):
+        bud = {**dot, "id": str(uuid4()), "role": role}
+        available = {tool.name for tool, _ in toolset(service, bud, user).available}
+        assert {"notion.read_page", "notion.create_page"} <= available
+
+
+def test_switched_off_tool_blocked(connections):
+    service, dot, user = connections
+    insert(service, dot, user, "notion", str(uuid4()))
+    other = {**dot, "id": str(uuid4())}
+    service.workspace.set_off(dot["workspace_id"], dot["id"], "notion", True)
+    blocked = {b["name"]: b for b in toolset(service, dot, user).blocked}
+    assert blocked["notion.read_page"]["reason"] == "switched off for this Bud"
+    assert blocked["notion.read_page"]["fix"] == "Switch Notion back on for this Bud"
+    assert "notion.read_page" in {t.name for t, _ in toolset(service, other, user).available}
+    service.workspace.set_off(dot["workspace_id"], dot["id"], "notion", False)
+    assert "notion.read_page" in {t.name for t, _ in toolset(service, dot, user).available}

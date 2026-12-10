@@ -2,6 +2,7 @@
 
 import json
 import re
+from dataclasses import dataclass
 from urllib.parse import urlencode
 from uuid import UUID
 
@@ -74,6 +75,48 @@ CATALOG = {
         {"project": "Project", "deployments": "Deployments"},
     ),
 }
+
+
+@dataclass(frozen=True)
+class Meta:
+    """How a provider connects and which Bud roles it fits.
+
+    ``roles`` maps a role key to whether the tool is recommended for it; a role that is not
+    listed cannot use the provider's tools at all."""
+
+    kind: str
+    roles: dict[str, bool]
+    home: str = ""
+    domains: tuple[str, ...] = ()
+
+
+META = {
+    "buffer": Meta("native", {"marketing": True}),
+    "github": Meta("native", {"builder": True, "product": False}),
+    "supabase": Meta("native", {"builder": True, "product": False}),
+    "figma": Meta("native", {"designer": True, "product": False}),
+    "notion": Meta(
+        "native",
+        {
+            "designer": True,
+            "research": True,
+            "product": True,
+            "marketing": False,
+            "finance": False,
+            "builder": False,
+        },
+    ),
+    "stripe": Meta("native", {"finance": True, "product": False}),
+    "search": Meta("native", {"research": True, "marketing": False, "product": False}),
+    "vercel": Meta("native", {"builder": True}),
+}
+assert set(META) == set(CATALOG), "Every catalog provider needs a META entry"
+
+
+def fits(provider, role):
+    """True when a Bud with this role key may use the provider's tools."""
+    meta = META.get(provider)
+    return meta is not None and role in meta.roles
 
 
 def descriptor(key):

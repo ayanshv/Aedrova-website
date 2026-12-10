@@ -91,7 +91,9 @@ def test_revenue_is_a_plain_read_offered_without_the_write_flag():
     assert revenue.scopes == frozenset()
     assert revenue.verify is None and revenue.find is None
     connections = FakeConnections("stripe", ACCOUNT, "", Config())  # writes off, no scopes
-    available = {t.name for t, _ in toolset(connections, {"version": 1}, "u").available}
+    available = {
+        t.name for t, _ in toolset(connections, {"version": 1, "role": "Finance"}, "u").available
+    }
     assert "stripe.revenue" in available
     assert "stripe.read_balance" in available
 

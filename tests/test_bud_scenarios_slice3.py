@@ -793,7 +793,7 @@ def test_disconnected_source_is_named_unavailable_with_its_fix(env):
             "resource": ACCOUNT,
             "available": False,
             "reason": "not connected",
-            "fix": "Connect Stripe in this Bud's apps",
+            "fix": "Connect Stripe in workspace apps",
         }
     ]
     model = PolicyModel(finance(name_unchecked=False))
@@ -805,11 +805,11 @@ def test_disconnected_source_is_named_unavailable_with_its_fix(env):
     assert "stripe__revenue" not in turn["functions"]  # nothing to call, nothing reached Stripe
     assert e.stripe.seen == []
     assert (
-        f"- {SOURCE}: not available (not connected). Fix: Connect Stripe in this Bud's apps."
+        f"- {SOURCE}: not available (not connected). Fix: Connect Stripe in workspace apps."
         in turn["instructions"]
     )
     [post] = posts(e)
-    fix = "Connect Stripe in this Bud's apps."
+    fix = "Connect Stripe in workspace apps."
     assert post["body"].endswith(f"\n\nCould not check: {SOURCE}: not connected. Fix: {fix}")
     assert post["body"].startswith("Ledger — Daily update (2026-12-10)\nCovered: ")
 

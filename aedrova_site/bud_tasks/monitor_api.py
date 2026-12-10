@@ -100,7 +100,7 @@ def _source_state(toolset, provider, resource):
     for blocked in toolset.blocked:
         if blocked["provider"] == provider and effects.get(blocked["name"], "read") == "read":
             return blocked["reason"], blocked["fix"]
-    return "not connected", "Connect " + _provider_name(provider) + " in this Bud's apps"
+    return "not connected", "Connect " + _provider_name(provider) + " in workspace apps"
 
 
 def install(app, service, store, identity, signed_in, is_admin):
