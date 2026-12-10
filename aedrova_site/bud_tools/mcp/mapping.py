@@ -20,6 +20,8 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from sqlalchemy import text
+
 from aedrova_site.bud_providers import CATALOG
 from aedrova_site.bud_tools.http import Uncertain
 from aedrova_site.bud_tools.mcp.client import McpClient, McpError, McpVendorError, Unclear
@@ -126,8 +128,13 @@ def _fetch(endpoint, wanted, connections, row, client):
 
 def _list(url, wanted, connections, row, client, key, now):
     grant, token, _ = connections.access(row)
-    with client() as http:
-        listed = McpClient(url, token, http).list_tools()
+    try:
+        with client() as http:
+            listed = McpClient(url, token, http).list_tools()
+    except McpError as error:
+        if str(error) == "Needs authorization":  # the vendor answered 401
+            _needs_authorization(connections, grant)
+        raise
     found = {}
     for tool in listed:
         name = tool.get("name")
@@ -137,6 +144,19 @@ def _list(url, wanted, connections, row, client, key, now):
     with _lock:
         _LIVE[key] = (_digest(grant.get("secret", row["secret"]), url), now + TTL, found)
     return found
+
+
+def _needs_authorization(connections, grant):
+    """Show the connection as needing authorization, in its own workspace only, unless a
+    member has reconnected it since."""
+    with connections.store.tx() as db:
+        db.execute(
+            text(
+                "UPDATE workspace_connections SET status='Needs authorization' "
+                "WHERE id=:i AND workspace=:w AND secret=:s"
+            ),
+            {"i": grant["id"], "w": grant["workspace"], "s": grant["secret"]},
+        )
 
 
 class _Live:
@@ -243,6 +263,8 @@ def _result(answer):
 
 
 def _verify(client, token, resource, result):
+    """Writes only: a write the vendor answered with an error is not confirmed. A read's
+    error result goes back to the model as untrusted text."""
     return not result["is_error"]
 
 
@@ -271,7 +293,7 @@ def register_vendor(
                 risk=spec.risk,
                 scopes=frozenset(),
                 run=_Run(provider, endpoint, spec),
-                verify=_verify,
+                verify=_verify if spec.effect == "write" else None,
                 find=None,
                 live=_Live(endpoint, wanted, spec),
             )

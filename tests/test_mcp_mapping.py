@@ -87,6 +87,7 @@ class Vendor:
         self.call_error = None
         self.call_result = {"content": [{"type": "text", "text": "ok"}], "isError": False}
         self.init_status = 200
+        self.list_status = 200
         self.rpc_error = None  # JSON-RPC error text for tools/list and tools/call
 
     def __call__(self, request):
@@ -105,6 +106,8 @@ class Vendor:
             error = {"code": -32000, "message": self.rpc_error}
             return httpx.Response(200, json={"jsonrpc": "2.0", "id": message["id"], "error": error})
         if method == "tools/list":
+            if self.list_status != 200:
+                return httpx.Response(self.list_status)
             return self.ok(message, {"tools": self.tools})
         if method == "tools/call":
             if self.call_error is not None:
@@ -277,18 +280,28 @@ def test_result_is_capped_and_untrusted(system, vendor):
     assert len(result["content"]) <= 12_000
     assert len(json.dumps(result)) <= 12_200
     assert TOKEN not in json.dumps(result)
-    assert tool.verify(client, token, "account", result) is True
+    assert tool.verify is None  # reads are not verified; their result is untrusted text
     [call] = vendor.methods("tools/call")
     assert call["params"] == {"name": "list_issues", "arguments": {"team": "ENG"}}
 
 
-def test_error_result_is_not_verified(system, vendor):
+def test_read_error_result_is_untrusted_text_not_unconfirmed(system, vendor):
     connections, dot, user = system
     connect(connections, dot, user)
     vendor.call_result = {"content": [{"type": "text", "text": "No such team"}], "isError": True}
     ts = toolset(connections, dot, user)
     tool, client, token, result = run_tool(connections, ts, "acme__list_issues", {"team": "X"})
-    assert result["is_error"] is True
+    assert tool.verify is None
+    assert result == {"content": "No such team", "is_error": True, "untrusted": True}
+
+
+def test_write_error_result_is_not_verified(system, vendor, monkeypatch):
+    connections, dot, user = system
+    monkeypatch.setattr(connections.dots.config, "acme_bud_writes", True, raising=False)
+    connect(connections, dot, user)
+    vendor.call_result = {"content": [{"type": "text", "text": "Refused"}], "isError": True}
+    ts = toolset(connections, dot, user)
+    tool, client, token, result = run_tool(connections, ts, "acme__create_issue", {"title": "A"})
     assert tool.verify(client, token, "account", result) is False
 
 
@@ -314,6 +327,20 @@ def test_vendor_error_text_while_listing_never_asks_for_authorization(system, ve
     assert blocked["acme.list_issues"]["reason"] == "temporarily unavailable"
     [row] = connections.workspace.rows(dot["workspace_id"])
     assert row["status"] == "Connected"
+
+
+def test_a_401_while_listing_marks_the_connection_needs_authorization(system, vendor):
+    connections, dot, user = system
+    connect(connections, dot, user)
+    elsewhere = {**dot, "workspace_id": str(__import__("uuid").uuid4())}
+    connect(connections, elsewhere, user)
+    vendor.list_status = 401
+    _, blocked = acme(toolset(connections, dot, user))
+    assert blocked["acme.list_issues"]["reason"] == "needs authorization"
+    [row] = connections.workspace.rows(dot["workspace_id"])
+    assert row["status"] == "Needs authorization"
+    [other] = connections.workspace.rows(elsewhere["workspace_id"])
+    assert other["status"] == "Connected"
 
 
 def test_each_call_uses_a_fresh_session_and_drops_dropped_args(system, vendor, monkeypatch):
