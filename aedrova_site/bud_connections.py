@@ -97,21 +97,53 @@ class BudConnections:
         prune=False keeps expired grants so callers can explain why a tool is blocked."""
         return self.workspace.rows(dot["workspace_id"], prune=prune)
 
+    def member(self, session, workspace):
+        """The workspace id and the signed-in member's id; raises unless they belong to it."""
+        from aedrova_site.dots import identifier
+
+        self.dots.enabled()
+        workspace = identifier(workspace)
+        return workspace, self.dots.identity.require(session, workspace)["id"]
+
+    def is_admin(self, session, workspace):
+        """True for a workspace owner or admin, resolved as billing access is."""
+        try:
+            self.dots.identity.require(session, workspace, billing=True)
+        except Denied:
+            return False
+        return True
+
+    def audit(self, workspace, user, action, dot=None):
+        """Bud actions are audited on the Bud; workspace actions on an empty Bud id."""
+        self.dots.audit(dot or {"id": "", "workspace_id": workspace}, user, action)
+
+    def item(self, r):
+        return {
+            "id": r["id"],
+            "provider": r["provider"],
+            "resource": r["resource"],
+            "expires": r["expires"],
+            "last_sync": r["synced"],
+            "status": r["status"],
+            "kind": r["kind"],
+            "tools": CATALOG[r["provider"]][4],
+            "actions": actions(r, self.dots.config),
+            "version": r["id"],
+        }
+
     def listing(self, dot, user):
+        return [self.item(r) for r in self.rows(dot, user)]
+
+    def workspace_listing(self, session, workspace):
+        workspace, user = self.member(session, workspace)
+        admin = self.is_admin(session, workspace)
         return [
             {
-                "id": r["id"],
-                "provider": r["provider"],
-                "resource": r["resource"],
-                "expires": r["expires"],
-                "last_sync": r["synced"],
-                "status": r["status"],
-                "kind": r["kind"],
-                "tools": CATALOG[r["provider"]][4],
-                "actions": actions(r, self.dots.config),
-                "version": r["id"],
+                **self.item(r),
+                "connected_by_me": r["connected_by"] == user,
+                "can_disconnect": r["connected_by"] == user or admin,
             }
-            for r in self.rows(dot, user)
+            for r in self.workspace.rows(workspace)
         ]
 
     def connect(
@@ -126,8 +158,26 @@ class BudConnections:
         *,
         oauth=None,
     ):
-        dot, user = self.dots.dot(session, workspace, dot_id)
-        dot = dict(dot)
+        """Per-Bud entry point kept for older desktops; the connection is the workspace's."""
+        dot, _ = self.dots.dot(session, workspace, dot_id)
+        return self.connect_workspace(
+            session, workspace, provider, resource, credential, hours, oauth=oauth, dot=dict(dot)
+        )
+
+    def connect_workspace(
+        self, session, workspace, provider, resource, credential, hours, *, oauth=None, dot=None
+    ):
+        """Verify a credential with a real read, then share it with the workspace.
+
+        ``dot`` only names the Bud the action is audited on."""
+        workspace, user = self.member(session, workspace)
+        if provider not in CATALOG:
+            raise Denied("Choose a supported tool and resource.")
+        api_key = META[provider].kind == "api_key"
+        if api_key and oauth is not None:
+            raise Denied(
+                CATALOG[provider][0] + " connects with your own API key, not account sign-in."
+            )
         if provider == "buffer" and (not isinstance(oauth, dict) or oauth.get("kind") != "oauth"):
             raise Denied(
                 "Connect Buffer through account sign-in; personal API keys are not accepted."
@@ -138,14 +188,19 @@ class BudConnections:
         if not 1 <= hours <= 2160:
             raise Denied("Choose an access lifetime from 1 hour to 90 days.")
 
-        for tool in (
-            ()
-            if provider == "search"
+        if api_key:
+            # The customer's own key: one real read proves it works without spending more.
+            tools = list(CATALOG[provider][4])[:1]
+        elif (
+            provider == "search"
             and isinstance(oauth, dict)
             and oauth.get("kind") == "openai_search"
             and self.research.available
-            else CATALOG[provider][4]
         ):
+            tools = ()
+        else:
+            tools = CATALOG[provider][4]
+        for tool in tools:
             self.read(
                 provider,
                 credential,
@@ -153,23 +208,25 @@ class BudConnections:
                 tool,
                 oauth=oauth if provider in {"vercel", "search"} else bool(oauth),
             )
-        _, fresh_user = self.dots.dot(session, workspace, dot_id)
+        _, fresh_user = self.member(session, workspace)
         if fresh_user != user:
             raise Denied("Your workspace access changed during authorization. Try again.")
-        kind = "oauth" if isinstance(oauth, dict) and oauth.get("kind") == "oauth" else "token"
+        if api_key:
+            kind, sealed = "api_key", json.dumps({"kind": "api_key", "key": credential})
+        else:
+            kind = "oauth" if isinstance(oauth, dict) and oauth.get("kind") == "oauth" else "token"
+            sealed = json.dumps(oauth) if oauth else credential
         connection_id = self.workspace.upsert(
             workspace,
             provider,
             resource,
             user,
             kind,
-            self.store.cipher.encrypt(
-                (json.dumps(oauth) if oauth else credential).encode()
-            ).decode(),
+            self.store.cipher.encrypt(sealed.encode()).decode(),
             int(time.time()) + hours * 3600,
             " ".join(granted_scopes(oauth)),
         )
-        self.dots.audit(dot, user, "connector_authorized:" + provider)
+        self.audit(workspace, user, "connector_authorized:" + provider, dot)
         return {"connected": True, "id": connection_id}
 
     def managed_search(self, session, workspace, dot_id, topic, hours):
@@ -250,6 +307,8 @@ class BudConnections:
         if not secret.startswith("{"):
             return grant, secret, False
         envelope = json.loads(secret)
+        if envelope.get("kind") == "api_key":
+            return grant, envelope["key"], False
         if envelope.get("kind") == "openai_search":
             if force or not self.research.available:
                 raise Denied("Aedrova live research is unavailable. Try again later.")
@@ -300,16 +359,31 @@ class BudConnections:
         return grant, refreshed["access"], refreshed if grant["provider"] == "vercel" else True
 
     def disconnect(self, session, workspace, dot_id, connection_id):
-        dot, user = self.dots.dot(session, workspace, dot_id)
-        try:
-            self.dots.identity.require(session, workspace, billing=True)
-            is_admin = True
-        except Denied:
-            is_admin = False
-        self.workspace.remove(workspace, str(UUID(connection_id)), user, is_admin=is_admin)
-        self.dots.audit(dot, user, "connector_disconnected")
+        """Per-Bud entry point kept for older desktops."""
+        dot, _ = self.dots.dot(session, workspace, dot_id)
+        return self.disconnect_workspace(session, workspace, connection_id, dot=dict(dot))
 
+    def disconnect_workspace(self, session, workspace, connection_id, *, dot=None):
+        workspace, user = self.member(session, workspace)
+        try:
+            connection_id = str(UUID(str(connection_id)))
+        except ValueError:
+            raise Denied("This connection is no longer available in this workspace.") from None
+        self.workspace.remove(
+            workspace, connection_id, user, is_admin=self.is_admin(session, workspace)
+        )
+        self.audit(workspace, user, "connector_disconnected", dot)
         return {"disconnected": True, "provider_revoked": False}
+
+    def switch(self, session, workspace, dot_id, provider, off):
+        """Switch a workspace tool off (or back on) for one Bud; any member may."""
+        dot, user = self.dots.dot(session, workspace, dot_id)
+        if provider not in CATALOG:
+            raise Denied("Choose a supported tool.")
+        self.workspace.set_off(dot["workspace_id"], dot["id"], provider, off)
+        action = ("connector_off:" if off else "connector_on:") + provider
+        self.audit(dot["workspace_id"], user, action, dot)
+        return {"provider": provider, "off": off}
 
     def execute(self, session, workspace, dot_id, composite, *, run_token=None):
         dot, user = self.dots.dot(session, workspace, dot_id)
@@ -392,6 +466,19 @@ class ConnectionBody(BaseModel):
     hours: int = Field(default=24, ge=1, le=2160, strict=True)
 
 
+class WorkspaceConnectionBody(BaseModel):
+    model_config = {"extra": "forbid"}
+    provider: str = Field(min_length=1, max_length=40)
+    resource: str = Field(min_length=1, max_length=200)
+    credential: SecretStr
+    hours: int = Field(default=24, ge=1, le=2160, strict=True)
+
+
+class ToolSwitchBody(BaseModel):
+    model_config = {"extra": "forbid"}
+    off: bool = Field(strict=True)
+
+
 class DisconnectBody(BaseModel):
     model_config = {"extra": "forbid"}
     workspace: UUID
@@ -412,6 +499,7 @@ def install(app, dots, auth):
     dots.connections = service
     from aedrova_site.bud_oauth import PROVIDERS
     from aedrova_site.bud_oauth import install as install_oauth
+    from aedrova_site.connection_confirmation import consent
 
     install_oauth(app, service, auth)
     from aedrova_site.social.service import install as install_social
@@ -428,6 +516,7 @@ def install(app, dots, auth):
                     "kind": META[key].kind,
                     "roles": dict(META[key].roles),
                     "home": META[key].home,
+                    "consent": consent(key),
                     "available": dots.config.dots_enabled,
                     "oauth_available": service.oauth.available(key),
                     "oauth_supported": key in PROVIDERS,
@@ -474,4 +563,35 @@ def install(app, dots, auth):
     def disconnect(request: Request, body: DisconnectBody):
         return service.disconnect(
             auth(request, change=True), str(body.workspace), str(body.dot), str(body.connection)
+        )
+
+    @app.get("/api/workspaces/{workspace}/connections")
+    def workspace_connections(request: Request, workspace: UUID):
+        return {"items": service.workspace_listing(auth(request), str(workspace))}
+
+    @app.post("/api/workspaces/{workspace}/connections")
+    def workspace_connect(request: Request, workspace: UUID, body: WorkspaceConnectionBody):
+        token = auth(request, change=True)
+        dots.store.rate_limit("bud-connect:" + hashlib.sha256(token.encode()).hexdigest(), limit=10)
+        return service.connect_workspace(
+            token,
+            str(workspace),
+            body.provider,
+            body.resource,
+            body.credential.get_secret_value(),
+            body.hours,
+        )
+
+    @app.delete("/api/workspaces/{workspace}/connections/{connection}")
+    def workspace_disconnect(request: Request, workspace: UUID, connection: UUID):
+        return service.disconnect_workspace(
+            auth(request, change=True), str(workspace), str(connection)
+        )
+
+    @app.put("/api/workspaces/{workspace}/buds/{dot}/tools/{provider}")
+    def workspace_tool_switch(
+        request: Request, workspace: UUID, dot: UUID, provider: str, body: ToolSwitchBody
+    ):
+        return service.switch(
+            auth(request, change=True), str(workspace), str(dot), provider[:40], body.off
         )

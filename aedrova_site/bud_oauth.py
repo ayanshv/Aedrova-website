@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 from aedrova_site.bud_discovery import PICKERS, resources
-from aedrova_site.bud_providers import validate_resource
+from aedrova_site.bud_providers import CATALOG, META, validate_resource
 from aedrova_site.bud_tools.scopes import REQUESTED, WRITE_SCOPE, grantable_scopes, requested
 from aedrova_site.connection_confirmation import TEMPLATES, confirmation
 from aedrova_site.social.providers import BufferAdapter
@@ -59,6 +59,11 @@ PROVIDERS = {
 SCHEMA = """CREATE TABLE IF NOT EXISTS bud_oauth (
  id TEXT PRIMARY KEY, payload TEXT NOT NULL, expires BIGINT NOT NULL,
  status TEXT NOT NULL DEFAULT 'pending', connection_id TEXT NOT NULL DEFAULT '')"""
+
+
+def workspace_of(payload):
+    """Flows started before workspace binding stored only the Bud."""
+    return payload.get("workspace") or payload["dot"]["workspace_id"]
 
 
 def state_key(state):
@@ -132,7 +137,19 @@ class BudOAuth:
         return self.config.origin.rstrip("/") + "/buds/oauth/" + provider + "/callback"
 
     def start(self, session, workspace, bud, provider, resource, hours):
-        dot, user = self.dots.dot(session, workspace, bud)
+        """Authorize a provider for the workspace; ``bud`` only decides where the desktop
+        returns afterwards."""
+        meta = META.get(provider)
+        if meta is not None and meta.kind == "api_key":
+            raise Denied(
+                CATALOG[provider][0] + " connects with your own API key, not account sign-in."
+            )
+        if bud is not None:
+            dot, user = self.dots.dot(session, workspace, bud)
+            workspace = dot["workspace_id"]
+        else:
+            dot = None
+            workspace, user = self.connections.member(session, workspace)
         hint = self.setup_hint(provider)
         if hint:
             raise Denied(hint)
@@ -142,6 +159,7 @@ class BudOAuth:
         state = secrets.token_urlsafe(32)
         payload = dict(
             dot=dot,
+            workspace=workspace,
             user=user,
             session=session,
             provider=provider,
@@ -160,7 +178,7 @@ class BudOAuth:
                     e=int(time.time()) + 600,
                 ),
             )
-        self.dots.audit(dot, user, "connector_oauth_started:" + provider)
+        self.connections.audit(workspace, user, "connector_oauth_started:" + provider, dot)
         return {"url": self.config.origin + "/buds/authorize/" + state, "state": state}
 
     def state(self, state, *, transition=None):
@@ -187,11 +205,11 @@ class BudOAuth:
         return dict(row), json.loads(self.store.cipher.decrypt(row["payload"].encode()))
 
     def fresh(self, payload):
-        previous = payload["dot"]
-        dot, user = self.dots.dot(payload["session"], previous["workspace_id"], previous["id"])
-        if user != payload["user"] or dot["version"] != previous["version"]:
-            raise Denied("Bud settings or membership changed. Connect your tool again.")
-        return dot, user
+        """The member who started the flow must still belong to the workspace."""
+        _, user = self.connections.member(payload["session"], workspace_of(payload))
+        if user != payload["user"]:
+            raise Denied("Your workspace membership changed. Connect your tool again.")
+        return user
 
     def authorize(self, state, browser_user):
         row, payload = self.state(state)
@@ -392,21 +410,24 @@ class BudOAuth:
                     payload.pop("verifier", None)
                     status = "choose_resource"
                     return {"status": status}
-            result = self.connections.connect(
+            result = self.connections.connect_workspace(
                 payload["session"],
-                payload["dot"]["workspace_id"],
-                payload["dot"]["id"],
+                workspace_of(payload),
                 provider,
                 resource,
                 token["access"],
                 payload["hours"],
                 oauth=token,
+                dot=payload["dot"],
             )
             connection_id, status = result["id"], "connected"
             return result
         finally:
             if status != "choose_resource":
-                payload = {k: payload[k] for k in ("dot", "user", "provider", "resource")}
+                payload = {
+                    **{k: payload[k] for k in ("dot", "user", "provider", "resource")},
+                    "workspace": workspace_of(payload),
+                }
             with self.store.tx() as db:
                 db.execute(
                     text("UPDATE bud_oauth SET status=:s,connection_id=:c,payload=:p WHERE id=:i"),
@@ -420,8 +441,8 @@ class BudOAuth:
 
     def status(self, session, state):
         row, payload = self.state(state)
-        dot, user = self.dots.dot(session, payload["dot"]["workspace_id"], payload["dot"]["id"])
-        if user != payload["user"] or dot["version"] != payload["dot"]["version"]:
+        workspace, user = self.connections.member(session, workspace_of(payload))
+        if user != payload["user"]:
             raise Denied("This authorization is no longer available to your account.")
         status = row["status"]
         if status == "choose_resource":
@@ -432,7 +453,7 @@ class BudOAuth:
             }
         if status == "connected" and not any(
             grant["id"] == row["connection_id"] and grant["status"] == "Connected"
-            for grant in self.connections.rows(dot, user)
+            for grant in self.connections.workspace.rows(workspace)
         ):
             status = "failed"
         return {
@@ -453,21 +474,24 @@ class BudOAuth:
         try:
             self.fresh(payload)
             token = payload["token"]
-            result = self.connections.connect(
+            result = self.connections.connect_workspace(
                 session,
-                payload["dot"]["workspace_id"],
-                payload["dot"]["id"],
+                workspace_of(payload),
                 payload["provider"],
                 resource,
                 token["access"],
                 payload["hours"],
                 oauth=token,
+                dot=payload["dot"],
             )
             status, connection_id = "connected", result["id"]
             return result
         finally:
             payload["resource"] = resource
-            payload = {k: payload[k] for k in ("dot", "user", "provider", "resource")}
+            payload = {
+                **{k: payload[k] for k in ("dot", "user", "provider", "resource")},
+                "workspace": workspace_of(payload),
+            }
             with self.store.tx() as db:
                 db.execute(
                     text("UPDATE bud_oauth SET status=:s,connection_id=:c,payload=:p WHERE id=:i"),
@@ -483,7 +507,7 @@ class BudOAuth:
 class OAuthBody(BaseModel):
     model_config = {"extra": "forbid"}
     workspace: UUID
-    dot: UUID
+    dot: UUID | None = None  # only decides where the desktop returns afterwards
     provider: str = Field(max_length=40)
     resource: str = Field(default="", max_length=200)
     hours: int = Field(default=24, ge=1, le=2160, strict=True)
@@ -506,7 +530,12 @@ def install(app, connections, auth):
             "bud-oauth:" + hashlib.sha256(session.encode()).hexdigest(), limit=10
         )
         return oauth.start(
-            session, str(body.workspace), str(body.dot), body.provider, body.resource, body.hours
+            session,
+            str(body.workspace),
+            str(body.dot) if body.dot else None,
+            body.provider,
+            body.resource,
+            body.hours,
         )
 
     @app.get("/api/buds/oauth/status")

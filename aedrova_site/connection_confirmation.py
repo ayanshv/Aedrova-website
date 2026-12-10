@@ -21,10 +21,32 @@ COPY = {
     "search": "can now find web sources for your selected research topic.",
     "vercel": "can now check your project and recent deployments.",
 }
+
+
+def consent(provider):
+    """The line shown before a member connects a tool for the whole workspace."""
+    name = CATALOG[provider][0]
+    return "Connect " + name + " to this workspace. Buds that work with " + name + " can use it."
+
+
 TEMPLATES = Jinja2Templates(directory=Path(__file__).parent / "templates")
 
 
 def confirmation(request, provider, bud, *, selecting=False):
+    """``bud`` is None when a member connected the tool for the workspace, not from a Bud."""
+    if bud is None:
+        name = CATALOG[provider][0]
+        return TEMPLATES.TemplateResponse(
+            request=request,
+            name="bud-connected.html",
+            context={
+                "provider": name,
+                "bud_name": "",
+                "workspace_line": "Buds that work with " + name + " can use it.",
+                "selecting": selecting,
+                "publishing": provider == "buffer",
+            },
+        )
     looks = ("builder", "designer", "marketing", "finance", "research", "product")
     look = bud.get("appearance", "auto")
     if look not in looks:

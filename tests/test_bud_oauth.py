@@ -163,12 +163,10 @@ def test_wrong_aedrova_account_never_opens_provider(system):
     assert oauth.state(result["state"])[0]["status"] == "pending"
 
 
-@pytest.mark.parametrize("cause", ["version", "cancel", "provider", "membership", "during-read"])
+@pytest.mark.parametrize("cause", ["cancel", "provider", "membership", "during-read"])
 def test_failed_or_changed_authorization_never_creates_connection(system, cause):
     oauth, dot, _, _ = system
     state, payload, _ = started(system)
-    if cause == "version":
-        dot["version"] += 1
     if cause == "provider":
         oauth.connections.providers["figma"].execute.side_effect = Denied("Permission issue")
     if cause == "membership":
@@ -340,6 +338,16 @@ def test_http_routes_google_handoff_cookie_proof_csrf_and_real_callback(tmp_path
             ).status_code
             == 403
         )
+        workspace_body = {k: v for k, v in body.items() if k != "dot"}
+        workspace_flow = client.post(
+            "/api/buds/oauth/start", json=workspace_body, headers={"x-csrf-token": "proof"}
+        ).json()
+        client.get(workspace_flow["url"], follow_redirects=False)
+        workspace_page = client.get(
+            "/buds/oauth/figma/callback", params={"state": workspace_flow["state"], "code": "c"}
+        )
+        assert workspace_page.status_code == 200 and "Figma is connected" in workspace_page.text
+        assert "Buds that work with Figma can use it." in workspace_page.text
         result = oauth.start("session", dot["workspace_id"], dot["id"], "figma", "fileKey123", 24)
         identity.user.return_value = {"id": "different-account"}
         mismatch = client.get(
@@ -610,3 +618,67 @@ def test_granted_scopes_are_saved_on_the_connection(system):
     [row] = oauth.connections.rows(dot, user)
     assert row["scopes"] == "file_content:read"
     assert oauth.connections.listing(dot, user)[0]["actions"] == "none"
+
+
+def test_bud_settings_change_does_not_cancel_workspace_authorization(system):
+    oauth, dot, user, _ = system
+    state, payload, _ = started(system)
+    dot["version"] += 1  # the Bud only decides where the desktop returns
+    result = oauth.callback("figma", state, payload["proof"], "code")
+    assert oauth.status("session", state) == {"status": "connected", "connection": result["id"]}
+
+
+def test_workspace_oauth_without_a_bud_connects_the_workspace(system):
+    from starlette.requests import Request
+
+    from aedrova_site.connection_confirmation import confirmation, consent
+
+    oauth, dot, user, _ = system
+    workspace = dot["workspace_id"]
+    started_flow = oauth.start("session", workspace, None, "figma", "fileKey123", 24)
+    target, payload = oauth.authorize(started_flow["state"], user)
+    assert payload["dot"] is None and payload["workspace"] == workspace
+    result = oauth.callback("figma", started_flow["state"], payload["proof"], "code")
+    [row] = oauth.connections.workspace.rows(workspace)
+    assert row["id"] == result["id"] and row["connected_by"] == user and row["kind"] == "oauth"
+    assert oauth.status("session", started_flow["state"]) == {
+        "status": "connected",
+        "connection": result["id"],
+    }
+    _, stored = oauth.state(started_flow["state"])
+    assert stored["dot"] is None and stored["workspace"] == workspace
+    assert "session" not in stored and "proof" not in stored
+    oauth.dots.identity.require.side_effect = Denied("No membership")
+    with pytest.raises(Denied):
+        oauth.status("outsider", started_flow["state"])
+    with pytest.raises(Denied):
+        oauth.start("outsider", workspace, None, "figma", "fileKey123", 24)
+    request = Request({"type": "http", "method": "GET", "path": "/", "headers": []})
+    html = confirmation(request, "figma", None).body.decode()
+    assert "Figma is connected</h1>" in html and consent("figma") not in html
+    assert "Buds that work with Figma can use it." in html
+    assert "connected-bud" not in html
+
+
+def test_consent_copy():
+    from aedrova_site.connection_confirmation import consent
+
+    assert (
+        consent("figma") == "Connect Figma to this workspace. Buds that work with Figma can use it."
+    )
+
+
+def test_api_key_provider_rejects_oauth(system, monkeypatch):
+    from aedrova_site.bud_providers import CATALOG, META, Meta
+
+    oauth, dot, _, seen = system
+    monkeypatch.setitem(
+        CATALOG, "keyed", ("Keyed", "Research", "Test lookups", "lookup", {"lookup": "Lookup"})
+    )
+    monkeypatch.setitem(META, "keyed", Meta("api_key", {"research": True}))
+    for bud in (dot["id"], None):
+        with pytest.raises(Denied, match="Keyed connects with your own API key"):
+            oauth.start("session", dot["workspace_id"], bud, "keyed", "", 24)
+    with oauth.store.tx() as db:
+        assert db.execute(text("SELECT count(*) FROM bud_oauth")).scalar() == 0
+    assert not seen

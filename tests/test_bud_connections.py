@@ -365,3 +365,170 @@ def test_connector_routes_auth_csrf_and_validation_never_echo_password(tmp_path)
             headers={"origin": "https://evil.test", "x-csrf-token": "proof"},
         )
         assert rejected.status_code == 403
+
+
+@pytest.fixture
+def keyed(monkeypatch):
+    """A test-only provider that connects with the customer's own API key."""
+    from aedrova_site import bud_connections
+    from aedrova_site.bud_providers import CATALOG, META, Meta
+
+    monkeypatch.setitem(
+        CATALOG,
+        "keyed",
+        ("Keyed", "Research", "Test lookups", "lookup name", {"lookup": "Lookup", "more": "More"}),
+    )
+    monkeypatch.setitem(META, "keyed", Meta("api_key", {"research": True}))
+    monkeypatch.setattr(bud_connections, "validate_resource", lambda provider, value: value)
+    return "keyed"
+
+
+def test_api_key_connection_stores_key_envelope_and_access_returns_key(connections, keyed):
+    from unittest.mock import MagicMock
+
+    service, dot, user = connections
+    service.providers[keyed] = MagicMock(return_value=None)
+    service.providers[keyed].execute = MagicMock(return_value={"records": {"ok": True}})
+    saved = service.connect_workspace(
+        "session", dot["workspace_id"], keyed, "lookup-one", "customer-api-key-123", 24
+    )
+    # Verification is the provider's first read only.
+    service.providers[keyed].execute.assert_called_once_with(
+        "customer-api-key-123", "lookup-one", "lookup"
+    )
+    row = service.workspace.rows(dot["workspace_id"])[0]
+    assert row["kind"] == "api_key" and "customer-api-key-123" not in row["secret"]
+    assert json.loads(service.store.cipher.decrypt(row["secret"].encode())) == {
+        "kind": "api_key",
+        "key": "customer-api-key-123",
+    }
+    _, secret, oauth = service.access(row)
+    assert secret == "customer-api-key-123" and oauth is False
+    result = service.execute("session", dot["workspace_id"], dot["id"], saved["id"] + ".more")
+    assert result["records"] == {"ok": True}
+    assert service.providers[keyed].execute.call_args.args == (
+        "customer-api-key-123",
+        "lookup-one",
+        "more",
+    )
+    with pytest.raises(Denied, match="API key"):
+        service.connect_workspace(
+            "session",
+            dot["workspace_id"],
+            keyed,
+            "lookup-one",
+            "customer-api-key-123",
+            24,
+            oauth={"kind": "oauth", "access": "x" * 10},
+        )
+
+
+def workspace_app(tmp_path):
+    from unittest.mock import MagicMock
+
+    from cryptography.fernet import Fernet
+
+    from aedrova_site.app import create_app
+    from aedrova_site.config import Config
+
+    app = create_app(
+        Config(
+            database=f"sqlite:///{tmp_path / 'workspace-routes.db'}",
+            encryption_key=Fernet.generate_key().decode(),
+            dots_enabled=True,
+        )
+    )
+    dot = dict(
+        id=str(uuid4()),
+        workspace_id=str(uuid4()),
+        version=1,
+        provider="github",
+        resource="owner/repo",
+        name="Builder",
+    )
+    app.state.identity.user = MagicMock(return_value={"id": "owner"})
+    app.state.identity.require = MagicMock(return_value={"id": "owner"})
+    app.state.identity.request = MagicMock(return_value=[dot])
+    app.state.dots.connections.providers["figma"].execute = MagicMock(return_value={"records": []})
+    return app, dot
+
+
+def as_member(app, user, *, admin):
+    def require(token, workspace, *, billing=False):
+        if billing and not admin:
+            raise Denied("Only an authorized workspace owner or admin can manage billing.")
+        return {"id": user}
+
+    app.state.identity.require.side_effect = require
+
+
+def test_workspace_connection_routes(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from aedrova_site.workspace_connections import DENIED
+
+    app, dot = workspace_app(tmp_path)
+    workspace = dot["workspace_id"]
+    secret = "private-fixture-token"
+    body = {"provider": "figma", "resource": "fileKey123", "credential": secret}
+    bearer = {"authorization": "Bearer fixture"}
+    base = "/api/workspaces/" + workspace + "/connections"
+    with TestClient(app) as client:
+        assert client.get(base).status_code == 403
+        assert client.post(base, json=body).status_code == 403
+        catalog = client.get("/api/buds/connectors", headers=bearer).json()["providers"]
+        assert {p["id"]: p["consent"] for p in catalog}["figma"] == (
+            "Connect Figma to this workspace. Buds that work with Figma can use it."
+        )
+        # Any member connects; no Bud is needed.
+        as_member(app, "member-a", admin=False)
+        connected = client.post(base, json=body, headers=bearer)
+        assert connected.status_code == 200 and secret not in connected.text
+        connection = connected.json()["id"]
+        mine = client.get(base, headers=bearer)
+        assert mine.status_code == 200 and secret not in mine.text
+        [item] = mine.json()["items"]
+        assert item["id"] == connection and item["provider"] == "figma"
+        assert item["connected_by_me"] is True and item["can_disconnect"] is True
+        # The old per-Bud route lists the same workspace connections.
+        old = client.get(
+            "/api/buds/connections",
+            params={"workspace": workspace, "dot": dot["id"]},
+            headers=bearer,
+        )
+        assert [i["id"] for i in old.json()["items"]] == [connection]
+        # A member who did not connect it, and is not an admin, cannot disconnect it.
+        as_member(app, "member-b", admin=False)
+        [theirs] = client.get(base, headers=bearer).json()["items"]
+        assert theirs["connected_by_me"] is False and theirs["can_disconnect"] is False
+        denied = client.delete(base + "/" + connection, headers=bearer)
+        assert denied.status_code == 403 and denied.json() == {"error": DENIED}
+        assert len(client.get(base, headers=bearer).json()["items"]) == 1
+        # A Bud switches the workspace tool off for itself, then back on.
+        tool = "/api/workspaces/" + workspace + "/buds/" + dot["id"] + "/tools/figma"
+        assert client.put(tool, json={"off": True}).status_code == 403
+        switched = client.put(tool, json={"off": True}, headers=bearer)
+        assert switched.status_code == 200 and switched.json() == {
+            "provider": "figma",
+            "off": True,
+        }
+        assert app.state.dots.connections.workspace.off(workspace, dot["id"]) == {"figma"}
+        assert client.put(tool, json={"off": False}, headers=bearer).status_code == 200
+        assert app.state.dots.connections.workspace.off(workspace, dot["id"]) == set()
+        unknown = "/api/workspaces/" + workspace + "/buds/" + dot["id"] + "/tools/nothing"
+        assert client.put(unknown, json={"off": True}, headers=bearer).status_code == 403
+        # An admin may disconnect another member's connection.
+        as_member(app, "admin-c", admin=True)
+        [admin_view] = client.get(base, headers=bearer).json()["items"]
+        assert admin_view["connected_by_me"] is False and admin_view["can_disconnect"] is True
+        removed = client.delete(base + "/" + connection, headers=bearer)
+        assert removed.status_code == 200 and removed.json()["disconnected"] is True
+        assert client.get(base, headers=bearer).json()["items"] == []
+        # Cookie sessions need the CSRF proof on every change.
+        app.state.store.session("cookie", {"access_token": "web-session", "csrf": "proof"})
+        client.cookies.set("aedrova_session", "cookie")
+        assert client.post(base, json=body).status_code == 403
+        assert client.post(base, json=body, headers={"x-csrf-token": "proof"}).status_code == 200
+        # Outsiders see nothing.
+        app.state.identity.require.side_effect = Denied("No membership")
+        assert client.get(base, headers=bearer).status_code == 403
