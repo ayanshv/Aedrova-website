@@ -24,8 +24,6 @@ RESOURCES = {
     "figma": "fileKey123",
     "notion": "11111111-1111-1111-1111-111111111111",
     "stripe": "acct_Test123",
-    "instagram": "123456789",
-    "tiktok": "actor_test_123",
     "vercel": "prj_Project123",
     "search": "startup competitor research",
 }

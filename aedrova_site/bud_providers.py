@@ -9,6 +9,8 @@ import httpx
 
 from aedrova_site.store import Denied
 
+RETIRED = frozenset({"instagram", "tiktok"})
+
 CATALOG = {
     "buffer": (
         "Buffer",
@@ -56,20 +58,6 @@ CATALOG = {
         "Account balance; no customer personal data",
         "acct_ account ID",
         {"balance": "Available and pending balance"},
-    ),
-    "instagram": (
-        "Instagram",
-        "Marketing",
-        "Professional account profile and recent posts",
-        "Instagram user ID",
-        {"profile": "Profile", "posts": "Recent posts"},
-    ),
-    "tiktok": (
-        "TikTok",
-        "Marketing",
-        "Authorized profile and recent public videos",
-        "TikTok open_id",
-        {"profile": "Profile", "videos": "Recent videos"},
     ),
     "search": (
         "Web search",
@@ -127,8 +115,6 @@ def validate_resource(provider, value):
         "supabase": r"[a-z]{20}",
         "figma": r"[A-Za-z0-9_-]{5,100}",
         "stripe": r"acct_[A-Za-z0-9]{5,100}",
-        "instagram": r"[0-9]{5,40}",
-        "tiktok": r"[A-Za-z0-9_-]{5,150}",
         "vercel": r"prj_[A-Za-z0-9]{5,100}",
     }
     if not re.fullmatch(patterns[provider], value) or ".." in value:
@@ -284,62 +270,6 @@ class ReadProvider:
             }
             source = "https://dashboard.stripe.com/balance"
             coverage = "Balance in minor currency units; not revenue, profit or accounting advice"
-        elif self.key == "instagram":
-            fields = (
-                ("id,user_id,username,media_count" if oauth else "id,username,media_count")
-                if tool == "profile"
-                else "id,caption,media_type,permalink,timestamp"
-            )
-            path = resource if tool == "profile" else resource + "/media"
-            row = get(
-                "https://graph.instagram.com/v25.0/"
-                + path
-                + "?"
-                + urlencode({"fields": fields, "limit": 10})
-            )
-            if (
-                tool == "profile"
-                and str((row.get("user_id") or row.get("id")) if oauth else row.get("id"))
-                != resource
-            ):
-                raise Denied("Instagram returned a different account.")
-            records = (
-                {k: row.get(k) for k in ("id", "username", "media_count")}
-                if tool == "profile"
-                else [
-                    {
-                        k: str(r.get(k, ""))[:1500]
-                        for k in ("id", "caption", "media_type", "permalink", "timestamp")
-                    }
-                    for r in row.get("data", [])[:10]
-                ]
-            )
-            source = "https://www.instagram.com/"
-            coverage = "Professional account only; up to 10 posts; no posting or messaging"
-        elif self.key == "tiktok":
-            profile = get("https://open.tiktokapis.com/v2/user/info/?fields=open_id,display_name")
-            if profile.get("error", {}).get("code") != "ok":
-                raise Denied("Needs authorization")
-            user = profile.get("data", {}).get("user", {})
-            if user.get("open_id") != resource:
-                raise Denied("TikTok returned a different account.")
-            records = {k: user.get(k) for k in ("open_id", "display_name")}
-            if tool == "videos":
-                row = get(
-                    "https://open.tiktokapis.com/v2/video/list/?fields=id,title,create_time,share_url",
-                    body={"max_count": 10},
-                )
-                if row.get("error", {}).get("code") != "ok":
-                    raise Denied("Permission issue")
-                records = [
-                    {
-                        k: str(r.get(k, ""))[:1500]
-                        for k in ("id", "title", "create_time", "share_url")
-                    }
-                    for r in row.get("data", {}).get("videos", [])[:10]
-                ]
-            source = "https://www.tiktok.com/"
-            coverage = "Up to 10 public videos; no posting or direct messages"
         elif self.key == "search":
             row = get(
                 "https://api.search.brave.com/res/v1/web/search?"

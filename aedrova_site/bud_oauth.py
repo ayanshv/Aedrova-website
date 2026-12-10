@@ -30,20 +30,10 @@ PROVIDERS = {
         "https://api.stripe.com/v1/oauth/token",
         "",
     ),
-    "instagram": (
-        "https://www.instagram.com/oauth/authorize",
-        "https://api.instagram.com/oauth/access_token",
-        REQUESTED["instagram"],
-    ),
     "vercel": (
         "https://vercel.com/integrations/",
         "https://api.vercel.com/v2/oauth/access_token",
         "",
-    ),
-    "tiktok": (
-        "https://www.tiktok.com/v2/auth/authorize/",
-        "https://open.tiktokapis.com/v2/oauth/token/",
-        REQUESTED["tiktok"],
     ),
     "github": (
         "https://github.com/login/oauth/authorize",
@@ -116,9 +106,7 @@ class BudOAuth:
             return "The Aedrova owner must register its Vercel integration first."
         if provider in {
             "supabase",
-            "tiktok",
             "stripe",
-            "instagram",
             "vercel",
             "buffer",
         } and not self.config.origin.startswith("https://"):
@@ -148,15 +136,7 @@ class BudOAuth:
         hint = self.setup_hint(provider)
         if hint:
             raise Denied(hint)
-        if provider == "tiktok" and not resource.strip():
-            resource = "me"
-        resource = (
-            ""
-            if not resource.strip()
-            else "me"
-            if provider == "tiktok" and resource.strip() == "me"
-            else validate_resource(provider, resource)
-        )
+        resource = "" if not resource.strip() else validate_resource(provider, resource)
         if not 1 <= hours <= 2160:
             raise Denied("Choose an access lifetime from 1 hour to 90 days.")
         state = secrets.token_urlsafe(32)
@@ -250,13 +230,9 @@ class BudOAuth:
             parts = urlsplit(self.config.stripe_bud_authorize_url)
             params = {**dict(parse_qsl(parts.query)), **params}
             target = urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
-        if provider == "instagram":
-            params.update(enable_fb_login="0", force_authentication="1")
-        if provider == "tiktok":
-            params["client_key"] = params.pop("client_id")
         if scope:
             params["scope"] = scope
-        if provider not in {"notion", "stripe", "instagram", "vercel"}:
+        if provider not in {"notion", "stripe", "vercel"}:
             params.update(
                 code_challenge=base64.urlsafe_b64encode(
                     hashlib.sha256(payload["verifier"].encode()).digest()
@@ -282,7 +258,7 @@ class BudOAuth:
                 )
             finally:
                 adapter.close()
-        if provider in {"stripe", "instagram", "vercel"}:
+        if provider in {"stripe", "vercel"}:
             from aedrova_site.bud_account_oauth import exchange
 
             return exchange(self, provider, code=code, refresh=refresh)
@@ -294,7 +270,7 @@ class BudOAuth:
             body["refresh_token"] = refresh
         else:
             body.update(code=code, redirect_uri=self.redirect(provider))
-            if provider not in {"notion", "stripe", "instagram", "vercel"}:
+            if provider not in {"notion", "stripe", "vercel"}:
                 body["code_verifier"] = verifier
         token_url = PROVIDERS[provider][1]
         if provider == "figma" and refresh:
@@ -304,9 +280,6 @@ class BudOAuth:
         kwargs = {"auth": (client_id, client_secret)}
         if provider == "github":
             body.update(client_id=client_id, client_secret=client_secret)
-            kwargs = {}
-        if provider == "tiktok":
-            body.update(client_key=client_id, client_secret=client_secret)
             kwargs = {}
         if provider == "notion":
             kwargs["json"] = body
@@ -345,10 +318,9 @@ class BudOAuth:
                 raise Denied("Unsupported authorization response.")
 
             scope = result.get("scope")
-            if scope and provider in {"figma", "supabase", "tiktok"}:
+            if scope and provider in {"figma", "supabase"}:
                 scopes = set(scope.replace(",", " ").split() if isinstance(scope, str) else scope)
                 allowed = {
-                    "tiktok": {"user.info.basic", "video.list"},
                     # Reading the design, plus posting and reading back Bud comments.
                     "figma": {"file_content:read", "file_comments:read", "file_comments:write"},
                     "supabase": {"projects:read"},
@@ -358,11 +330,6 @@ class BudOAuth:
                         "This OAuth app requests excessive permissions. Ask the owner "
                         "to configure only the scopes Aedrova requests."
                     )
-            if provider == "tiktok":
-                scopes = set(str(scope or "").replace(",", " ").split())
-                if not {"user.info.basic", "video.list"} <= scopes:
-                    raise Denied("Authorize profile and public video access to connect TikTok.")
-                validate_resource(provider, str(result.get("open_id", "")))
             seconds = result.get("expires_in", 28800 if provider == "github" else 3600)
             if type(seconds) is not int or not 1 <= seconds <= 31536000:
                 raise Denied("Unsupported authorization expiry.")
@@ -378,7 +345,7 @@ class BudOAuth:
             if WRITE_SCOPE in grantable_scopes(self.config, provider):
                 granted.add(WRITE_SCOPE)
             return {
-                "actor": str(result.get("open_id", "")) if provider == "tiktok" else "",
+                "actor": "",
                 "kind": "oauth",
                 "access": access,
                 "refresh": refresh_token,
@@ -406,11 +373,11 @@ class BudOAuth:
                 raise Denied("Missing authorization code. Connect your tool again.")
             token = self.token(provider, code=code, verifier=payload["verifier"])
             resource = payload["resource"]
-            if provider in {"stripe", "instagram"}:
+            if provider == "stripe":
                 if resource and resource != token["actor"]:
                     raise Denied("The provider authorized a different account.")
                 resource = token["actor"]
-            if not resource and provider != "tiktok":
+            if not resource:
                 payload["token"] = token
                 payload["choices"] = resources(
                     provider,
@@ -425,11 +392,6 @@ class BudOAuth:
                     payload.pop("verifier", None)
                     status = "choose_resource"
                     return {"status": status}
-            if provider == "tiktok":
-                actor = token["actor"]
-                if resource != "me" and resource != actor:
-                    raise Denied("TikTok authorized a different account.")
-                resource = actor
             result = self.connections.connect(
                 payload["session"],
                 payload["dot"]["workspace_id"],

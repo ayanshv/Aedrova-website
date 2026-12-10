@@ -603,7 +603,7 @@ def test_the_headline_carries_real_tool_icons_and_says_what_is_planned(site):
     page = html(site)
 
     names = re.search(r'<h1 id="hero-heading" data-tools="([a-z,]+)"', page)[1].split(",")
-    assert len(names) == len(set(names)) == 16
+    assert len(names) == len(set(names)) == 14
     for name in names:
         tile = site.get(f"/static/tools/{name}.svg")
         assert tile.status_code == 200 and "<script" not in tile.text, name

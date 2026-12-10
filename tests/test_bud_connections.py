@@ -177,16 +177,6 @@ def test_provider_failures_do_not_leak_secrets_or_follow_redirect(status):
             },
             "balance",
         ),
-        ("instagram", "123456789", {"id": "123456789", "username": "brand"}, "profile"),
-        (
-            "tiktok",
-            "openid123",
-            {
-                "data": {"user": {"open_id": "openid123", "display_name": "Brand"}},
-                "error": {"code": "ok"},
-            },
-            "profile",
-        ),
         (
             "search",
             "AI workspaces",

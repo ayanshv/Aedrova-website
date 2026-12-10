@@ -62,6 +62,7 @@ class BudConnections:
                     "ON bud_connections(workspace,dot,user_id)"
                 )
             )
+            db.execute(text("DELETE FROM bud_connections WHERE provider IN ('instagram','tiktok')"))
 
     def close(self):
         self.research.client.close()
@@ -314,10 +315,7 @@ class BudConnections:
             if not envelope["refresh"]:
                 raise Denied("Needs authorization")
             refreshed = self.oauth.token(grant["provider"], refresh=envelope["refresh"])
-            if (
-                grant["provider"] in {"tiktok", "stripe", "instagram"}
-                and refreshed.get("actor") != grant["resource"]
-            ):
+            if grant["provider"] == "stripe" and refreshed.get("actor") != grant["resource"]:
                 raise Denied("Needs authorization")
             encoded = self.store.cipher.encrypt(json.dumps(refreshed).encode()).decode()
             result = db.execute(

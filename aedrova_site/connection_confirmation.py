@@ -18,8 +18,6 @@ COPY = {
     "figma": "can now explore the structure and labels in your selected design file.",
     "notion": "can now read the page you shared and its content.",
     "stripe": "can now check your account’s available and pending balance.",
-    "instagram": "can now review your professional profile and recent posts.",
-    "tiktok": "can now review your authorized profile and recent public videos.",
     "search": "can now find web sources for your selected research topic.",
     "vercel": "can now check your project and recent deployments.",
 }

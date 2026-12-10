@@ -14,8 +14,6 @@ WRITE_SCOPE = "aedrova:write"
 SYNTHETIC = frozenset({"github", "notion", "stripe", "vercel"})
 REQUESTED = {
     "buffer": BufferAdapter.SCOPES,
-    "instagram": "instagram_business_basic",
-    "tiktok": "user.info.basic,video.list",
     "github": "offline_access",
     "figma": "file_content:read",
 }

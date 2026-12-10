@@ -63,8 +63,6 @@ class Config:
     figma_bud_client_id: str = ""
     figma_bud_client_secret: str = field(default="", repr=False)
     figma_bud_writes: bool = False
-    tiktok_bud_client_id: str = ""
-    tiktok_bud_client_secret: str = field(default="", repr=False)
     buffer_bud_client_id: str = ""
     buffer_bud_client_secret: str = field(default="", repr=False)
     buffer_bud_writes: bool = False
@@ -78,8 +76,6 @@ class Config:
     stripe_bud_client_secret: str = field(default="", repr=False)
     stripe_bud_authorize_url: str = "https://marketplace.stripe.com/oauth/v2/authorize"
     stripe_bud_writes: bool = False
-    instagram_bud_client_id: str = ""
-    instagram_bud_client_secret: str = field(default="", repr=False)
     vercel_bud_client_id: str = ""
     vercel_bud_client_secret: str = field(default="", repr=False)
     vercel_bud_slug: str = ""
@@ -276,7 +272,7 @@ class Config:
             raise ValueError("Dots require a persistent server encryption key.")
         if bool(self.github_dot_client_id) != bool(self.github_dot_client_secret):
             raise ValueError("Configure both GitHub Dot OAuth credentials server-side.")
-        for provider in ("figma", "notion", "supabase", "tiktok", "stripe", "instagram", "vercel"):
+        for provider in ("figma", "notion", "supabase", "stripe", "vercel"):
             if bool(getattr(self, provider + "_bud_client_id")) != bool(
                 getattr(self, provider + "_bud_client_secret")
             ):
