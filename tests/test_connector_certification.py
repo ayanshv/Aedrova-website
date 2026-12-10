@@ -35,6 +35,8 @@ RESOURCES = {
 )
 def test_every_catalog_grant_is_workspace_shared_reconnectable_and_revocable(connections, provider):
     service, dot, owner = connections
+    # A Bud whose role can use the provider: the first role it lists.
+    dot["role"] = next(iter(META[provider].roles)).title() + " · Certification"
     reader = service.providers[provider]
     reader.execute = MagicMock(return_value={"records": [], "untrusted": True})
     args = (

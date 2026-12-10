@@ -475,6 +475,7 @@ def test_every_provider_uses_shared_confirmation_and_escapes_bud_name(provider):
 
 def test_supabase_http_callback_is_blocked_before_creating_authorization(system):
     oauth, dot, _, seen = system
+    oauth.config.supabase_mcp = True
     assert not oauth.available("supabase")
     with pytest.raises(Denied, match="HTTPS callback"):
         oauth.start("session", dot["workspace_id"], dot["id"], "supabase", "a" * 20, 24)
