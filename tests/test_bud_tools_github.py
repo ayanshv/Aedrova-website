@@ -5,6 +5,7 @@ import pytest
 from test_bud_write_tools import GH_MARKER, KEY, REPO, Recorder, body, tool
 
 from aedrova_site.bud_tools import validate
+from aedrova_site.bud_tools.http import Uncertain
 from aedrova_site.bud_tools.registry import WRITE_FLAGS, offered
 from aedrova_site.config import Config
 from aedrova_site.store import Denied
@@ -83,6 +84,7 @@ def test_list_pull_requests_returns_at_most_30_by_state():
         "author": "octo",
         "base": "main",
         "head": "feature",
+        "head_sha": SHA,
         "url": "https://github.com/owner/repo/pull/12",
         "updated": "2026-12-10T09:00:00Z",
     }
@@ -126,6 +128,7 @@ def test_read_pull_request_summarises_checks_files_and_caps_the_body():
     assert result["state"] == "open" and result["merged"] is False
     assert result["author"] == "octo"
     assert (result["base"], result["head"]) == ("main", "feature")
+    assert result["head_sha"] == SHA
     assert result["mergeable_state"] == "clean"
     assert result["checks"] == {"total": 3, "passed": 1, "failed": 1, "pending": 1}
     assert len(result["files"]) == 100
@@ -322,7 +325,7 @@ def test_merge_pull_request_is_consequential_and_passes_the_head_sha():
             ("PUT", PULLS + "/12/merge"): {"sha": "b" * 40, "merged": True, "message": "ok"},
         }
     )
-    clean = validate(merge, {"number": 12, "method": "squash"})
+    clean = validate(merge, {"number": 12, "method": "squash", "sha": SHA})
     with recorder.client() as client:
         result = merge.run(client, "t", REPO, clean, KEY)
     put = recorder.seen[1]
@@ -344,7 +347,7 @@ def test_merge_pull_request_is_consequential_and_passes_the_head_sha():
 def test_merge_already_merged_returns_the_result_without_merging_again():
     merge = tool("github.merge_pull_request")
     recorder = Recorder({("GET", PULLS + "/12"): pull(state="closed", merged=True)})
-    clean = {"number": 12, "method": "merge"}
+    clean = {"number": 12, "method": "merge", "sha": SHA}
     expected = {
         "number": 12,
         "merged": True,
@@ -365,8 +368,11 @@ def test_merge_closed_without_merging_is_refused():
     recorder = Recorder({("GET", PULLS + "/12"): pull(state="closed")})
     with recorder.client() as client:
         with pytest.raises(Denied) as raised:
-            merge.run(client, "t", REPO, {"number": 12, "method": "merge"}, KEY)
-        assert merge.find(client, "t", REPO, KEY, {"number": 12, "method": "merge"}) is None
+            merge.run(client, "t", REPO, {"number": 12, "method": "merge", "sha": SHA}, KEY)
+        assert (
+            merge.find(client, "t", REPO, KEY, {"number": 12, "method": "merge", "sha": SHA})
+            is None
+        )
     assert str(raised.value) == "This pull request is closed without merging."
     assert all(r.method == "GET" for r in recorder.seen)
 
@@ -382,7 +388,7 @@ def test_merge_refusal_names_githubs_reason(status):
         }
     )
     with recorder.client() as client, pytest.raises(Denied) as raised:
-        merge.run(client, "t", REPO, {"number": 12, "method": "merge"}, KEY)
+        merge.run(client, "t", REPO, {"number": 12, "method": "merge", "sha": SHA}, KEY)
     assert str(raised.value) == (
         "GitHub cannot merge this pull request: "
         "Head branch was modified. Review and try the merge again."
@@ -399,7 +405,7 @@ def test_merge_refusal_reason_is_trimmed_to_200_characters():
         }
     )
     with recorder.client() as client, pytest.raises(Denied) as raised:
-        merge.run(client, "t", REPO, {"number": 12, "method": "merge"}, KEY)
+        merge.run(client, "t", REPO, {"number": 12, "method": "merge", "sha": SHA}, KEY)
     assert str(raised.value) == "GitHub cannot merge this pull request: " + "x" * 200 + "."
 
 
@@ -416,6 +422,48 @@ def test_pull_request_write_schemas_are_bounded():
     with pytest.raises(Denied):
         validate(tool("github.request_review"), {"number": 1, "reviewers": ["a"] * 11})
     with pytest.raises(Denied):
-        validate(tool("github.merge_pull_request"), {"number": 1, "method": "fast"})
+        validate(tool("github.merge_pull_request"), {"number": 1, "method": "fast", "sha": SHA})
     with pytest.raises(Denied):
         validate(tool("github.read_pull_request"), {"number": 0})
+
+
+def test_merge_needs_a_well_formed_sha_before_any_request():
+    merge = tool("github.merge_pull_request")
+    assert "sha" in merge.schema["required"]
+    assert merge.schema["properties"]["sha"]["maxLength"] == 40
+    assert "head_sha" in merge.description
+    recorder = Recorder({})
+    with recorder.client() as client:
+        for bad in ("A" * 40, "a" * 39, "g" * 40, None):
+            clean = {"number": 12, "method": "merge"}
+            if bad is not None:
+                clean["sha"] = bad
+            with pytest.raises(Denied) as raised:
+                merge.run(client, "t", REPO, clean, KEY)
+            assert str(raised.value) == (
+                "Read the pull request first, then merge the commit you read."
+            )
+    assert recorder.seen == []
+
+
+def test_merge_refuses_a_pull_request_that_changed_since_it_was_read():
+    merge = tool("github.merge_pull_request")
+    recorder = Recorder({("GET", PULLS + "/12"): pull(head={"ref": "feature", "sha": "d" * 40})})
+    with recorder.client() as client, pytest.raises(Denied) as raised:
+        merge.run(client, "t", REPO, {"number": 12, "method": "merge", "sha": SHA}, KEY)
+    assert str(raised.value) == (
+        "This pull request changed since it was read. Read it again before merging."
+    )
+    assert [r.method for r in recorder.seen] == ["GET"]
+
+
+def test_merge_answer_without_merged_true_is_uncertain():
+    merge = tool("github.merge_pull_request")
+    recorder = Recorder(
+        {
+            ("GET", PULLS + "/12"): pull(),
+            ("PUT", PULLS + "/12/merge"): {"sha": "b" * 40, "message": "queued"},
+        }
+    )
+    with recorder.client() as client, pytest.raises(Uncertain):
+        merge.run(client, "t", REPO, {"number": 12, "method": "merge", "sha": SHA}, KEY)

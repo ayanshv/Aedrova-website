@@ -9,14 +9,17 @@ Labelling and closing set state, so repeating them is harmless and they need no 
 Pull requests are issues to GitHub, so commenting on one reuses the issue-comment path. A
 review request is idempotent: reviewers already requested are a success. A merge first reads
 the pull request: one already merged is reported as merged (never merged twice), one closed
-without merging is refused, and the merge names the head commit the Bud read so GitHub
-refuses a pull request that changed in between. Pull request text and file names are the
+without merging is refused. The model must pass the head commit (``head_sha``) it read with
+``read_pull_request``, which is the commit the approver agreed to merge: a pull request whose
+head moved since then is refused before any merge request, and that commit is sent with the
+merge so GitHub refuses one that moves in the last moment. Pull request text and file names are the
 vendor's data, returned as read results like every other read.
 """
 
+import re
 from urllib.parse import quote
 
-from aedrova_site.bud_tools.http import checked_key, no_marker, send
+from aedrova_site.bud_tools.http import Uncertain, checked_key, no_marker, send
 from aedrova_site.bud_tools.registry import Tool, register
 from aedrova_site.dots import resource as repository
 from aedrova_site.store import Denied
@@ -242,6 +245,9 @@ FILE_LIST = 100
 BODY_LIMIT = 4000
 REASON_LIMIT = 200
 CLOSED_UNMERGED = "This pull request is closed without merging."
+SHA = re.compile(r"[0-9a-f]{40}")
+READ_FIRST = "Read the pull request first, then merge the commit you read."
+CHANGED = "This pull request changed since it was read. Read it again before merging."
 
 
 def _pull(client, token, resource, number):
@@ -263,6 +269,12 @@ def _ref_name(row, side):
     return str(part.get("ref")) if isinstance(part, dict) else None
 
 
+def _head_sha(row):
+    head = row.get("head")
+    sha = head.get("sha") if isinstance(head, dict) else None
+    return sha if isinstance(sha, str) else None
+
+
 def _merged(row):
     return bool(row.get("merged") or row.get("merged_at"))
 
@@ -278,6 +290,7 @@ def _summary(row):
             "author": _login(row),
             "base": _ref_name(row, "base"),
             "head": _ref_name(row, "head"),
+            "head_sha": _head_sha(row),
             "url": str(row["html_url"]),
             "updated": row.get("updated_at"),
         }
@@ -337,12 +350,11 @@ def read_pull_request(client, token, resource, input, key):
         _repo(resource) + "/pulls/" + str(int(input["number"])) + f"/files?per_page={FILE_LIST}",
         missing=PULL_MISSING,
     )
-    head = row.get("head") if isinstance(row.get("head"), dict) else {}
     return {
         **_summary(row),
         "mergeable": row.get("mergeable"),
         "mergeable_state": row.get("mergeable_state"),
-        "checks": _checks(client, token, resource, head.get("sha")),
+        "checks": _checks(client, token, resource, _head_sha(row)),
         "files": [
             {
                 "name": f.get("filename"),
@@ -473,25 +485,28 @@ def _cannot_merge(message):
 
 def merge_pull_request(client, token, resource, input, key):
     checked_key(key)
+    sha = input.get("sha")
+    if not isinstance(sha, str) or not SHA.fullmatch(sha):
+        raise Denied(READ_FIRST)
     row = _pull(client, token, resource, input["number"])
     if _merged(row):
         return _merged_result(row)
     if row.get("state") == "closed":
         raise Denied(CLOSED_UNMERGED)
-    head = row.get("head") if isinstance(row.get("head"), dict) else {}
-    if not isinstance(head.get("sha"), str):
-        raise Denied("Unsupported GitHub response.")
+    if _head_sha(row) != sha:
+        raise Denied(CHANGED)
     answer = _call(
         client,
         token,
         "PUT",
         _repo(resource) + "/pulls/" + str(int(input["number"])) + "/merge",
-        {"merge_method": input["method"], "sha": head["sha"]},
+        {"merge_method": input["method"], "sha": sha},
         missing=PULL_MISSING,
         refused={405: _cannot_merge, 409: _cannot_merge},
     )
     if not isinstance(answer, dict) or answer.get("merged") is not True:
-        raise Denied("Unsupported GitHub response.")
+        # GitHub accepted the request but did not say it merged: the outcome is unknown.
+        raise Uncertain("GitHub did not answer clearly, so the result is unknown.")
     return {**_merged_result(row), "sha": answer.get("sha")}
 
 
@@ -659,9 +674,20 @@ _tool(
 _tool(
     "merge_pull_request",
     "Merge pull request",
-    "Merge a pull request in the connected GitHub repository by merge, squash or rebase.",
-    {"number": PULL, "method": {"type": "string", "enum": ["merge", "squash", "rebase"]}},
-    ["number", "method"],
+    "Merge a pull request in the connected GitHub repository by merge, squash or rebase. "
+    "Read it with read_pull_request first and pass its head_sha as sha; a pull request that "
+    "changed since then is refused.",
+    {
+        "number": PULL,
+        "method": {"type": "string", "enum": ["merge", "squash", "rebase"]},
+        "sha": {
+            "type": "string",
+            "minLength": 40,
+            "maxLength": 40,
+            "description": "head_sha from read_pull_request",
+        },
+    },
+    ["number", "method", "sha"],
     merge_pull_request,
     verify_merged,
     find_merged,
