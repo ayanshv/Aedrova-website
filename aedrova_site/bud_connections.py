@@ -17,9 +17,11 @@ from aedrova_site.bud_providers import (
     RETIRED,
     ReadProvider,
     descriptor,
+    fits,
     is_browser,
     validate_resource,
 )
+from aedrova_site.bud_roles import role_for
 from aedrova_site.bud_tools import actions
 from aedrova_site.bud_tools.mcp.auth import InvalidClient
 from aedrova_site.store import Denied
@@ -140,8 +142,21 @@ class BudConnections:
             "version": r["id"],
         }
 
-    def listing(self, dot, user):
-        return [self.item(r) for r in self.rows(dot, user)]
+    def refusal(self, dot, provider):
+        """Why this Bud may not use the provider's tools, in the registry's words, or None."""
+        name = CATALOG[provider][0] if provider in CATALOG else "This tool"
+        if not fits(provider, role_for(dot.get("role"))):
+            return name + " is not for this Bud."
+        if provider in self.workspace.off(dot["workspace_id"], dot["id"]):
+            return name + " is switched off for this Bud."
+        return None
+
+    def listing(self, dot, user, *, guest=False):
+        """The workspace connections this Bud may use: none for a guest, and only providers
+        that fit the Bud's role and that it has not switched off."""
+        if guest:
+            return []
+        return [self.item(r) for r in self.rows(dot, user) if not self.refusal(dot, r["provider"])]
 
     def workspace_listing(self, session, workspace):
         workspace, user = self.member(session, workspace)
@@ -474,7 +489,7 @@ class BudConnections:
         return {"provider": provider, "off": off}
 
     def execute(self, session, workspace, dot_id, composite, *, run_token=None):
-        dot, user = self.dots.dot(session, workspace, dot_id)
+        dot, user = self.dots.dot(session, workspace, dot_id, guests=False)
         connection_id, _, tool = composite.partition(".")
         try:
             connection_id = str(UUID(connection_id))
@@ -483,6 +498,9 @@ class BudConnections:
         grant = next((r for r in self.rows(dot, user) if r["id"] == connection_id), None)
         if grant and is_browser(grant["provider"]):
             raise Denied("This Bud cannot use the selected tool.")
+        refusal = grant and self.refusal(dot, grant["provider"])
+        if refusal:
+            raise Denied(refusal)
         if not grant or grant["status"] not in {"Connected", "Error"}:
             raise Denied("Needs authorization")
         try:

@@ -356,7 +356,8 @@ class DotService:
     def list(self, token, workspace):
         self.enabled()
         workspace = identifier(workspace)
-        user = self.identity.require(token, workspace)["id"]
+        member = self.identity.require(token, workspace)
+        user, guest = member["id"], member.get("workspace_role") == "guest"
         rows = self.identity.request(
             "/rest/v1/workspace_dots?"
             + urlencode(
@@ -384,7 +385,7 @@ class DotService:
                 permissions=provider.get("permissions", ""),
             )
             if hasattr(self, "connections"):
-                connections = self.connections.listing(row, user)
+                connections = self.connections.listing(row, user, guest=guest)
                 row["connections"] = connections
                 if connections and status != "Connected":
                     row["tools"] = {}

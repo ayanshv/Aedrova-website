@@ -372,7 +372,7 @@ def keyed(monkeypatch):
         "keyed",
         ("Keyed", "Research", "Test lookups", "lookup name", {"lookup": "Lookup", "more": "More"}),
     )
-    monkeypatch.setitem(META, "keyed", Meta("api_key", {"research": True}))
+    monkeypatch.setitem(META, "keyed", Meta("api_key", {"research": True, "builder": False}))
     monkeypatch.setattr(bud_connections, "validate_resource", lambda provider, value: value)
     return "keyed"
 
@@ -606,3 +606,85 @@ def test_app_reads_which_tools_a_bud_switched_off(tmp_path):
         app.state.identity.require.side_effect = guest
         assert client.get(tools, headers=bearer).json() == {"off": ["figma", "notion"]}
         assert client.put(tools + "/figma", json={"off": False}, headers=bearer).status_code == 403
+
+
+def chat_paths(client, workspace, dot, connection):
+    """What the desktop chat path offers this Bud: (/api/dots tools, /api/dots/tools reply)."""
+    bearer = {"authorization": "Bearer fixture"}
+    listed = client.get("/api/dots", params={"workspace": workspace}, headers=bearer)
+    assert listed.status_code == 200
+    [row] = listed.json()["items"]
+    offered = [key for key in row["tools"] if key.startswith(connection)]
+    assert all(c["id"] != connection for c in row.get("connections", []))
+    read = client.post(
+        "/api/dots/tools",
+        json={"workspace": workspace, "calls": [{"dot": dot["id"], "tool": connection + ".design"}]},
+        headers=bearer,
+    )
+    return offered, read
+
+
+def connected_figma(client, app, workspace):
+    as_member(app, "member-a", admin=False)
+    body = {"provider": "figma", "resource": "fileKey123", "credential": "private-fixture-token"}
+    return client.post(
+        "/api/workspaces/" + workspace + "/connections",
+        json=body,
+        headers={"authorization": "Bearer fixture"},
+    ).json()["id"]
+
+
+def test_chat_path_refuses_a_tool_this_bud_switched_off(tmp_path):
+    from fastapi.testclient import TestClient
+
+    app, dot = workspace_app(tmp_path)
+    workspace = dot["workspace_id"]
+    with TestClient(app) as client:
+        connection = connected_figma(client, app, workspace)
+        switch = "/api/workspaces/" + workspace + "/buds/" + dot["id"] + "/tools/figma"
+        client.put(switch, json={"off": True}, headers={"authorization": "Bearer fixture"})
+        app.state.dots.connections.providers["figma"].execute.reset_mock()
+        offered, read = chat_paths(client, workspace, dot, connection)
+        assert offered == []
+        assert read.status_code == 403
+        assert read.json() == {"error": "Figma is switched off for this Bud."}
+        app.state.dots.connections.providers["figma"].execute.assert_not_called()
+
+
+def test_chat_path_refuses_a_tool_outside_the_buds_role(tmp_path):
+    from fastapi.testclient import TestClient
+
+    app, dot = workspace_app(tmp_path)
+    workspace = dot["workspace_id"]
+    with TestClient(app) as client:
+        connection = connected_figma(client, app, workspace)
+        app.state.dots.connections.providers["figma"].execute.reset_mock()
+        finance = {**dot, "role": "Finance · Keeps the books"}
+        app.state.identity.request.return_value = [finance]
+        offered, read = chat_paths(client, workspace, finance, connection)
+        assert offered == []
+        assert read.status_code == 403
+        assert read.json() == {"error": "Figma is not for this Bud."}
+        app.state.dots.connections.providers["figma"].execute.assert_not_called()
+
+
+def test_chat_path_gives_guests_no_workspace_connection(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from aedrova_site.workspace_connections import GUEST
+
+    app, dot = workspace_app(tmp_path)
+    workspace = dot["workspace_id"]
+    with TestClient(app) as client:
+        connection = connected_figma(client, app, workspace)
+        app.state.dots.connections.providers["figma"].execute.reset_mock()
+        app.state.identity.require.side_effect = None
+        app.state.identity.require.return_value = {"id": "guest-g", "workspace_role": "guest"}
+        offered, read = chat_paths(client, workspace, dot, connection)
+        assert offered == []
+        listed = client.get(
+            "/api/dots", params={"workspace": workspace}, headers={"authorization": "Bearer f"}
+        )
+        assert listed.json()["items"][0]["connections"] == []
+        assert read.status_code == 403 and read.json() == {"error": GUEST}
+        app.state.dots.connections.providers["figma"].execute.assert_not_called()
