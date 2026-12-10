@@ -11,6 +11,7 @@ import time
 
 import httpx
 
+from aedrova_site.bud_tools.http import NOT_SENT
 from aedrova_site.store import Denied
 
 PROTOCOL_VERSION = "2025-06-18"
@@ -25,6 +26,11 @@ ACCEPT = "application/json, text/event-stream"
 
 class McpError(Denied):
     """The MCP server refused, failed or answered in a way Aedrova cannot use."""
+
+
+class Unclear(McpError):
+    """The request reached the server but no clear answer came back (a 5xx, a timeout, a
+    dropped or unreadable reply): a change it asked for may have been made."""
 
 
 class McpClient:
@@ -54,8 +60,15 @@ class McpClient:
         return tools
 
     def call(self, name: str, arguments: dict) -> dict:
-        """Run one tool; returns ``{"content", "structured", "is_error"}``."""
-        result = self._request("tools/call", {"name": name, "arguments": arguments})
+        """Run one tool; returns ``{"content", "structured", "is_error"}``.
+
+        Only a failure of the ``tools/call`` request itself is ``Unclear``; one during the
+        handshake means the tool never ran."""
+        try:
+            self._initialize()
+        except Unclear as error:
+            raise McpError(str(error)) from None
+        result = self._send("tools/call", {"name": name, "arguments": arguments})
         content = result.get("content")
         structured = result.get("structuredContent")
         return {
@@ -94,7 +107,7 @@ class McpClient:
             raise McpError(text[:MESSAGE_LIMIT] or "The MCP server returned an error.")
         result = reply.get("result")
         if not isinstance(result, dict):
-            raise McpError("The MCP server sent an unusable answer.")
+            raise Unclear("The MCP server sent an unusable answer.")
         return result
 
     def _headers(self):
@@ -121,6 +134,8 @@ class McpClient:
                     raise McpError("Needs authorization")
                 if status == 429:
                     raise McpError("The MCP server rate limit was reached. Try again later.")
+                if status >= 500:
+                    raise Unclear(f"The MCP server returned an error (HTTP {status}).")
                 if not 200 <= status < 300:
                     raise McpError(f"The MCP server returned an error (HTTP {status}).")
                 session = response.headers.get("mcp-session-id")
@@ -134,18 +149,20 @@ class McpClient:
                 return _from_json(_capped(response, deadline, self._clock), expect)
         except McpError:
             raise
-        except (httpx.HTTPError, ValueError):
+        except NOT_SENT:
             raise McpError("The MCP server is temporarily unavailable. Retry shortly.") from None
+        except (httpx.HTTPError, ValueError):
+            raise Unclear("The MCP server is temporarily unavailable. Retry shortly.") from None
 
 
 def _capped(response, deadline, clock):
     received = 0
     for block in response.iter_bytes():
         if clock() > deadline:
-            raise McpError("The MCP server took too long to answer.")
+            raise Unclear("The MCP server took too long to answer.")
         received += len(block)
         if received > LIMIT:
-            raise McpError("The MCP server returned too much data.")
+            raise Unclear("The MCP server returned too much data.")
         yield block
 
 
@@ -153,7 +170,7 @@ def _from_json(blocks, expect):
     body = b"".join(blocks)
     reply = _match(json.loads(body), expect)
     if reply is None:
-        raise McpError("The MCP server sent an unusable answer.")
+        raise Unclear("The MCP server sent an unusable answer.")
     return reply
 
 
@@ -184,7 +201,7 @@ def _from_stream(blocks, expect):
             data.append(value[1:] if value.startswith(" ") else value)
     reply = _event(data, expect)
     if reply is None:
-        raise McpError("The MCP server ended the stream without an answer.")
+        raise Unclear("The MCP server ended the stream without an answer.")
     return reply
 
 

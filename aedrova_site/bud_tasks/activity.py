@@ -30,6 +30,7 @@ KINDS = (
     "duplicate_avoided",
     "delegated",
     "part_done",
+    "tool_drift",
 )
 DAY = 86400
 ACTOR_KINDS = ("main", "bud", "person")

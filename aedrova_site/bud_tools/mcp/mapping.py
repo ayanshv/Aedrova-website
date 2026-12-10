@@ -1,0 +1,210 @@
+"""Hosted MCP vendor tools: a reviewed mapping per vendor with pinned input-schema hashes.
+
+Only mapped vendor tools are registered. At toolset time each one is offered only when the
+vendor's live tool list still has it with exactly the reviewed input schema (same hash); the
+model then sees that live schema. A missing or changed tool is blocked as drift until a
+maintainer reviews it and updates the pin. Unmapped vendor tools are never kept or shown.
+
+Live tool lists are cached for ten minutes per workspace connection, and the cache entry is
+dropped when the connection's secret changes (a reconnect or a refreshed token). Every tool
+call opens its own MCP session over the caller's HTTP client. Results are untrusted text,
+capped at 12,000 characters.
+"""
+
+import hashlib
+import json
+import threading
+import time
+from collections.abc import Callable
+from dataclasses import dataclass
+
+from aedrova_site.bud_providers import CATALOG
+from aedrova_site.bud_tools.http import Uncertain
+from aedrova_site.bud_tools.mcp.client import McpClient, McpError, Unclear
+from aedrova_site.bud_tools.registry import WRITE_FLAGS, Drift, Tool, register
+from aedrova_site.store import Denied
+
+TTL = 600
+RESULT_LIMIT = 12_000
+CUT = " (cut short)"
+# Placeholder until the live schema replaces it at toolset time; never offered as is.
+PENDING = {"type": "object", "properties": {}, "required": []}
+SHOWN = frozenset({"image", "audio", "resource", "resource_link"})
+
+clock = time.monotonic
+# (workspace, connection id) -> (secret digest, expires at, {vendor tool name: input schema})
+_LIVE: dict[tuple, tuple[str, float, dict]] = {}
+_lock = threading.Lock()
+
+
+@dataclass(frozen=True)
+class McpTool:
+    vendor: str  # the vendor's tool name in tools/list and tools/call
+    name: str  # Aedrova's name; the registry name is provider + "." + name
+    title: str
+    description: str
+    effect: str
+    risk: str
+    schema_hash: str
+    drop_args: tuple[str, ...] = ()  # vendor arguments the model never sees or sets
+
+
+def schema_hash(input_schema: dict) -> str:
+    text = json.dumps(input_schema, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(text.encode()).hexdigest()[:16]
+
+
+def pin(provider: str, client) -> dict[str, str]:
+    """Maintainers: the hash of every tool the vendor offers now, by vendor tool name.
+
+    ``client`` is a signed-in ``McpClient`` for the provider's endpoint."""
+    if provider not in CATALOG:
+        raise ValueError("Unknown provider: " + provider)
+    return {
+        tool["name"]: schema_hash(tool["inputSchema"])
+        for tool in client.list_tools()
+        if isinstance(tool.get("name"), str) and isinstance(tool.get("inputSchema"), dict)
+    }
+
+
+def _endpoint(endpoint, row):
+    return endpoint(row) if callable(endpoint) else endpoint
+
+
+def _digest(secret):
+    return hashlib.sha256(str(secret).encode()).hexdigest()
+
+
+def _fetch(endpoint, wanted, connections, row, client):
+    """Mapped vendor tool name -> live input schema, cached per workspace connection."""
+    key = (row.get("workspace"), row["id"])
+    now = clock()
+    with _lock:
+        entry = _LIVE.get(key)
+    if entry and entry[0] == _digest(row["secret"]) and entry[1] > now:
+        return entry[2]
+    grant, token, _ = connections.access(row)
+    with client() as http:
+        listed = McpClient(_endpoint(endpoint, grant), token, http).list_tools()
+    found = {}
+    for tool in listed:
+        name = tool.get("name")
+        if isinstance(name, str) and name in wanted:
+            # A name listed twice is ambiguous: treat it as changed.
+            found[name] = None if name in found else tool.get("inputSchema")
+    with _lock:
+        _LIVE[key] = (_digest(grant.get("secret", row["secret"])), now + TTL, found)
+    return found
+
+
+class _Live:
+    """The registry's ``live`` check for one mapped tool."""
+
+    def __init__(self, endpoint, wanted, spec):
+        self.endpoint, self.wanted, self.spec = endpoint, wanted, spec
+
+    def __call__(self, connections, row, client, memo):
+        memo_key = ("mcp", row["id"])
+        if memo_key not in memo:
+            try:
+                memo[memo_key] = _fetch(self.endpoint, self.wanted, connections, row, client)
+            except Denied as error:
+                memo[memo_key] = error
+        found = memo[memo_key]
+        if isinstance(found, Denied):
+            raise found
+        schema = found.get(self.spec.vendor)
+        actual = schema_hash(schema) if isinstance(schema, dict) else None
+        if actual != self.spec.schema_hash:
+            raise Drift(self.spec.schema_hash, actual)
+        return _model_schema(schema, self.spec.drop_args)
+
+
+def _model_schema(schema, drop):
+    schema = json.loads(json.dumps(schema))
+    if drop:
+        properties = schema.get("properties")
+        if isinstance(properties, dict):
+            schema["properties"] = {k: v for k, v in properties.items() if k not in drop}
+        required = schema.get("required")
+        if isinstance(required, list):
+            schema["required"] = [k for k in required if k not in drop]
+    return schema
+
+
+class _Run:
+    """Unbound MCP call; ``bind`` returns the five-argument callable every tool shares."""
+
+    def __init__(self, provider, endpoint, spec):
+        self.provider, self.endpoint, self.spec = provider, endpoint, spec
+
+    def __call__(self, client, token, resource, input, key):
+        raise Denied("This tool is not connected to a Bud yet.")
+
+    def bind(self, connections, row, context):
+        spec, provider = self.spec, self.provider
+
+        def run(client, token, resource, input, key):
+            arguments = {k: v for k, v in (input or {}).items() if k not in spec.drop_args}
+            mcp = McpClient(_endpoint(self.endpoint, row), token, client)
+            try:
+                answer = mcp.call(spec.vendor, arguments)
+            except Unclear as error:
+                if spec.effect == "write":
+                    raise Uncertain(
+                        CATALOG[provider][0] + " did not answer clearly, so the result is unknown."
+                    ) from None
+                raise McpError(str(error)) from None
+            return _result(answer)
+
+        return run
+
+
+def _result(answer):
+    parts = []
+    for item in answer["content"]:
+        if not isinstance(item, dict):
+            continue
+        kind = item.get("type")
+        if kind == "text" and isinstance(item.get("text"), str):
+            parts.append(item["text"])
+        else:
+            parts.append("[" + (kind if kind in SHOWN else "content") + " not shown]")
+    if not any(p.strip() for p in parts) and answer["structured"] is not None:
+        parts = [json.dumps(answer["structured"], ensure_ascii=False, default=str)]
+    text = "\n".join(parts)
+    if len(text) > RESULT_LIMIT:
+        text = text[: RESULT_LIMIT - len(CUT)] + CUT
+    return {"content": text, "is_error": answer["is_error"], "untrusted": True}
+
+
+def _verify(client, token, resource, result):
+    return not result["is_error"]
+
+
+def register_vendor(
+    provider: str, endpoint: str | Callable[[dict], str], tools: list[McpTool]
+) -> None:
+    """Register one registry tool per reviewed mapping entry; write tools need a write flag."""
+    if provider not in CATALOG:
+        raise ValueError("Unknown provider: " + provider)
+    if any(spec.effect == "write" for spec in tools) and provider not in WRITE_FLAGS:
+        raise ValueError("MCP write tools need a write flag: " + provider)
+    wanted = frozenset(spec.vendor for spec in tools)
+    for spec in tools:
+        register(
+            Tool(
+                name=provider + "." + spec.name,
+                provider=provider,
+                title=spec.title,
+                description=spec.description,
+                schema=PENDING,
+                effect=spec.effect,
+                risk=spec.risk,
+                scopes=frozenset(),
+                run=_Run(provider, endpoint, spec),
+                verify=_verify,
+                find=None,
+                live=_Live(endpoint, wanted, spec),
+            )
+        )

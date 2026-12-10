@@ -44,6 +44,17 @@ class Tool:
     verify: Callable | None  # verify(client, token, resource, result) -> bool
     find: Callable | None  # find(client, token, resource, key, input=None) -> dict | None
     review: bool = False  # waits on provider app review: always blocked, never offered
+    # live(connections, row, client, memo) -> schema: the model-facing schema checked against
+    # the provider's live definition (hosted MCP); raises Drift or Denied when not usable.
+    live: Callable | None = None
+
+
+class Drift(Exception):
+    """A vendor tool is missing from the live list or its schema hash changed."""
+
+    def __init__(self, expected, actual):
+        super().__init__("changed")
+        self.expected, self.actual = expected, actual
 
 
 _TOOLS: dict[str, Tool] = {}
@@ -240,6 +251,37 @@ def _blocked(tool, reason, fix):
     return {"name": tool.name, "provider": tool.provider, "reason": reason, "fix": fix}
 
 
+def _checked(tool, connections, rows, client, memo):
+    """(usable rows, tool with the live schema, blocked entry) for a tool with ``live``."""
+    name = _name(tool.provider)
+    usable, schema, problem = [], None, None
+    for row in rows:
+        try:
+            schema = tool.live(connections, row, client, memo)
+        except Drift as drift:
+            problem = problem or {
+                **_blocked(tool, "changed by " + name + ", under review", DRIFT_FIX),
+                "drift": {"tool": tool.name, "expected": drift.expected, "actual": drift.actual},
+            }
+            continue
+        except Denied as error:
+            if str(error) == "Needs authorization":
+                entry = _blocked(
+                    tool, "needs authorization", "Reconnect " + name + " in workspace apps"
+                )
+            else:
+                entry = _blocked(tool, "temporarily unavailable", "Try again shortly")
+            problem = problem or entry
+            continue
+        usable.append(row)
+    if not usable:
+        return [], tool, problem
+    return usable, replace(tool, schema=schema), None
+
+
+DRIFT_FIX = "Aedrova will update this tool"
+
+
 def toolset(connections, dot, user, *, session=None, run_token=None):
     """Split every registered tool into available (bound to its grant) or blocked.
 
@@ -253,6 +295,7 @@ def toolset(connections, dot, user, *, session=None, run_token=None):
     config = getattr(getattr(connections, "dots", None), "config", None)
     role = role_for(dot.get("role"))
     off = _switched_off(connections, dot)
+    memo = {}  # live tool lists fetched during this call, by connection
     for tool in _TOOLS.values():
         if not offered(tool, config):
             continue
@@ -304,6 +347,12 @@ def toolset(connections, dot, user, *, session=None, run_token=None):
                 continue
         states = [(_state(tool, row, now), row) for row in candidates]
         usable = [row for state, row in states if state is None]
+        if usable and tool.live is not None:
+            # Offered only when the vendor's live definition still matches the reviewed one.
+            usable, tool, problem = _checked(tool, connections, usable, result.client, memo)
+            if not usable:
+                result.blocked.append(problem)
+                continue
         if usable:
             resources = [row["resource"] for row in usable]
             for row in usable:
@@ -323,13 +372,18 @@ _TYPES = {
     "boolean": lambda v: isinstance(v, bool),
     "object": lambda v: isinstance(v, dict),
     "array": lambda v: isinstance(v, list),
+    "null": lambda v: v is None,
 }
 
 
 def _check(schema, value, path):
     kind = schema.get("type")
-    if kind and not _TYPES[kind](value):
-        raise Denied("Tool input " + path + " must be " + kind + ".")
+    kinds = kind if isinstance(kind, list) else [kind] if kind else []
+    if any(not isinstance(k, str) or k not in _TYPES for k in kinds):
+        raise Denied("Tool input " + path + " has an unsupported type.")
+    if kinds and not any(_TYPES[k](value) for k in kinds):
+        raise Denied("Tool input " + path + " must be " + " or ".join(kinds) + ".")
+    kind = next((k for k in kinds if _TYPES[k](value)), None)
     if "enum" in schema and value not in schema["enum"]:
         raise Denied("Tool input " + path + " is not an allowed value.")
     if "maxLength" in schema and isinstance(value, str) and len(value) > schema["maxLength"]:

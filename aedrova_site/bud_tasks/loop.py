@@ -649,6 +649,7 @@ class _Run:
             self.task["state"] = "planning"
             self._record("task_started", "Started: " + self.task["title"])
         self.toolset = self.deps.toolset(self.deps.connections, self.bud, self.task["assigned_by"])
+        self._record_drift()
         self.browser = self._browser_state()
         self.team = self._team()
         self.assess_function = _assess_function([*self.team, "main"])
@@ -816,6 +817,18 @@ class _Run:
             )
         except Denied:
             LOG.warning("Bud task %s: an activity entry was refused", self.id)
+
+    def _record_drift(self):
+        """Record each vendor tool blocked because it changed, once per task and tool."""
+        for blocked in self.toolset.blocked:
+            drift = blocked.get("drift")
+            if drift:
+                self._record(
+                    "tool_drift",
+                    blocked["name"] + ": " + blocked["reason"],
+                    details=drift,
+                    key=f"{self.id}:tool_drift:{blocked['name']}",
+                )
 
     # ------------------------------------------------------------------ fit
 
