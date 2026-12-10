@@ -7,6 +7,7 @@ import time
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.responses import JSONResponse
 
+from aedrova_site.observability import emit
 from aedrova_site.store import RateLimited
 
 
@@ -29,7 +30,7 @@ def policy(path, method):
 class TrafficLimits:
     def __init__(self, app, store):
         self.app, self.store = app, store
-        self.health_window, self.health_count = -1, 0
+        self.health_windows = {}
 
     async def __call__(self, scope, receive, send):
         if scope["type"] != "http":
@@ -70,13 +71,15 @@ class TrafficLimits:
         address = client[0] if client else "unknown"
         key = "ingress:" + category + ":" + hashlib.sha256(address.encode()).hexdigest()
         try:
-            if path == "/health":
-                window = int(time.monotonic()) // 60
-                if window != self.health_window:
-                    self.health_window, self.health_count = window, 0
-                self.health_count += 1
-                if self.health_count > 1200:
-                    raise RateLimited(60 - int(time.monotonic()) % 60)
+            if path in {"/health", "/health/ready"}:
+                # Probes must not contend on a shared rate-limit row before testing the DB.
+                # Only these two fixed paths use local counters; user routes stay shared.
+                now = int(time.monotonic())
+                window, count = self.health_windows.get(path, (-1, 0))
+                count = count + 1 if window == now // 60 else 1
+                self.health_windows[path] = (now // 60, count)
+                if count > (1200 if path == "/health" else 120):
+                    raise RateLimited(60 - now % 60)
             else:
                 await asyncio.to_thread(self.store.rate_limit, key, limit=maximum, seconds=seconds)
         except RateLimited as error:
@@ -86,7 +89,8 @@ class TrafficLimits:
                 headers={"Retry-After": str(error.retry_after), "Cache-Control": "no-store"},
             )(scope, receive, send)
             return
-        except SQLAlchemyError:
+        except SQLAlchemyError as error:
+            emit("ingress_database_failure", category=type(error).__name__)
             await JSONResponse(
                 {"error": "The service is temporarily unavailable. Retry shortly."},
                 status_code=503,

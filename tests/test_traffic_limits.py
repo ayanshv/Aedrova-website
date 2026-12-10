@@ -71,3 +71,38 @@ def test_malformed_and_control_character_json_is_rejected_without_echo(tmp_path)
             )
             assert result.status_code == 422
             assert "private" not in result.text
+
+
+def test_readiness_checks_database_without_writing_ingress_counter(tmp_path, monkeypatch):
+    from sqlalchemy.exc import OperationalError
+
+    app = create_app(Config(database=f"sqlite:///{tmp_path}/readiness.sqlite"))
+
+    def unavailable(*args, **kwargs):
+        raise OperationalError("private SQL", {}, Exception("offline"))
+
+    monkeypatch.setattr(app.state.store, "rate_limit", unavailable)
+    with TestClient(app) as client:
+        # A working database remains ready even when the ingress write cannot proceed.
+        assert client.get("/health/ready").json() == {"status": "ready"}
+        assert client.get("/api/session").status_code == 503
+        monkeypatch.setattr(app.state.store, "tx", unavailable)
+        # A real database outage is still a readiness failure, never cached healthy.
+        result = client.get("/health/ready")
+        assert result.status_code == 503
+        assert result.json() == {"status": "unavailable"}
+        assert client.get("/health").status_code == 200
+
+
+def test_readiness_local_limit_is_bounded_and_separate_from_liveness(tmp_path, monkeypatch):
+    app = create_app(Config(database=f"sqlite:///{tmp_path}/bounded.sqlite"))
+    monkeypatch.setattr("aedrova_site.traffic_limits.time.monotonic", lambda: 6000)
+    with TestClient(app) as client:
+        for _ in range(120):
+            assert client.get("/health/ready").status_code == 200
+        result = client.get("/health/ready")
+        assert result.status_code == 429 and result.headers["retry-after"] == "60"
+        assert client.get("/health").status_code == 200
+    monkeypatch.setattr("aedrova_site.traffic_limits.time.monotonic", lambda: 6060)
+    with TestClient(app) as client:
+        assert client.get("/health/ready").status_code == 200
