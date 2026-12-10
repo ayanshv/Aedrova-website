@@ -305,3 +305,22 @@ def test_json_rpc_error_text_is_detail_never_the_message(vendor_text):
         assert isinstance(caught.value, VendorError)
         assert str(caught.value) == "The MCP server returned an error."
         assert caught.value.detail == vendor_text
+
+
+def test_one_deadline_covers_a_whole_tool_listing():
+    """Each request is quick alone; together they pass the 20 second listing deadline."""
+    now = [0.0]
+    timeouts = []
+
+    def handler(request):
+        timeouts.append(request.extensions["timeout"]["read"])
+        now[0] += 9
+        return Server(lambda message, request: ok(message, {"tools": []}))(request)
+
+    client = httpx.Client(
+        transport=httpx.MockTransport(handler), timeout=httpx.Timeout(12, connect=5)
+    )
+    mcp = McpClient(ENDPOINT, "t", client, clock=lambda: now[0])
+    with pytest.raises(McpError, match="^The MCP server took too long to answer.$"):
+        mcp.list_tools()
+    assert all(t <= 12 for t in timeouts) and timeouts[-1] <= 20 - 18

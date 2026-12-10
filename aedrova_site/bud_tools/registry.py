@@ -143,6 +143,9 @@ class Toolset:
     blocked: list = field(default_factory=list)
     # (name, home) of browser tools this Bud may open; never functions, never read here.
     browser: list = field(default_factory=list)
+    # True when vendor tool lists were not fetched (``toolset(live=False)``): good for showing
+    # which sources are ready, never for running a vendor tool.
+    unchecked: bool = False
 
     def functions(self):
         seen, result = set(), []
@@ -164,6 +167,8 @@ class Toolset:
     def resolve(self, name, input=None):
         """Return (tool, grant row) for a function call; Denied for anything not offered."""
         matches = [(tool, row) for tool, row in self.available if function_name(tool.name) == name]
+        if self.unchecked:
+            matches = [(tool, row) for tool, row in matches if tool.live is None]
         if not matches:
             raise Denied("This Bud cannot use the selected tool.")
         if len(matches) == 1:
@@ -286,16 +291,20 @@ def _checked(tool, connections, rows, client, memo):
 DRIFT_FIX = "Aedrova will update this tool"
 
 
-def toolset(connections, dot, user, *, session=None, run_token=None):
+def toolset(connections, dot, user, *, session=None, run_token=None, live=True):
     """Split every registered tool into available (bound to its grant) or blocked.
 
     Connections belong to the workspace; a Bud gets a provider's tools only when its role
     fits the provider and it has not switched the provider off. Without a session (the
-    background worker) app-only live research is blocked."""
+    background worker) app-only live research is blocked.
+
+    ``live=False`` never asks a vendor for its tool list: an MCP tool counts as available
+    when its connection is usable. Web requests that only show readiness use it, so a slow
+    vendor cannot hold them up; such a toolset never runs a vendor tool."""
     now = int(time.time())
     rows = sorted(connections.rows(dot, user, prune=False), key=lambda r: r["resource"])
     context = {"session": session, "run_token": run_token}
-    result = Toolset(connections)
+    result = Toolset(connections, unchecked=not live)
     config = getattr(getattr(connections, "dots", None), "config", None)
     role = role_for(dot.get("role"))
     off = _switched_off(connections, dot)
@@ -354,7 +363,7 @@ def toolset(connections, dot, user, *, session=None, run_token=None):
                 continue
         states = [(_state(tool, row, now), row) for row in candidates]
         usable = [row for state, row in states if state is None]
-        if usable and tool.live is not None:
+        if usable and tool.live is not None and live:
             # Offered only when the vendor's live definition still matches the reviewed one.
             usable, tool, problem = _checked(tool, connections, usable, result.client, memo)
             if not usable:

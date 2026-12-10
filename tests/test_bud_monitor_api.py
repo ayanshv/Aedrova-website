@@ -435,3 +435,27 @@ def test_view_says_whose_daily_update_it_is_and_when_it_last_ran(env):
     assert off.json()["monitor"]["mine"] is False
     [member_own] = listing(e, e.member)
     assert member_own["mine"] is True and member_own["last_local_date"] is None
+
+
+def test_view_checks_mcp_sources_by_connection_status_without_asking_the_vendor(env, monkeypatch):
+    from aedrova_site.bud_tools.mcp import client
+
+    e = env
+    e.app.state.config.linear_mcp = True
+    asked = []
+    monkeypatch.setattr(client.McpClient, "list_tools", lambda self: asked.append(1) or [])
+    connect(e, e.owner, provider="linear", resource="workspace")
+    monitor = made(e, sources=[{"provider": "linear", "resource": "workspace"}])
+    assert asked == []
+    assert monitor["sources"][0]["available"] is True
+    with e.app.state.store.tx() as db:
+        db.execute(
+            text(
+                "UPDATE workspace_connections SET status='Needs authorization' "
+                "WHERE provider='linear'"
+            )
+        )
+    [view] = listing(e, e.owner)
+    assert asked == []
+    assert view["sources"][0]["available"] is False
+    assert view["sources"][0]["reason"] == "needs authorization"

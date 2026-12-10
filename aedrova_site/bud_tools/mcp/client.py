@@ -19,6 +19,8 @@ CLIENT_INFO = {"name": "Aedrova", "version": "1.0"}
 LIMIT = 512 * 1024
 # Total seconds one request may take; httpx's read timeout applies per read only.
 DEADLINE = 30
+# Total seconds one tool listing may take, handshake included; it runs inside web requests.
+LIST_DEADLINE = 20
 MESSAGE_LIMIT = 300
 MAX_PAGES = 5
 ACCEPT = "application/json, text/event-stream"
@@ -46,21 +48,26 @@ class McpClient:
         self._version = None
         self._next_id = 0
         self._clock = clock
+        self._until = None  # the end of the current run's total deadline, if one is set
 
     def list_tools(self) -> list[dict]:
         """Every tool the server offers, following ``nextCursor`` for at most five pages."""
         tools = []
         cursor = None
-        for _ in range(MAX_PAGES):
-            params = {"cursor": cursor} if cursor else {}
-            result = self._request("tools/list", params)
-            page = result.get("tools")
-            if not isinstance(page, list):
-                raise McpError("The MCP server sent an unusable tool list.")
-            tools.extend(tool for tool in page if isinstance(tool, dict))
-            cursor = result.get("nextCursor")
-            if not isinstance(cursor, str) or not cursor:
-                break
+        self._until = self._clock() + LIST_DEADLINE  # one deadline for the whole listing
+        try:
+            for _ in range(MAX_PAGES):
+                params = {"cursor": cursor} if cursor else {}
+                result = self._request("tools/list", params)
+                page = result.get("tools")
+                if not isinstance(page, list):
+                    raise McpError("The MCP server sent an unusable tool list.")
+                tools.extend(tool for tool in page if isinstance(tool, dict))
+                cursor = result.get("nextCursor")
+                if not isinstance(cursor, str) or not cursor:
+                    break
+        finally:
+            self._until = None
         return tools
 
     def call(self, name: str, arguments: dict) -> dict:
@@ -128,10 +135,17 @@ class McpClient:
 
     def _post(self, message, expect):
         """POST one JSON-RPC message; returns the matching reply, or ``{}`` for a notification."""
-        deadline = self._clock() + DEADLINE
+        now = self._clock()
+        deadline = now + DEADLINE
+        extra = {}
+        if self._until is not None:
+            deadline = min(deadline, self._until)
+            if now >= deadline:
+                raise Unclear("The MCP server took too long to answer.")
+            extra["timeout"] = _within(self._client.timeout, deadline - now)
         try:
             with self._client.stream(
-                "POST", self._endpoint, headers=self._headers(), json=message
+                "POST", self._endpoint, headers=self._headers(), json=message, **extra
             ) as response:
                 status = response.status_code
                 if status == 401:
@@ -157,6 +171,20 @@ class McpClient:
             raise McpError("The MCP server is temporarily unavailable. Retry shortly.") from None
         except (httpx.HTTPError, ValueError):
             raise Unclear("The MCP server is temporarily unavailable. Retry shortly.") from None
+
+
+def _within(timeout, seconds):
+    """The client's timeouts, none longer than ``seconds``."""
+
+    def cap(value):
+        return seconds if value is None else min(value, seconds)
+
+    return httpx.Timeout(
+        connect=cap(timeout.connect),
+        read=cap(timeout.read),
+        write=cap(timeout.write),
+        pool=cap(timeout.pool),
+    )
 
 
 def _capped(response, deadline, clock):

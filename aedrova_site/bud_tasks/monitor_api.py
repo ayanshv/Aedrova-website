@@ -124,7 +124,10 @@ def install(app, service, store, identity, signed_in, is_admin):
             if key not in self.found:
                 try:
                     bud = service.authority.check(*key)
-                    self.found[key] = service.toolset(connections(), bud, monitor["owner"])
+                    # Readiness only: vendor tool lists are not fetched inside a web request.
+                    self.found[key] = service.toolset(
+                        connections(), bud, monitor["owner"], live=False
+                    )
                 except Denied as error:
                     self.found[key] = ("unavailable", str(error))
                 except Exception:

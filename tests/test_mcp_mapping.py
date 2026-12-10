@@ -675,3 +675,13 @@ def test_vendor_resource_argument_is_kept_with_one_connection(system, vendor):
     run_tool(connections, ts, "acme__find_doc", {"resource": "doc-1"})
     [call] = vendor.methods("tools/call")
     assert call["params"]["arguments"] == {"resource": "doc-1"}
+
+
+def test_readiness_toolset_never_asks_the_vendor_and_never_runs_its_tools(system, vendor):
+    connections, dot, user = system
+    connect(connections, dot, user)
+    ts = toolset(connections, dot, user, live=False)
+    assert not vendor.seen
+    assert "acme.list_issues" in {t.name for t, _ in ts.available}
+    with pytest.raises(Denied, match="cannot use"):
+        ts.resolve("acme__list_issues", {"team": "ENG"})
