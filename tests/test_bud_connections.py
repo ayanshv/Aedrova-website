@@ -46,7 +46,16 @@ def connect(service, dot):
     )
 
 
-def test_multiple_resources_encrypted_and_private_by_user(connections):
+def member(service, user, *, admin):
+    def require(token, workspace, *, billing=False):
+        if billing and not admin:
+            raise Denied("Only an authorized workspace owner or admin can manage billing.")
+        return {"id": user}
+
+    service.dots.identity.require.side_effect = require
+
+
+def test_multiple_resources_encrypted_and_shared_by_workspace(connections):
     service, dot, user = connections
     first = connect(service, dot)
     service.connect(
@@ -63,8 +72,9 @@ def test_multiple_resources_encrypted_and_private_by_user(connections):
     assert "private-fixture-token" not in json.dumps(rows)
     with service.store.tx() as db:
         assert "private-fixture-token" not in str(
-            db.execute(text("SELECT secret FROM bud_connections")).scalars().all()
+            db.execute(text("SELECT secret FROM workspace_connections")).scalars().all()
         )
+        assert db.execute(text("SELECT count(*) FROM bud_connections")).scalar() == 0
     catalog = service.dots.list("session", dot["workspace_id"])
     tool = first["id"] + ".design"
     assert tool in catalog[0]["tools"]
@@ -74,15 +84,47 @@ def test_multiple_resources_encrypted_and_private_by_user(connections):
     )[0]
     assert result["provider"] == "figma" and result["untrusted"]
     assert result["records"]["name"] == "Product"
-    service.dots.identity.require.return_value = {"id": str(uuid4())}
-    assert service.listing(dot, service.dots.identity.require.return_value["id"]) == []
-    with pytest.raises(Denied, match="authorization"):
-        service.execute("other", dot["workspace_id"], dot["id"], tool)
-    with pytest.raises(Denied):
+    other_bud = {**dot, "id": str(uuid4()), "name": "Designer"}
+    assert {r["id"] for r in service.listing(other_bud, user)} == {r["id"] for r in rows}
+    colleague = str(uuid4())
+    member(service, colleague, admin=False)
+    assert len(service.listing(dot, colleague)) == 2
+    assert service.execute("other", dot["workspace_id"], dot["id"], tool)["records"]
+    with pytest.raises(Denied, match="Only the person who connected"):
         service.disconnect("other", dot["workspace_id"], dot["id"], first["id"])
+    assert len(service.listing(dot, colleague)) == 2
+    member(service, colleague, admin=True)
+    assert service.disconnect("other", dot["workspace_id"], dot["id"], first["id"])["disconnected"]
+    assert len(service.listing(dot, user)) == 1
+    elsewhere = {**dot, "workspace_id": str(uuid4())}
+    assert service.listing(elsewhere, user) == []
 
 
-def test_revocation_rotation_expiry_and_version_withhold_evidence(connections):
+def test_reconnect_by_another_member_keeps_one_connection(connections):
+    service, dot, user = connections
+    connect(service, dot)
+    colleague = str(uuid4())
+    member(service, colleague, admin=False)
+    connect(service, dot)
+    rows = service.workspace.rows(dot["workspace_id"])
+    assert len(rows) == 1 and rows[0]["connected_by"] == colleague
+    assert rows[0]["kind"] == "token"
+    assert service.disconnect("other", dot["workspace_id"], dot["id"], rows[0]["id"])[
+        "disconnected"
+    ]
+
+
+def test_workspace_connection_limit(connections):
+    service, dot, user = connections
+    for index in range(100):
+        service.workspace.upsert(
+            dot["workspace_id"], "notion", f"page{index}", user, "token", "x", 2**40, ""
+        )
+    with pytest.raises(Denied, match="This workspace has reached 100 connected tools."):
+        connect(service, dot)
+
+
+def test_revocation_rotation_expiry_and_bud_version(connections):
     service, dot, user = connections
     first = connect(service, dot)
     second = connect(service, dot)
@@ -91,12 +133,11 @@ def test_revocation_rotation_expiry_and_version_withhold_evidence(connections):
     with pytest.raises(Denied):
         service.execute("session", dot["workspace_id"], dot["id"], first["id"] + ".design")
     dot["version"] += 1
-    assert service.listing(dot, user)[0]["status"] == "Needs authorization"
-    with pytest.raises(Denied):
-        service.execute("session", dot["workspace_id"], dot["id"], second["id"] + ".design")
+    assert service.listing(dot, user)[0]["status"] == "Connected"
+    assert service.execute("session", dot["workspace_id"], dot["id"], second["id"] + ".design")
     dot["version"] -= 1
     with service.store.tx() as db:
-        db.execute(text("UPDATE bud_connections SET expires=0"))
+        db.execute(text("UPDATE workspace_connections SET expires=0"))
     assert service.listing(dot, user) == []
 
 

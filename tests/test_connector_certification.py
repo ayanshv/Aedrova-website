@@ -30,9 +30,7 @@ RESOURCES = {
 
 
 @pytest.mark.parametrize("provider", sorted(CATALOG))
-def test_every_catalog_grant_is_private_versioned_reconnectable_and_revocable(
-    connections, provider
-):
+def test_every_catalog_grant_is_workspace_shared_reconnectable_and_revocable(connections, provider):
     service, dot, owner = connections
     reader = service.providers[provider]
     reader.execute = MagicMock(return_value={"records": [], "untrusted": True})
@@ -66,18 +64,30 @@ def test_every_catalog_grant_is_private_versioned_reconnectable_and_revocable(
     with service.store.tx() as db:
         assert (
             "synthetic-private-access"
-            not in db.execute(text("SELECT secret FROM bud_connections")).scalar()
+            not in db.execute(text("SELECT secret FROM workspace_connections")).scalar()
         )
-    service.dots.identity.require.return_value = {"id": str(uuid4())}
-    assert service.listing(dot, service.dots.identity.require.return_value["id"]) == []
-    with pytest.raises(Denied):
-        service.execute("other", dot["workspace_id"], dot["id"], saved["id"] + "." + tool)
-    with pytest.raises(Denied):
+    colleague = str(uuid4())
+
+    def member(token, workspace, *, billing=False):
+        if billing:
+            raise Denied("Only an authorized workspace owner or admin can manage billing.")
+        return {"id": colleague}
+
+    # Another member shares the workspace connection but cannot disconnect it.
+    service.dots.identity.require.side_effect = member
+    assert len(service.listing(dot, colleague)) == 1
+    assert service.execute("other", dot["workspace_id"], dot["id"], saved["id"] + "." + tool)
+    with pytest.raises(Denied, match="Only the person who connected"):
         service.disconnect("other", dot["workspace_id"], dot["id"], saved["id"])
-    service.dots.identity.require.return_value = {"id": owner}
-    dot["version"] += 1
+    # Someone outside the workspace gets nothing.
+    service.dots.identity.require.side_effect = Denied("No membership")
     with pytest.raises(Denied):
-        service.execute("session", dot["workspace_id"], dot["id"], saved["id"] + "." + tool)
+        service.execute("outsider", dot["workspace_id"], dot["id"], saved["id"] + "." + tool)
+    service.dots.identity.require.side_effect = None
+    service.dots.identity.require.return_value = {"id": owner}
+    # Changed Bud settings keep the workspace connection.
+    dot["version"] += 1
+    assert service.execute("session", dot["workspace_id"], dot["id"], saved["id"] + "." + tool)
     dot["version"] -= 1
     replacement = service.connect(*args, **oauth)
     assert replacement["id"] != saved["id"] and len(service.listing(dot, owner)) == 1
@@ -88,6 +98,6 @@ def test_every_catalog_grant_is_private_versioned_reconnectable_and_revocable(
         service.execute("session", dot["workspace_id"], dot["id"], replacement["id"] + "." + tool)
     expiring = service.connect(*args, **oauth)
     with service.store.tx() as db:
-        db.execute(text("UPDATE bud_connections SET expires=0"))
+        db.execute(text("UPDATE workspace_connections SET expires=0"))
     with pytest.raises(Denied):
         service.execute("session", dot["workspace_id"], dot["id"], expiring["id"] + "." + tool)

@@ -663,17 +663,12 @@ class DotService:
                 text("DELETE FROM dot_evidence_cache WHERE dot=:d AND workspace=:w"),
                 {"d": dot_id, "w": workspace},
             )
-        token_connections = False
+        # Connections belong to the workspace and outlive a removed Bud; only its own
+        # tool switches go with it.
         if hasattr(self, "connections"):
             with self.store.tx() as db:
-                token_connections = bool(
-                    db.execute(
-                        text("SELECT count(*) FROM bud_connections WHERE dot=:d AND workspace=:w"),
-                        {"d": dot_id, "w": workspace},
-                    ).scalar()
-                )
                 db.execute(
-                    text("DELETE FROM bud_connections WHERE dot=:d AND workspace=:w"),
+                    text("DELETE FROM bud_tool_off WHERE dot=:d AND workspace=:w"),
                     {"d": dot_id, "w": workspace},
                 )
         if hasattr(self, "connections") and hasattr(self.connections, "social"):
@@ -685,7 +680,7 @@ class DotService:
                 db.execute(
                     text(
                         "DELETE FROM social_channels WHERE connection NOT IN "
-                        "(SELECT id FROM bud_connections)"
+                        "(SELECT id FROM workspace_connections)"
                     )
                 )
         revoked = all(
@@ -696,7 +691,6 @@ class DotService:
                 for secret in grants
             ]
         )
-        revoked = revoked and not token_connections
         self.audit(dot, user, "removed" if revoked else "removed_revoke_pending")
         return {"removed": True, "provider_revoked": revoked}
 

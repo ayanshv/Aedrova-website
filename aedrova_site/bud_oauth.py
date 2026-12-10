@@ -401,7 +401,6 @@ class BudOAuth:
                 token["access"],
                 payload["hours"],
                 oauth=token,
-                expected_version=payload["dot"]["version"],
             )
             connection_id, status = result["id"], "connected"
             return result
@@ -432,9 +431,7 @@ class BudOAuth:
                 "requires_link": payload["provider"] not in PICKERS,
             }
         if status == "connected" and not any(
-            grant["id"] == row["connection_id"]
-            and grant["dot_version"] == dot["version"]
-            and grant["status"] == "Connected"
+            grant["id"] == row["connection_id"] and grant["status"] == "Connected"
             for grant in self.connections.rows(dot, user)
         ):
             status = "failed"
@@ -465,7 +462,6 @@ class BudOAuth:
                 token["access"],
                 payload["hours"],
                 oauth=token,
-                expected_version=payload["dot"]["version"],
             )
             status, connection_id = "connected", result["id"]
             return result

@@ -1,17 +1,26 @@
-"""Multiple private, revocable resource grants for a shared Bud identity."""
+"""Revocable resource grants shared by every Bud in a workspace.
+
+``bud_connections`` holds the old per-Bud grants; it is kept only as the migration source."""
 
 import hashlib
 import json
 import time
-from uuid import UUID, uuid4
+from uuid import UUID
 
 from fastapi import Request
 from pydantic import BaseModel, Field, SecretStr
-from sqlalchemy import inspect, text
+from sqlalchemy import bindparam, inspect, text
 
-from aedrova_site.bud_providers import CATALOG, ReadProvider, descriptor, validate_resource
+from aedrova_site.bud_providers import (
+    CATALOG,
+    RETIRED,
+    ReadProvider,
+    descriptor,
+    validate_resource,
+)
 from aedrova_site.bud_tools import actions
 from aedrova_site.store import Denied
+from aedrova_site.workspace_connections import WorkspaceConnections
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS bud_connections (
  id TEXT PRIMARY KEY, dot TEXT NOT NULL, workspace TEXT NOT NULL, user_id TEXT NOT NULL,
@@ -62,7 +71,13 @@ class BudConnections:
                     "ON bud_connections(workspace,dot,user_id)"
                 )
             )
-            db.execute(text("DELETE FROM bud_connections WHERE provider IN ('instagram','tiktok')"))
+            db.execute(
+                text("DELETE FROM bud_connections WHERE provider IN :retired").bindparams(
+                    bindparam("retired", expanding=True)
+                ),
+                {"retired": sorted(RETIRED)},
+            )
+        self.workspace = WorkspaceConnections(self.store)
 
     def close(self):
         self.research.client.close()
@@ -75,23 +90,10 @@ class BudConnections:
                 provider.close()
 
     def rows(self, dot, user, *, prune=True):
-        """prune=False keeps expired grants so callers can explain why a tool is blocked."""
-        with self.store.tx() as db:
-            if prune:
-                db.execute(
-                    text("DELETE FROM bud_connections WHERE expires<:t"), {"t": int(time.time())}
-                )
-            rows = (
-                db.execute(
-                    text(
-                        "SELECT * FROM bud_connections WHERE dot=:d AND workspace=:w AND user_id=:u"
-                    ),
-                    {"d": dot["id"], "w": dot["workspace_id"], "u": user},
-                )
-                .mappings()
-                .all()
-            )
-        return [dict(r) for r in rows]
+        """Every connection in the Bud's workspace; callers verify membership first.
+
+        prune=False keeps expired grants so callers can explain why a tool is blocked."""
+        return self.workspace.rows(dot["workspace_id"], prune=prune)
 
     def listing(self, dot, user):
         return [
@@ -101,9 +103,8 @@ class BudConnections:
                 "resource": r["resource"],
                 "expires": r["expires"],
                 "last_sync": r["synced"],
-                "status": r["status"]
-                if r["dot_version"] == dot["version"]
-                else "Needs authorization",
+                "status": r["status"],
+                "kind": r["kind"],
                 "tools": CATALOG[r["provider"]][4],
                 "actions": actions(r, self.dots.config),
                 "version": r["id"],
@@ -122,7 +123,6 @@ class BudConnections:
         hours,
         *,
         oauth=None,
-        expected_version=None,
     ):
         dot, user = self.dots.dot(session, workspace, dot_id)
         dot = dict(dot)
@@ -130,8 +130,6 @@ class BudConnections:
             raise Denied(
                 "Connect Buffer through account sign-in; personal API keys are not accepted."
             )
-        if expected_version is not None and dot["version"] != expected_version:
-            raise Denied("Bud settings changed during authorization. Try again.")
         resource = validate_resource(provider, resource)
         if not 8 <= len(credential) <= 4096 or any(c.isspace() for c in credential):
             raise Denied("Enter a valid access token without spaces.")
@@ -153,50 +151,22 @@ class BudConnections:
                 tool,
                 oauth=oauth if provider in {"vercel", "search"} else bool(oauth),
             )
-        fresh, fresh_user = self.dots.dot(session, workspace, dot_id)
-        if fresh["version"] != dot["version"] or fresh_user != user:
-            raise Denied("Bud settings changed during authorization. Try again.")
-        connection_id = str(uuid4())
-        with self.store.tx() as db:
-            if self.store.engine.dialect.name == "postgresql":
-                lock = int(hashlib.sha256((dot_id + user).encode()).hexdigest()[:15], 16)
-                db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": lock})
-            count = db.execute(
-                text("SELECT count(*) FROM bud_connections WHERE dot=:d AND user_id=:u"),
-                {"d": dot_id, "u": user},
-            ).scalar()
-            existing = db.execute(
-                text(
-                    "SELECT id FROM bud_connections WHERE dot=:d AND user_id=:u "
-                    "AND provider=:p AND resource=:r"
-                ),
-                {"d": dot_id, "u": user, "p": provider, "r": resource},
-            ).scalar()
-            if count >= 12 and not existing:
-                raise Denied("Each Bud supports up to 12 connected resources per account.")
-            db.execute(
-                text(
-                    "INSERT INTO bud_connections(id,dot,workspace,user_id,provider,resource,"
-                    "dot_version,secret,expires,scopes) VALUES(:id,:d,:w,:u,:p,:r,:v,:s,:e,:sc) "
-                    "ON CONFLICT(dot,user_id,provider,resource) DO UPDATE SET "
-                    "id=:id,dot_version=:v,secret=:s,expires=:e,synced=0,status='Connected',"
-                    "scopes=:sc"
-                ),
-                {
-                    "id": connection_id,
-                    "d": dot_id,
-                    "w": workspace,
-                    "u": user,
-                    "p": provider,
-                    "r": resource,
-                    "v": dot["version"],
-                    "s": self.store.cipher.encrypt(
-                        (json.dumps(oauth) if oauth else credential).encode()
-                    ).decode(),
-                    "e": int(time.time()) + hours * 3600,
-                    "sc": " ".join(granted_scopes(oauth)),
-                },
-            )
+        _, fresh_user = self.dots.dot(session, workspace, dot_id)
+        if fresh_user != user:
+            raise Denied("Your workspace access changed during authorization. Try again.")
+        kind = "oauth" if isinstance(oauth, dict) and oauth.get("kind") == "oauth" else "token"
+        connection_id = self.workspace.upsert(
+            workspace,
+            provider,
+            resource,
+            user,
+            kind,
+            self.store.cipher.encrypt(
+                (json.dumps(oauth) if oauth else credential).encode()
+            ).decode(),
+            int(time.time()) + hours * 3600,
+            " ".join(granted_scopes(oauth)),
+        )
         self.dots.audit(dot, user, "connector_authorized:" + provider)
         return {"connected": True, "id": connection_id}
 
@@ -222,7 +192,6 @@ class BudConnections:
                 "workspace": workspace,
                 "user": user,
             },
-            expected_version=dot["version"],
         )
 
     def read(self, provider, access, resource, tool, *, oauth=False):
@@ -294,7 +263,8 @@ class BudConnections:
             suffix = " FOR UPDATE" if self.store.engine.dialect.name == "postgresql" else ""
             current = (
                 db.execute(
-                    text("SELECT * FROM bud_connections WHERE id=:i" + suffix), {"i": grant["id"]}
+                    text("SELECT * FROM workspace_connections WHERE id=:i" + suffix),
+                    {"i": grant["id"]},
                 )
                 .mappings()
                 .first()
@@ -319,7 +289,7 @@ class BudConnections:
                 raise Denied("Needs authorization")
             encoded = self.store.cipher.encrypt(json.dumps(refreshed).encode()).decode()
             result = db.execute(
-                text("UPDATE bud_connections SET secret=:s WHERE id=:i AND secret=:old"),
+                text("UPDATE workspace_connections SET secret=:s WHERE id=:i AND secret=:old"),
                 {"s": encoded, "i": grant["id"], "old": grant["secret"]},
             )
             if result.rowcount != 1:
@@ -329,16 +299,12 @@ class BudConnections:
 
     def disconnect(self, session, workspace, dot_id, connection_id):
         dot, user = self.dots.dot(session, workspace, dot_id)
-        with self.store.tx() as db:
-            result = db.execute(
-                text(
-                    "DELETE FROM bud_connections WHERE id=:id AND dot=:d "
-                    "AND workspace=:w AND user_id=:u"
-                ),
-                {"id": str(UUID(connection_id)), "d": dot_id, "w": workspace, "u": user},
-            )
-        if result.rowcount != 1:
-            raise Denied("This connection is no longer available to your account.")
+        try:
+            self.dots.identity.require(session, workspace, billing=True)
+            is_admin = True
+        except Denied:
+            is_admin = False
+        self.workspace.remove(workspace, str(UUID(connection_id)), user, is_admin=is_admin)
         self.dots.audit(dot, user, "connector_disconnected")
 
         return {"disconnected": True, "provider_revoked": False}
@@ -351,11 +317,7 @@ class BudConnections:
         except ValueError:
             raise Denied("Invalid connector selection.") from None
         grant = next((r for r in self.rows(dot, user) if r["id"] == connection_id), None)
-        if (
-            not grant
-            or grant["dot_version"] != dot["version"]
-            or grant["status"] not in {"Connected", "Error"}
-        ):
+        if not grant or grant["status"] not in {"Connected", "Error"}:
             raise Denied("Needs authorization")
         try:
             grant, secret, oauth = self.access(grant)
@@ -377,10 +339,9 @@ class BudConnections:
             with self.store.tx() as db:
                 db.execute(
                     text(
-                        "UPDATE bud_connections SET status=:s WHERE id=:id AND user_id=:u "
-                        "AND secret=:secret"
+                        "UPDATE workspace_connections SET status=:s WHERE id=:id AND secret=:secret"
                     ),
-                    {"s": state, "id": connection_id, "u": user, "secret": grant["secret"]},
+                    {"s": state, "id": connection_id, "secret": grant["secret"]},
                 )
             self.dots.audit(dot, user, "connector_failed:" + grant["provider"] + ":" + tool)
             raise
@@ -400,11 +361,8 @@ class BudConnections:
         now = int(time.time())
         with self.store.tx() as db:
             db.execute(
-                text(
-                    "UPDATE bud_connections SET synced=:t,status='Connected' "
-                    "WHERE id=:id AND user_id=:u"
-                ),
-                {"t": now, "id": connection_id, "u": user},
+                text("UPDATE workspace_connections SET synced=:t,status='Connected' WHERE id=:id"),
+                {"t": now, "id": connection_id},
             )
         self.dots.audit(dot, user, "connector_read:" + grant["provider"] + ":" + tool)
         return {

@@ -118,12 +118,7 @@ class SocialService:
         grant = next(
             (r for r in self.connections.rows(dot, user) if r["id"] == str(connection)), None
         )
-        if (
-            not grant
-            or grant["provider"] not in self.adapters
-            or grant["dot_version"] != dot["version"]
-            or grant["status"] != "Connected"
-        ):
+        if not grant or grant["provider"] not in self.adapters or grant["status"] != "Connected":
             raise Denied("Reconnect the publishing provider for this account and Bud.")
         grant, token, _ = self.connections.access(grant)
         return grant, token, self.adapters[grant["provider"]]
@@ -201,7 +196,8 @@ class SocialService:
         suffix = " FOR UPDATE" if self.store.engine.dialect.name == "postgresql" else ""
         current = (
             db.execute(
-                text("SELECT * FROM bud_connections WHERE id=:i" + suffix), {"i": grant["id"]}
+                text("SELECT * FROM workspace_connections WHERE id=:i" + suffix),
+                {"i": grant["id"]},
             )
             .mappings()
             .first()

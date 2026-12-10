@@ -26,16 +26,16 @@ def env(task_env):  # noqa: F811
 
 
 def connect(e, user, provider="github", resource=REPO, **overrides):
-    """A current connection for ``user`` to the test Bud, as the connections API stores it."""
+    """A current workspace connection made by ``user``, as the connections API stores it.
+
+    The workspace keeps one connection per resource; a second connect leaves the first."""
     store = e.app.state.store
     values = {
         "id": str(uuid4()),
-        "dot": e.dot,
         "workspace": e.workspace,
         "user_id": user,
         "provider": provider,
         "resource": resource,
-        "dot_version": 3,
         "secret": store.cipher.encrypt(b"token-value").decode(),
         "expires": int(time.time()) + 3600,
         "status": "Connected",
@@ -45,9 +45,10 @@ def connect(e, user, provider="github", resource=REPO, **overrides):
     with store.tx() as db:
         db.execute(
             text(
-                "INSERT INTO bud_connections(id,dot,workspace,user_id,provider,resource,"
-                "dot_version,secret,expires,status,scopes) VALUES(:id,:dot,:workspace,:user_id,"
-                ":provider,:resource,:dot_version,:secret,:expires,:status,:scopes)"
+                "INSERT INTO workspace_connections(id,workspace,provider,resource,"
+                "connected_by,kind,secret,expires,status,scopes) VALUES(:id,:workspace,"
+                ":provider,:resource,:user_id,'token',:secret,:expires,:status,:scopes) "
+                "ON CONFLICT(workspace,provider,resource) DO NOTHING"
             ),
             values,
         )
@@ -133,11 +134,12 @@ def test_create_validates_time_tz_sources(env):
     extra = call(e, "POST", "/api/buds/monitors", e.member, json={**body(e), "owner": e.admin})
     assert extra.status_code == 422
 
-    # Only a source the caller has connected to this Bud right now can be chosen.
+    # Only a source connected in this workspace right now can be chosen.
     other = create(e, e.member, sources=[{"provider": "github", "resource": "someone/else"}])
     assert other.status_code == 422
     assert "Connect GitHub in this Bud's apps" in other.json()["error"]
-    assert create(e, e.admin).status_code == 422  # the admin has no connections of their own
+    # The connection belongs to the workspace, so the admin may use it too.
+    assert create(e, e.admin).status_code == 200
     assert listing(e, e.member) == []
 
     # One daily update per Bud per person.
@@ -148,8 +150,8 @@ def test_create_validates_time_tz_sources(env):
 
     # A source that later lapses is shown as unavailable with its plain fix.
     with e.app.state.store.tx() as db:
-        lapse = text("UPDATE bud_connections SET dot_version=2 WHERE user_id=:u")
-        db.execute(lapse, {"u": e.owner})
+        lapse = text("UPDATE workspace_connections SET status='Needs authorization'")
+        db.execute(lapse)
     [shown] = listing(e, e.owner)
     assert shown["sources"] == [
         {

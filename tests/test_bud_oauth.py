@@ -75,7 +75,7 @@ def test_real_read_required_encrypted_credentials_and_poll_bound_to_account(syst
     )
     assert oauth.status("session", state) == {"status": "connected", "connection": result["id"]}
     with oauth.store.tx() as db:
-        raw = str(db.execute(text("SELECT secret FROM bud_connections")).all())
+        raw = str(db.execute(text("SELECT secret FROM workspace_connections")).all())
         raw += str(db.execute(text("SELECT payload FROM bud_oauth")).all())
         assert "oauth-access-private" not in raw and "oauth-refresh-private" not in raw
     listing = oauth.connections.listing(dot, user)
@@ -85,9 +85,14 @@ def test_real_read_required_encrypted_credentials_and_poll_bound_to_account(syst
     oauth.dots.identity.require.return_value = {"id": str(uuid4())}
     with pytest.raises(Denied):
         oauth.status("other-account", state)
+    # The connection belongs to the workspace, so another member's Bud read uses it.
+    assert oauth.connections.execute(
+        "other-account", dot["workspace_id"], dot["id"], result["id"] + ".design"
+    )
+    oauth.dots.identity.require.side_effect = Denied("No membership")
     with pytest.raises(Denied):
         oauth.connections.execute(
-            "other-account", dot["workspace_id"], dot["id"], result["id"] + ".design"
+            "outsider", dot["workspace_id"], dot["id"], result["id"] + ".design"
         )
 
 
@@ -171,26 +176,26 @@ def test_failed_or_changed_authorization_never_creates_connection(system, cause)
     if cause == "during-read":
 
         def changed(*args, **kwargs):
-            dot["version"] += 1
+            oauth.dots.identity.require.side_effect = Denied("No membership")
             return {"records": []}
 
         oauth.connections.providers["figma"].execute.side_effect = changed
     with pytest.raises(Denied):
         oauth.callback("figma", state, payload["proof"], "code", denied=cause == "cancel")
     with oauth.store.tx() as db:
-        assert db.execute(text("SELECT count(*) FROM bud_connections")).scalar() == 0
+        assert db.execute(text("SELECT count(*) FROM workspace_connections")).scalar() == 0
     assert oauth.state(state)[0]["status"] == "failed"
 
 
 def expire_access(oauth, connection):
     with oauth.store.tx() as db:
         encrypted = db.execute(
-            text("SELECT secret FROM bud_connections WHERE id=:i"), {"i": connection}
+            text("SELECT secret FROM workspace_connections WHERE id=:i"), {"i": connection}
         ).scalar()
         envelope = json.loads(oauth.store.cipher.decrypt(encrypted.encode()))
         envelope["token_expires"] = 1
         db.execute(
-            text("UPDATE bud_connections SET secret=:s WHERE id=:i"),
+            text("UPDATE workspace_connections SET secret=:s WHERE id=:i"),
             dict(
                 i=connection, s=oauth.store.cipher.encrypt(json.dumps(envelope).encode()).decode()
             ),
@@ -421,7 +426,7 @@ def test_expired_grant_does_not_refresh_and_removal_during_read_withholds_eviden
     result, _ = complete(system)
     expire_access(oauth, result["id"])
     with oauth.store.tx() as db:
-        db.execute(text("UPDATE bud_connections SET expires=0"))
+        db.execute(text("UPDATE workspace_connections SET expires=0"))
     before = len(seen)
     with pytest.raises(Denied):
         oauth.connections.execute(

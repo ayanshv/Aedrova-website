@@ -115,7 +115,7 @@ def _state(tool, row, dot, now):
     name = _name(tool.provider)
     if row["expires"] <= now:
         return "expired", "Reconnect " + name + " in this Bud's apps"
-    if row["dot_version"] != dot["version"] or row["status"] not in {"Connected", "Error"}:
+    if row["status"] not in {"Connected", "Error"}:
         return "needs authorization", "Reconnect " + name + " in this Bud's apps"
     if not tool.scopes <= scopes(row):
         return "missing permission", "Reconnect " + name + " to allow actions"

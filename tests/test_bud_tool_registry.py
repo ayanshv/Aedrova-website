@@ -78,7 +78,7 @@ def write_tool(scopes=("file_content:write",)):
 
 def set_scopes(service, value):
     with service.store.tx() as db:
-        db.execute(text("UPDATE bud_connections SET scopes=:s"), {"s": value})
+        db.execute(text("UPDATE workspace_connections SET scopes=:s"), {"s": value})
 
 
 def test_every_catalog_read_is_registered():
@@ -133,17 +133,15 @@ def insert(service, dot, user, provider, resource, scopes=""):
     with service.store.tx() as db:
         db.execute(
             text(
-                "INSERT INTO bud_connections(id,dot,workspace,user_id,provider,resource,"
-                "dot_version,secret,expires,scopes) VALUES(:i,:d,:w,:u,:p,:r,:v,:s,:e,:sc)"
+                "INSERT INTO workspace_connections(id,workspace,provider,resource,"
+                "connected_by,kind,secret,expires,scopes) VALUES(:i,:w,:p,:r,:u,'token',:s,:e,:sc)"
             ),
             {
                 "i": str(uuid4()),
-                "d": dot["id"],
                 "w": dot["workspace_id"],
                 "u": user,
                 "p": provider,
                 "r": resource,
-                "v": dot["version"],
                 "s": service.store.cipher.encrypt(b"private-fixture-token").decode(),
                 "e": int(time.time()) + 3600,
                 "sc": scopes,
@@ -225,7 +223,7 @@ def test_expired_connection_blocks(connections):
     service, dot, user = connections
     connect_figma(service, dot)
     with service.store.tx() as db:
-        db.execute(text("UPDATE bud_connections SET expires=:e"), {"e": int(time.time()) - 5})
+        db.execute(text("UPDATE workspace_connections SET expires=:e"), {"e": int(time.time()) - 5})
     result = toolset(service, dot, user)
     blocked = {b["name"]: b for b in result.blocked}
     assert blocked["figma.read_design"]["reason"] == "expired"
@@ -233,10 +231,15 @@ def test_expired_connection_blocks(connections):
     assert all(tool.provider != "figma" for tool, _ in result.available)
 
 
-def test_changed_bud_settings_block_until_reauthorized(connections):
+def test_changed_bud_settings_keep_the_workspace_connection(connections):
     service, dot, user = connections
     connect_figma(service, dot)
-    dot = {**dot, "version": dot["version"] + 1}
+    changed = {**dot, "version": dot["version"] + 1}
+    assert "figma.read_design" in {
+        tool.name for tool, _ in toolset(service, changed, user).available
+    }
+    with service.store.tx() as db:
+        db.execute(text("UPDATE workspace_connections SET status='Needs authorization'"))
     blocked = {b["name"]: b for b in toolset(service, dot, user).blocked}
     assert blocked["figma.read_design"]["reason"] == "needs authorization"
     assert blocked["figma.read_design"]["fix"] == "Reconnect Figma in this Bud's apps"
@@ -411,16 +414,14 @@ def add_search_grant(service, dot, user, kind):
     with service.store.tx() as db:
         db.execute(
             text(
-                "INSERT INTO bud_connections(id,dot,workspace,user_id,provider,resource,"
-                "dot_version,secret,expires) VALUES(:id,:d,:w,:u,'search','pricing trends',"
-                ":v,:s,:e)"
+                "INSERT INTO workspace_connections(id,workspace,provider,resource,"
+                "connected_by,kind,secret,expires) VALUES(:id,:w,'search','pricing trends',"
+                ":u,'token',:s,:e)"
             ),
             {
                 "id": str(uuid4()),
-                "d": dot["id"],
                 "w": dot["workspace_id"],
                 "u": user,
-                "v": dot["version"],
                 "s": service.store.cipher.encrypt(json.dumps(envelope).encode()).decode(),
                 "e": int(time.time()) + 3600,
             },
