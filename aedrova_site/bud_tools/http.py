@@ -40,13 +40,31 @@ def no_marker(*texts):
         raise Denied("Tool input cannot contain an Aedrova marker.")
 
 
-def send(client, name, method, url, *, headers, body=None, form=None, missing=None):
+def _message(response):
+    """The provider's ``message`` field from a bounded error body, or an empty string."""
+    payload = bytearray()
+    for block in response.iter_bytes():
+        payload.extend(block)
+        if len(payload) > LIMIT:
+            return ""
+    try:
+        message = json.loads(payload).get("message")
+    except (ValueError, AttributeError):
+        return ""
+    return " ".join(message.split()) if isinstance(message, str) else ""
+
+
+def send(client, name, method, url, *, headers, body=None, form=None, missing=None, refused=None):
     """One provider request; returns the decoded JSON body or raises Denied.
 
-    ``body`` is sent as JSON, ``form`` as a URL-encoded form (Stripe)."""
+    ``body`` is sent as JSON, ``form`` as a URL-encoded form (Stripe). ``refused`` maps a
+    status the provider uses for a clear refusal to a function of its error message that
+    returns what the user is told; that answer means nothing changed."""
     try:
         with client.stream(method, url, headers=headers, json=body, data=form) as response:
             status = response.status_code
+            if refused and status in refused:
+                raise Denied(refused[status](_message(response)))
             if status == 429 or (
                 status == 403
                 and (

@@ -1,10 +1,17 @@
-"""GitHub issue actions on the connected repository.
+"""GitHub issue and pull request actions on the connected repository.
 
 The repository comes from the grant ("owner/repository"); the host is fixed. Issue and
 comment bodies end with ``<!-- aedrova:<key> -->`` so a resumed task can find its own earlier
 write. ``find`` lists the repository's newest issues or comments instead of using the search
 API, whose index can lag behind a write by minutes, which is exactly the resume window.
 Labelling and closing set state, so repeating them is harmless and they need no marker.
+
+Pull requests are issues to GitHub, so commenting on one reuses the issue-comment path. A
+review request is idempotent: reviewers already requested are a success. A merge first reads
+the pull request: one already merged is reported as merged (never merged twice), one closed
+without merging is refused, and the merge names the head commit the Bud read so GitHub
+refuses a pull request that changed in between. Pull request text and file names are the
+vendor's data, returned as read results like every other read.
 """
 
 from urllib.parse import quote
@@ -34,7 +41,11 @@ def _headers(token):
     }
 
 
-def _call(client, token, method, path, body=None):
+ISSUE_MISSING = "GitHub could not find that issue in the connected repository."
+PULL_MISSING = "GitHub could not find that pull request in the connected repository."
+
+
+def _call(client, token, method, path, body=None, missing=ISSUE_MISSING, refused=None):
     return send(
         client,
         "GitHub",
@@ -42,7 +53,8 @@ def _call(client, token, method, path, body=None):
         API + path,
         headers=_headers(token),
         body=body,
-        missing="GitHub could not find that issue in the connected repository.",
+        missing=missing,
+        refused=refused,
     )
 
 
@@ -222,6 +234,296 @@ def verify_closed(client, token, resource, result):
     return _issue(client, token, resource, result["issue"]).get("state") == "closed"
 
 
+# ---------------------------------------------------------------- pull requests
+
+PULL = {"type": "integer", "minimum": 1, "maximum": 10**9, "description": "Pull request number"}
+PULL_LIST = 30
+FILE_LIST = 100
+BODY_LIMIT = 4000
+REASON_LIMIT = 200
+CLOSED_UNMERGED = "This pull request is closed without merging."
+
+
+def _pull(client, token, resource, number):
+    row = _call(
+        client, token, "GET", _repo(resource) + "/pulls/" + str(int(number)), missing=PULL_MISSING
+    )
+    if not isinstance(row, dict):
+        raise Denied("Unsupported GitHub response.")
+    return row
+
+
+def _login(row):
+    user = row.get("user")
+    return str(user.get("login")) if isinstance(user, dict) else None
+
+
+def _ref_name(row, side):
+    part = row.get(side)
+    return str(part.get("ref")) if isinstance(part, dict) else None
+
+
+def _merged(row):
+    return bool(row.get("merged") or row.get("merged_at"))
+
+
+def _summary(row):
+    try:
+        return {
+            "number": int(row["number"]),
+            "title": str(row["title"]),
+            "state": str(row["state"]),
+            "merged": _merged(row),
+            "draft": bool(row.get("draft")),
+            "author": _login(row),
+            "base": _ref_name(row, "base"),
+            "head": _ref_name(row, "head"),
+            "url": str(row["html_url"]),
+            "updated": row.get("updated_at"),
+        }
+    except (KeyError, TypeError, ValueError):
+        raise Denied("Unsupported GitHub response.") from None
+
+
+def list_pull_requests(client, token, resource, input, key):
+    state = input.get("state") or "open"
+    rows = _call(
+        client,
+        token,
+        "GET",
+        _repo(resource) + f"/pulls?state={state}&sort=updated&direction=desc&per_page={PULL_LIST}",
+    )
+    if not isinstance(rows, list):
+        raise Denied("Unsupported GitHub response.")
+    return {"pull_requests": [_summary(r) for r in rows[:PULL_LIST] if isinstance(r, dict)]}
+
+
+def _checks(client, token, resource, sha):
+    """Counts of the head commit's check runs, or a note when they cannot be read."""
+    if not isinstance(sha, str) or not sha.isalnum():
+        return "Not available"
+    try:
+        answer = _call(
+            client,
+            token,
+            "GET",
+            _repo(resource) + "/commits/" + sha + "/check-runs?per_page=100",
+        )
+    except Denied:  # the app may lack Checks: Read; the rest of the read still stands
+        return "Not available"
+    runs = answer.get("check_runs") if isinstance(answer, dict) else None
+    if not isinstance(runs, list):
+        return "Not available"
+    counts = {"total": answer.get("total_count", len(runs)), "passed": 0, "failed": 0}
+    counts["pending"] = 0
+    for run in runs:
+        if not isinstance(run, dict):
+            continue
+        if run.get("status") != "completed":
+            counts["pending"] += 1
+        elif run.get("conclusion") in {"success", "neutral", "skipped"}:
+            counts["passed"] += 1
+        else:
+            counts["failed"] += 1
+    return counts
+
+
+def read_pull_request(client, token, resource, input, key):
+    row = _pull(client, token, resource, input["number"])
+    files = _call(
+        client,
+        token,
+        "GET",
+        _repo(resource) + "/pulls/" + str(int(input["number"])) + f"/files?per_page={FILE_LIST}",
+        missing=PULL_MISSING,
+    )
+    head = row.get("head") if isinstance(row.get("head"), dict) else {}
+    return {
+        **_summary(row),
+        "mergeable": row.get("mergeable"),
+        "mergeable_state": row.get("mergeable_state"),
+        "checks": _checks(client, token, resource, head.get("sha")),
+        "files": [
+            {
+                "name": f.get("filename"),
+                "additions": f.get("additions"),
+                "deletions": f.get("deletions"),
+            }
+            for f in (files if isinstance(files, list) else [])[:FILE_LIST]
+            if isinstance(f, dict)
+        ],
+        "body": (row.get("body") or "")[:BODY_LIMIT],
+    }
+
+
+def _pull_result(row, key):
+    try:
+        return {
+            "number": int(row["number"]),
+            "url": str(row["html_url"]),
+            "title": str(row["title"]),
+            "key": key,
+        }
+    except (KeyError, TypeError, ValueError):
+        raise Denied("Unsupported GitHub response.") from None
+
+
+def open_pull_request(client, token, resource, input, key):
+    no_marker(input["title"], input.get("body"))
+    row = _call(
+        client,
+        token,
+        "POST",
+        _repo(resource) + "/pulls",
+        {
+            "title": input["title"],
+            "head": input["head"],
+            "base": input["base"],
+            "body": (input.get("body") or "").rstrip() + "\n\n" + _marker(key),
+            "draft": bool(input.get("draft")),
+        },
+    )
+    return {**_pull_result(row, key), "title": input["title"]}
+
+
+def verify_pull_request(client, token, resource, result):
+    row = _pull(client, token, resource, result["number"])
+    return row.get("title") == result["title"] and _marked(row.get("body"), result["key"])
+
+
+def find_pull_request(client, token, resource, key, input=None):
+    rows = _call(
+        client,
+        token,
+        "GET",
+        _repo(resource) + f"/pulls?state=all&sort=created&direction=desc&per_page={SCAN}",
+    )
+    for row in rows if isinstance(rows, list) else ():
+        if isinstance(row, dict) and _marked(row.get("body"), key):
+            return _pull_result(row, key)
+    return None
+
+
+def comment_pull_request(client, token, resource, input, key):
+    _pull(client, token, resource, input["number"])  # a pull request, never a plain issue
+    return comment(client, token, resource, {"issue": input["number"], "body": input["body"]}, key)
+
+
+def _requested(client, token, resource, number):
+    answer = _call(
+        client,
+        token,
+        "GET",
+        _repo(resource) + "/pulls/" + str(int(number)) + "/requested_reviewers",
+        missing=PULL_MISSING,
+    )
+    users = answer.get("users") if isinstance(answer, dict) else None
+    return {
+        str(u.get("login")).lower()
+        for u in (users if isinstance(users, list) else ())
+        if isinstance(u, dict)
+    }
+
+
+def request_review(client, token, resource, input, key):
+    checked_key(key)
+    number = int(input["number"])
+    already = _requested(client, token, resource, number)
+    missing = [name for name in input["reviewers"] if name.lower() not in already]
+    if missing:
+        _call(
+            client,
+            token,
+            "POST",
+            _repo(resource) + "/pulls/" + str(number) + "/requested_reviewers",
+            {"reviewers": missing},
+            missing=PULL_MISSING,
+        )
+    return {"number": number, "reviewers": list(input["reviewers"])}
+
+
+def verify_review(client, token, resource, result):
+    requested = _requested(client, token, resource, result["number"])
+    return {name.lower() for name in result["reviewers"]} <= requested
+
+
+def find_review(client, token, resource, key, input=None):
+    if not isinstance(input, dict) or not input.get("reviewers"):
+        return None
+    result = {"number": int(input["number"]), "reviewers": list(input["reviewers"])}
+    return result if verify_review(client, token, resource, result) else None
+
+
+def _merged_result(row):
+    try:
+        return {
+            "number": int(row["number"]),
+            "merged": True,
+            "sha": row.get("merge_commit_sha"),
+            "url": str(row["html_url"]),
+        }
+    except (KeyError, TypeError, ValueError):
+        raise Denied("Unsupported GitHub response.") from None
+
+
+def _cannot_merge(message):
+    reason = message.strip()[:REASON_LIMIT].rstrip().rstrip(".").rstrip()
+    return "GitHub cannot merge this pull request: " + (reason or "no reason given") + "."
+
+
+def merge_pull_request(client, token, resource, input, key):
+    checked_key(key)
+    row = _pull(client, token, resource, input["number"])
+    if _merged(row):
+        return _merged_result(row)
+    if row.get("state") == "closed":
+        raise Denied(CLOSED_UNMERGED)
+    head = row.get("head") if isinstance(row.get("head"), dict) else {}
+    if not isinstance(head.get("sha"), str):
+        raise Denied("Unsupported GitHub response.")
+    answer = _call(
+        client,
+        token,
+        "PUT",
+        _repo(resource) + "/pulls/" + str(int(input["number"])) + "/merge",
+        {"merge_method": input["method"], "sha": head["sha"]},
+        missing=PULL_MISSING,
+        refused={405: _cannot_merge, 409: _cannot_merge},
+    )
+    if not isinstance(answer, dict) or answer.get("merged") is not True:
+        raise Denied("Unsupported GitHub response.")
+    return {**_merged_result(row), "sha": answer.get("sha")}
+
+
+def verify_merged(client, token, resource, result):
+    return _merged(_pull(client, token, resource, result["number"]))
+
+
+def find_merged(client, token, resource, key, input=None):
+    if not isinstance(input, dict) or "number" not in input:
+        return None
+    row = _pull(client, token, resource, input["number"])
+    return _merged_result(row) if _merged(row) else None
+
+
+def _read(name, title, description, properties, run):
+    return register(
+        Tool(
+            name="github." + name,
+            provider="github",
+            title=title,
+            description=description,
+            schema={"type": "object", "properties": properties, "required": []},
+            effect="read",
+            risk="low",
+            scopes=frozenset(),
+            run=run,
+            verify=None,
+            find=None,
+        )
+    )
+
+
 def _tool(name, title, description, properties, required, run, verify, find, risk="low"):
     return register(
         Tool(
@@ -283,5 +585,85 @@ _tool(
     close_issue,
     verify_closed,
     None,
+    risk="consequential",
+)
+
+_read(
+    "list_pull_requests",
+    "Pull requests",
+    "List up to 30 pull requests in the connected GitHub repository, newest activity first.",
+    {"state": {"type": "string", "enum": ["open", "closed", "all"]}},
+    list_pull_requests,
+)
+register(
+    Tool(
+        name="github.read_pull_request",
+        provider="github",
+        title="Pull request",
+        description="Read one pull request in the connected GitHub repository: its state, "
+        "branches, checks, changed files and description.",
+        schema={"type": "object", "properties": {"number": PULL}, "required": ["number"]},
+        effect="read",
+        risk="low",
+        scopes=frozenset(),
+        run=read_pull_request,
+        verify=None,
+        find=None,
+    )
+)
+_tool(
+    "open_pull_request",
+    "Open pull request",
+    "Open a pull request from an existing branch in the connected GitHub repository.",
+    {
+        "title": {"type": "string", "maxLength": 256},
+        "head": {"type": "string", "maxLength": 255, "description": "Branch with the changes"},
+        "base": {"type": "string", "maxLength": 255, "description": "Branch to merge into"},
+        "body": {"type": "string", "maxLength": 20000},
+        "draft": {"type": "boolean"},
+    },
+    ["title", "head", "base", "body"],
+    open_pull_request,
+    verify_pull_request,
+    find_pull_request,
+)
+_tool(
+    "comment_pull_request",
+    "Comment on pull request",
+    "Add a comment to a pull request in the connected GitHub repository.",
+    {"number": PULL, "body": {"type": "string", "maxLength": 20000}},
+    ["number", "body"],
+    comment_pull_request,
+    verify_comment,
+    find_comment,
+)
+_tool(
+    "request_review",
+    "Request review",
+    "Ask up to 10 people, by GitHub username, to review a pull request in the connected "
+    "GitHub repository.",
+    {
+        "number": PULL,
+        "reviewers": {
+            "type": "array",
+            "maxItems": 10,
+            "items": {"type": "string", "maxLength": 39},
+            "description": "GitHub usernames",
+        },
+    },
+    ["number", "reviewers"],
+    request_review,
+    verify_review,
+    find_review,
+)
+_tool(
+    "merge_pull_request",
+    "Merge pull request",
+    "Merge a pull request in the connected GitHub repository by merge, squash or rebase.",
+    {"number": PULL, "method": {"type": "string", "enum": ["merge", "squash", "rebase"]}},
+    ["number", "method"],
+    merge_pull_request,
+    verify_merged,
+    find_merged,
     risk="consequential",
 )

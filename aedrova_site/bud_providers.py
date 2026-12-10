@@ -23,7 +23,7 @@ CATALOG = {
     "github": (
         "GitHub",
         "Code & delivery",
-        "Repository changes, issues and deployments",
+        "Repository changes, issues, pull requests and deployments",
         "owner/repository",
         {
             "repository": "Repository",

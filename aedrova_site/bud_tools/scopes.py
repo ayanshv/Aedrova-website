@@ -5,6 +5,14 @@ Most write access comes from the provider's app configuration rather than a per-
 access, a connection records the synthetic ``aedrova:write`` scope so the registry can tell
 write-capable grants from older read-only ones. Figma uses real comment scopes instead, and
 requests them only while its write flag is on.
+
+GitHub App repository permissions the Bud tools need (set in the app's settings, not here):
+Issues: Read & write (issues, labels, comments); Pull requests: Read & write (list, read,
+open, comment on and request reviews of pull requests); Checks: Read (the checks summary in
+a pull request read; without it the read says "Not available"); Metadata: Read. Merging
+through the API also needs Contents: Read & write by our reading of GitHub's permission
+reference (a merge writes a commit to the base branch); Contents: Read is not enough to
+merge. Check that against GitHub's "Permissions required for GitHub Apps" before enabling.
 """
 
 from aedrova_site.bud_tools.registry import WRITE_FLAGS
