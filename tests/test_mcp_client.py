@@ -252,3 +252,33 @@ def test_token_not_in_error_text():
     with pytest.raises(McpError) as caught:
         mcp.call("x", {})
     assert "secret-token" not in str(caught.value)
+
+
+class FakeClock:
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        self.now += 1.0
+        return self.now
+
+
+def test_endless_keepalive_stream_hits_deadline():
+    reads = []
+
+    def keepalive():
+        while True:
+            reads.append(1)
+            yield b": keepalive\n\n"
+
+    def reply(message, request):
+        return httpx.Response(
+            200, content=keepalive(), headers={"Content-Type": "text/event-stream"}
+        )
+
+    server = Server(reply)
+    client = httpx.Client(transport=httpx.MockTransport(server))
+    mcp = McpClient(ENDPOINT, "t", client, clock=FakeClock())
+    with pytest.raises(McpError, match="^The MCP server took too long to answer.$"):
+        mcp.call("x", {})
+    assert len(reads) < 100

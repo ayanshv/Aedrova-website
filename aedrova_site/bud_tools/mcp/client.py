@@ -7,6 +7,7 @@ request or response bodies are never logged or put in error text.
 """
 
 import json
+import time
 
 import httpx
 
@@ -15,6 +16,8 @@ from aedrova_site.store import Denied
 PROTOCOL_VERSION = "2025-06-18"
 CLIENT_INFO = {"name": "Aedrova", "version": "1.0"}
 LIMIT = 512 * 1024
+# Total seconds one request may take; httpx's read timeout applies per read only.
+DEADLINE = 30
 MESSAGE_LIMIT = 300
 MAX_PAGES = 5
 ACCEPT = "application/json, text/event-stream"
@@ -25,13 +28,14 @@ class McpError(Denied):
 
 
 class McpClient:
-    def __init__(self, endpoint: str, token: str, client: httpx.Client):
+    def __init__(self, endpoint: str, token: str, client: httpx.Client, *, clock=time.monotonic):
         self._endpoint = endpoint
         self._token = token
         self._client = client
         self._session = None
         self._version = None
         self._next_id = 0
+        self._clock = clock
 
     def list_tools(self) -> list[dict]:
         """Every tool the server offers, following ``nextCursor`` for at most five pages."""
@@ -107,6 +111,7 @@ class McpClient:
 
     def _post(self, message, expect):
         """POST one JSON-RPC message; returns the matching reply, or ``{}`` for a notification."""
+        deadline = self._clock() + DEADLINE
         try:
             with self._client.stream(
                 "POST", self._endpoint, headers=self._headers(), json=message
@@ -125,36 +130,38 @@ class McpClient:
                     return {}
                 kind = response.headers.get("content-type", "").split(";")[0].strip().lower()
                 if kind == "text/event-stream":
-                    return _from_stream(response, expect)
-                return _from_json(response, expect)
+                    return _from_stream(_capped(response, deadline, self._clock), expect)
+                return _from_json(_capped(response, deadline, self._clock), expect)
         except McpError:
             raise
         except (httpx.HTTPError, ValueError):
             raise McpError("The MCP server is temporarily unavailable. Retry shortly.") from None
 
 
-def _capped(response):
+def _capped(response, deadline, clock):
     received = 0
     for block in response.iter_bytes():
+        if clock() > deadline:
+            raise McpError("The MCP server took too long to answer.")
         received += len(block)
         if received > LIMIT:
             raise McpError("The MCP server returned too much data.")
         yield block
 
 
-def _from_json(response, expect):
-    body = b"".join(_capped(response))
+def _from_json(blocks, expect):
+    body = b"".join(blocks)
     reply = _match(json.loads(body), expect)
     if reply is None:
         raise McpError("The MCP server sent an unusable answer.")
     return reply
 
 
-def _from_stream(response, expect):
+def _from_stream(blocks, expect):
     """Read SSE events until the JSON-RPC reply with id ``expect`` arrives."""
     buffer = b""
     data = []
-    for block in _capped(response):
+    for block in blocks:
         buffer += block
         while True:
             end = buffer.find(b"\n")
