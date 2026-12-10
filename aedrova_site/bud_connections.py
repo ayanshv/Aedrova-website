@@ -458,6 +458,11 @@ class BudConnections:
         self.audit(workspace, user, "connector_disconnected", dot)
         return {"disconnected": True, "provider_revoked": False}
 
+    def switched_off(self, session, workspace, dot_id):
+        """Tools this Bud has switched off for itself. Guests may read them, not change them."""
+        dot, _ = self.dots.dot(session, workspace, dot_id)
+        return {"off": sorted(self.workspace.off(dot["workspace_id"], dot["id"]))}
+
     def switch(self, session, workspace, dot_id, provider, off):
         """Switch a workspace tool off (or back on) for one Bud; any member but a guest may."""
         dot, user = self.dots.dot(session, workspace, dot_id, guests=False)
@@ -672,6 +677,10 @@ def install(app, dots, auth):
         return service.disconnect_workspace(
             auth(request, change=True), str(workspace), str(connection)
         )
+
+    @app.get("/api/workspaces/{workspace}/buds/{dot}/tools")
+    def workspace_tools_off(request: Request, workspace: UUID, dot: UUID):
+        return service.switched_off(auth(request), str(workspace), str(dot))
 
     @app.put("/api/workspaces/{workspace}/buds/{dot}/tools/{provider}")
     def workspace_tool_switch(

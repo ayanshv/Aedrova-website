@@ -575,3 +575,34 @@ def test_guests_cannot_manage_workspace_tools(tmp_path):
         assert client.get(base, headers=bearer).json()["items"][0]["id"] == connection
         assert client.put(tool, json={"off": True}, headers=bearer).status_code == 200
         assert client.delete(base + "/" + connection, headers=bearer).status_code == 200
+
+
+def test_app_reads_which_tools_a_bud_switched_off(tmp_path):
+    from fastapi.testclient import TestClient
+
+    app, dot = workspace_app(tmp_path)
+    workspace = dot["workspace_id"]
+    bearer = {"authorization": "Bearer fixture"}
+    tools = "/api/workspaces/" + workspace + "/buds/" + dot["id"] + "/tools"
+    with TestClient(app) as client:
+        assert client.get(tools).status_code == 403
+        as_member(app, "member-a", admin=False)
+        assert client.get(tools, headers=bearer).json() == {"off": []}
+        assert client.put(tools + "/figma", json={"off": True}, headers=bearer).status_code == 200
+        assert client.put(tools + "/notion", json={"off": True}, headers=bearer).status_code == 200
+        read = client.get(tools, headers=bearer)
+        assert read.status_code == 200 and read.json() == {"off": ["figma", "notion"]}
+        # Another workspace's Bud is refused, as the switch itself is.
+        other = "/api/workspaces/" + str(uuid4()) + "/buds/" + dot["id"] + "/tools"
+        assert client.get(other, headers=bearer).status_code == 403
+        assert client.put(other + "/figma", json={"off": True}, headers=bearer).status_code == 403
+
+        # Guests may see the switches, not change them.
+        def guest(token, workspace, *, billing=False):
+            if billing:
+                raise Denied("Only an authorized workspace owner or admin can manage billing.")
+            return {"id": "guest-g", "workspace_role": "guest"}
+
+        app.state.identity.require.side_effect = guest
+        assert client.get(tools, headers=bearer).json() == {"off": ["figma", "notion"]}
+        assert client.put(tools + "/figma", json={"off": False}, headers=bearer).status_code == 403
