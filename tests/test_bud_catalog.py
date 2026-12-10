@@ -34,6 +34,7 @@ def test_fits_uses_role_membership_not_recommendation():
     assert not fits("github", "finance")
     assert fits("notion", "finance")  # listed, though not recommended
     assert not fits("stripe", "builder")
+    assert fits("search", "builder") and fits("figma", "marketing")
     assert not fits("unknown", "builder")
 
 
@@ -66,5 +67,12 @@ def test_catalog_endpoint_includes_kind_and_roles(tmp_path):
     providers = {p["id"]: p for p in response.json()["providers"]}
     assert providers["github"]["kind"] == META["github"].kind
     assert providers["github"]["roles"] == {"builder": True, "product": False}
-    assert providers["search"]["roles"] == {"research": True, "marketing": False, "product": False}
+    assert providers["search"]["roles"] == {
+        "research": True,
+        "builder": False,
+        "designer": False,
+        "marketing": False,
+        "finance": False,
+        "product": False,
+    }
     assert all("home" in p for p in providers.values())

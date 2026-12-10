@@ -497,3 +497,15 @@ def test_switched_off_tool_blocked(connections):
     assert "notion.read_page" in {t.name for t, _ in toolset(service, other, user).available}
     service.workspace.set_off(dot["workspace_id"], dot["id"], "notion", False)
     assert "notion.read_page" in {t.name for t, _ in toolset(service, dot, user).available}
+
+
+def test_builder_gets_search_and_marketing_gets_figma(connections):
+    service, dot, user = connections
+    insert(service, dot, user, "search", "pricing trends")
+    insert(service, dot, user, "figma", "fileKey123")
+    builder = {**dot, "role": "Navigator · Ship the app"}
+    marketing = {**dot, "id": str(uuid4()), "role": "Marketing · Grow the audience"}
+    assert "search.read_search" in {
+        t.name for t, _ in toolset(service, builder, user, session="s", run_token="r").available
+    }
+    assert "figma.read_design" in {t.name for t, _ in toolset(service, marketing, user).available}

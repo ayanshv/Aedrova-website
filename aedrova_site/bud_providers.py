@@ -91,24 +91,36 @@ class Meta:
 
 
 META = {
-    "buffer": Meta("native", {"marketing": True}),
+    "buffer": Meta("native", {"marketing": True, "product": False}),
     "github": Meta("native", {"builder": True, "product": False}),
     "supabase": Meta("native", {"builder": True, "product": False}),
-    "figma": Meta("native", {"designer": True, "product": False}),
+    "figma": Meta(
+        "native", {"designer": True, "product": False, "marketing": False, "builder": False}
+    ),
     "notion": Meta(
         "native",
         {
             "designer": True,
             "research": True,
             "product": True,
+            "builder": False,
             "marketing": False,
             "finance": False,
-            "builder": False,
         },
     ),
-    "stripe": Meta("native", {"finance": True, "product": False}),
-    "search": Meta("native", {"research": True, "marketing": False, "product": False}),
-    "vercel": Meta("native", {"builder": True}),
+    "stripe": Meta("native", {"finance": True, "product": False, "marketing": False}),
+    "search": Meta(
+        "native",
+        {
+            "research": True,
+            "builder": False,
+            "designer": False,
+            "marketing": False,
+            "finance": False,
+            "product": False,
+        },
+    ),
+    "vercel": Meta("native", {"builder": True, "product": False}),
 }
 assert set(META) == set(CATALOG), "Every catalog provider needs a META entry"
 
