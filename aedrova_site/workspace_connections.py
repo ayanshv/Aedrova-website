@@ -3,15 +3,18 @@
 Secrets stay encrypted here; only ``BudConnections.access`` decrypts them."""
 
 import hashlib
+import logging
 import time
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from sqlalchemy import bindparam, inspect, text
 
 from aedrova_site.bud_providers import RETIRED
 from aedrova_site.store import Denied
 
+LOG = logging.getLogger("aedrova.workspace_connections")
 LOCK = 73114013
+MEMBER_ROLES = frozenset({"owner", "admin", "member"})
 LIMIT = 100
 KINDS = frozenset({"oauth", "api_key", "token", "mcp", "browser"})
 DENIED = "Only the person who connected this tool or a workspace admin can disconnect it."
@@ -38,8 +41,9 @@ RETIRED_ROWS = text("DELETE FROM workspace_connections WHERE provider IN :retire
 
 
 class WorkspaceConnections:
-    def __init__(self, store):
-        self.store = store
+    def __init__(self, store, *, functions=None):
+        """``functions`` stands in for ``public.bud_task_authority`` where Postgres has none."""
+        self.store, self.functions = store, functions
         with store.tx() as db:
             if store.engine.dialect.name == "postgresql":
                 db.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": LOCK})
@@ -50,19 +54,70 @@ class WorkspaceConnections:
                 text("SELECT 1 FROM workspace_connection_migrations WHERE name=:n"),
                 {"n": MIGRATION},
             ).first()
-            if not done:
+            if not done and not self.authority_available(db):
+                # Without membership and Bud versions no grant can be trusted; try next start.
+                LOG.warning("Workspace connection migration deferred: membership unavailable")
+            elif not done:
                 self.migrate_from_bud_connections(db)
                 db.execute(
                     text("INSERT INTO workspace_connection_migrations VALUES(:n,:t)"),
                     {"n": MIGRATION, "t": int(time.time())},
                 )
 
+    def authority_available(self, db):
+        if self.functions is not None:
+            return True
+        if self.store.engine.dialect.name != "postgresql":
+            return False
+        return bool(
+            db.execute(
+                text(
+                    "SELECT has_function_privilege(to_regprocedure("
+                    "'public.bud_task_authority(uuid,uuid,uuid)'),'EXECUTE')"
+                )
+            ).scalar()
+        )
+
+    def authority(self, db, workspace, user, dot):
+        """{"role", "bud"} from the app's membership and Bud tables, as the worker reads them."""
+        if self.functions is not None:
+            return self.functions.bud_task_authority(workspace=workspace, user=user, dot=dot)
+        try:
+            for value in (workspace, user, dot):
+                UUID(str(value))
+        except ValueError:
+            return None  # not an id the app could have issued
+        return db.execute(
+            text(
+                "SELECT public.bud_task_authority("
+                "CAST(:w AS uuid),CAST(:u AS uuid),CAST(:d AS uuid))"
+            ),
+            {"w": workspace, "u": user, "d": dot},
+        ).scalar_one()
+
+    def current(self, db, row, seen):
+        """A grant carries over only while its maker is still a member and the Bud still has
+        the version it was authorized for; before, reads were filtered by both."""
+        key = (row["workspace"], row["user_id"], row["dot"])
+        if key not in seen:
+            seen[key] = self.authority(db, *key) or {}
+        found = seen[key]
+        if not found or found.get("role") not in MEMBER_ROLES:
+            return False
+        bud = found.get("bud") or {}
+        return (
+            str(bud.get("workspace_id")) == str(row["workspace"])
+            and bud.get("version") == row["dot_version"]
+        )
+
     def migrate_from_bud_connections(self, db):
         """Collapse live per-Bud grants into workspace rows; the newest grant wins.
 
-        Idempotent: existing workspace rows are kept. Returns the rows inserted."""
-        if not inspect(db).has_table("bud_connections"):
+        Grants of former members and of older Bud versions are skipped. Idempotent: existing
+        workspace rows are kept. Returns the rows inserted."""
+        if not inspect(db).has_table("bud_connections") or not self.authority_available(db):
             return 0
+        seen = {}
         rows = (
             db.execute(
                 text(
@@ -76,6 +131,8 @@ class WorkspaceConnections:
         )
         inserted = 0
         for row in rows:
+            if not self.current(db, row, seen):
+                continue
             # Per-Bud grants never recorded their kind and the secret stays sealed here:
             # granted scopes or Buffer mean account sign-in, anything else a pasted token.
             kind = "oauth" if row["scopes"] or row["provider"] == "buffer" else "token"

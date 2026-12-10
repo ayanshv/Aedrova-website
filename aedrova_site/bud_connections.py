@@ -39,7 +39,8 @@ def granted_scopes(oauth):
 
 
 class BudConnections:
-    def __init__(self, dots, *, transport=None):
+    def __init__(self, dots, *, transport=None, functions=None):
+        """``functions`` stands in for the app's membership lookup where Postgres has none."""
         self.dots, self.store, self.transport = dots, dots.store, transport
         from aedrova_site.research import Research
 
@@ -77,7 +78,7 @@ class BudConnections:
                 ),
                 {"retired": sorted(RETIRED)},
             )
-        self.workspace = WorkspaceConnections(self.store)
+        self.workspace = WorkspaceConnections(self.store, functions=functions)
 
     def close(self):
         self.research.client.close()

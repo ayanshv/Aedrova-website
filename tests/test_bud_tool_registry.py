@@ -401,9 +401,14 @@ def test_scopes_column_is_added_to_existing_databases(system):
                 "e": int(time.time()) + 3600,
             },
         )
+
+    class Backend:  # the grant's maker is still a member and the Bud is unchanged
+        def bud_task_authority(self, **_):
+            return {"role": "member", "bud": {**dot, "version": 1}}
+
     for _ in range(2):
-        BudConnections(dots).close()
-    service = BudConnections(dots)
+        BudConnections(dots, functions=Backend()).close()
+    service = BudConnections(dots, functions=Backend())
     row = service.rows(dot, user)[0]
     service.close()
     assert row["scopes"] == "" and row["status"] == "Connected"

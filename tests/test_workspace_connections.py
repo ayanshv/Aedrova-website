@@ -69,13 +69,44 @@ def test_remove_by_connector_or_admin_only(service):
     assert service.rows(ws) == []
 
 
-def insert_bud_grant(db, ws, dot, user, provider, resource, secret, expires):
+def insert_bud_grant(db, ws, dot, user, provider, resource, secret, expires, version=1):
     db.execute(
         text(
             "INSERT INTO bud_connections(id,dot,workspace,user_id,provider,resource,"
-            "dot_version,secret,expires,scopes) VALUES(:i,:d,:w,:u,:p,:r,1,:s,:e,'')"
+            "dot_version,secret,expires,scopes) VALUES(:i,:d,:w,:u,:p,:r,:v,:s,:e,'')"
         ),
-        dict(i=str(uuid4()), d=dot, w=ws, u=user, p=provider, r=resource, s=secret, e=expires),
+        dict(
+            i=str(uuid4()),
+            d=dot,
+            w=ws,
+            u=user,
+            p=provider,
+            r=resource,
+            v=version,
+            s=secret,
+            e=expires,
+        ),
+    )
+
+
+class Backend:
+    """Stands in for ``public.bud_task_authority``: membership and current Bud versions."""
+
+    def __init__(self, roles, buds):
+        self.roles, self.buds, self.calls = roles, buds, []
+
+    def bud_task_authority(self, workspace, user, dot):
+        self.calls.append((workspace, user, dot))
+        bud = self.buds.get(dot)
+        if bud is not None and bud["workspace_id"] != workspace:
+            bud = None
+        return {"role": self.roles.get((workspace, user)), "bud": bud}
+
+
+def backend(ws, *, members=("ana", "ben"), buds=(("bud-a", 1), ("bud-b", 1))):
+    return Backend(
+        {(ws, user): "member" for user in members},
+        {bud: {"id": bud, "workspace_id": ws, "version": version} for bud, version in buds},
     )
 
 
@@ -87,7 +118,7 @@ def test_migration_collapses_per_bud_grants(store):
         insert_bud_grant(db, ws, "bud-b", "ben", "github", "acme/app", "newer", later(5))
         insert_bud_grant(db, ws, "bud-a", "ana", "tiktok", "acct", "gone", later(5))
         insert_bud_grant(db, ws, "bud-a", "ana", "figma", "file1", "lapsed", 5)
-    service = WorkspaceConnections(store)
+    service = WorkspaceConnections(store, functions=backend(ws))
     rows = service.rows(ws)
     assert [(r["provider"], r["secret"], r["connected_by"]) for r in rows] == [
         ("github", "newer", "ben")
@@ -97,7 +128,45 @@ def test_migration_collapses_per_bud_grants(store):
         assert db.execute(text("SELECT count(*) FROM bud_connections")).scalar() == 4
     # Startup migrates once: a connection removed later is not brought back.
     service.remove(ws, rows[0]["id"], "ben", is_admin=False)
+    assert WorkspaceConnections(store, functions=backend(ws)).rows(ws) == []
+
+
+def legacy(store, ws, *grants):
+    with store.tx() as db:
+        db.execute(text(BUD_SCHEMA))
+        for dot, user, resource, version in grants:
+            insert_bud_grant(db, ws, dot, user, "notion", resource, resource, later(), version)
+
+
+def test_migration_skips_grants_of_people_no_longer_in_the_workspace(store):
+    ws = str(uuid4())
+    legacy(store, ws, ("bud-a", "ana", "kept", 1), ("bud-a", "gone", "departed", 1))
+    rows = WorkspaceConnections(store, functions=backend(ws, members=("ana",))).rows(ws)
+    assert [(r["resource"], r["connected_by"]) for r in rows] == [("kept", "ana")]
+
+
+def test_migration_skips_grants_made_for_an_older_bud_version(store):
+    ws = str(uuid4())
+    legacy(
+        store,
+        ws,
+        ("bud-a", "ana", "current", 2),
+        ("bud-a", "ana", "stale", 1),
+        ("bud-gone", "ana", "removed-bud", 1),
+    )
+    service = WorkspaceConnections(store, functions=backend(ws, buds=(("bud-a", 2),)))
+    assert [r["resource"] for r in service.rows(ws)] == ["current"]
+    with store.tx() as db:
+        assert db.execute(text("SELECT count(*) FROM bud_connections")).scalar() == 3
+
+
+def test_migration_waits_when_membership_cannot_be_checked(store):
+    ws = str(uuid4())
+    legacy(store, ws, ("bud-a", "ana", "kept", 1))
     assert WorkspaceConnections(store).rows(ws) == []
+    assert [r["resource"] for r in WorkspaceConnections(store, functions=backend(ws)).rows(ws)] == [
+        "kept"
+    ]
 
 
 def test_startup_deletes_retired_workspace_connections(store, service):
