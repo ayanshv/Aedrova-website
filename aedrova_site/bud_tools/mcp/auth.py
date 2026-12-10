@@ -41,6 +41,7 @@ MCP_ISSUERS: dict[str, str] = {
     # and its RFC 8414 metadata gives this issuer (checked 2026-12-10).
     "supabase": "https://api.supabase.com",
 }
+assert set(MCP_ISSUERS) == set(MCP_ENDPOINTS), "Every MCP endpoint needs a pinned issuer"
 LIMIT = 64 * 1024
 SCHEMA = """CREATE TABLE IF NOT EXISTS mcp_clients (
  provider TEXT NOT NULL, issuer TEXT NOT NULL, redirect_uri TEXT NOT NULL,
@@ -222,9 +223,6 @@ class McpAuth:
                         "DEFAULT 0"
                     )
                 )
-
-    def discover(self, endpoint):
-        return discover(endpoint, self.client)
 
     def server(self, provider):
         """The checked authorization server for a provider's endpoint and pinned issuer."""

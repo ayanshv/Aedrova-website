@@ -4,6 +4,7 @@ import base64
 import hashlib
 import json
 import time
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import httpx
@@ -455,3 +456,11 @@ def test_invalid_client_on_refresh_forgets_the_registration_after_the_lock(syste
             text("SELECT status FROM workspace_connections WHERE id=:i"), {"i": grant["id"]}
         ).scalar()
     assert status == "Needs authorization"
+
+
+def test_every_mcp_endpoint_has_a_pinned_issuer_and_no_unpinned_discovery():
+    from aedrova_site.bud_tools.mcp import auth as mcp_auth
+
+    assert set(mcp_auth.MCP_ISSUERS) == set(mcp_auth.MCP_ENDPOINTS)
+    assert "set(MCP_ISSUERS) == set(MCP_ENDPOINTS)" in Path(mcp_auth.__file__).read_text()
+    assert not hasattr(mcp_auth.McpAuth, "discover")  # discovery always pins the issuer
