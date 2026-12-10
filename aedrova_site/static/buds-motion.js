@@ -101,7 +101,7 @@
   }
   function schedule() {
     clearInterval(timer);
-    mounted.forEach(row => draw(row,false));
+    mounted.forEach(row => { row.reveal?.cancel(); draw(row,false); });
     if (motion.matches || document.hidden) return;
     timer = setInterval(() => {
       const seconds = performance.now()/1000;
@@ -128,10 +128,23 @@
         button.textContent = label;
         button.setAttribute('aria-pressed', String(index === palette));
         button.addEventListener('click', () => {
+          if (palette === index) return;
           palette = index;
           colors.querySelectorAll('button').forEach((item, position) =>
             item.setAttribute('aria-pressed', String(position === palette)));
-          mounted.forEach(row => draw(row, false));
+          let order = 0;
+          mounted.forEach(row => {
+            row.reveal?.cancel();
+            draw(row, false);
+            const rect = row.el.getBoundingClientRect();
+            if (!motion.matches && rect.bottom > 0 && rect.top < innerHeight && row.canvas.animate) {
+              row.reveal = row.canvas.animate(
+                [{ transform: 'translateY(24px)', opacity: 0 },
+                 { transform: 'translateY(0)', opacity: 1 }],
+                { duration: 260, delay: order++ * 45, easing: 'cubic-bezier(.16,1,.3,1)',
+                  fill: 'backwards' });
+            }
+          });
         });
         colors.append(button);
       });
@@ -141,7 +154,7 @@
   };
 
   atlas.onload = ready;
-  atlas.src = '/static/buds-variants.png?v=20261209-exact';
+  atlas.src = '/static/buds-variants.png?v=20261209-transparent-blink-v2';
   document.addEventListener('visibilitychange', schedule);
   motion.addEventListener('change', schedule);
 })();

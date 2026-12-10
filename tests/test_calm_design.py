@@ -1208,3 +1208,39 @@ def test_the_keys_never_touch_the_closing_headline(browser, site, width):
         assert gap >= 8
     finally:
         page.close()
+
+
+@pytest.mark.parametrize("motion", ["no-preference", "reduce"])
+def test_bud_color_change_rises_in_order_and_respects_reduced_motion(browser, site, motion):
+    page, errors = open_page(browser, site, "/", 1280, reduced_motion=motion)
+    try:
+        page.get_by_role("button", name="Mint", exact=True).wait_for()
+        # Pause new animations at creation so runner speed cannot finish the wave first.
+        page.evaluate("""() => {
+            const animate = Element.prototype.animate;
+            Element.prototype.animate = function(...args) {
+                const animation = animate.apply(this, args);
+                animation.pause();
+                return animation;
+            };
+        }""")
+        page.get_by_role("button", name="Mint", exact=True).click()
+        animations = page.locator(".site-bud canvas").evaluate_all("""elements =>
+            elements.map(element => element.getAnimations().map(animation => ({
+                delay: animation.effect.getTiming().delay,
+                duration: animation.effect.getTiming().duration,
+                frames: animation.effect.getKeyframes().map(frame => ({
+                    opacity: Number(frame.opacity), transform: frame.transform
+                }))
+            })))""")
+        if motion == "reduce":
+            assert animations == [[]] * 6
+        else:
+            assert [items[0]["delay"] for items in animations] == [0, 45, 90, 135, 180, 225]
+            assert all(items[0]["duration"] == 260 for items in animations)
+            for items in animations:
+                assert items[0]["frames"][0] == {"opacity": 0, "transform": "translateY(24px)"}
+                assert items[0]["frames"][-1] == {"opacity": 1, "transform": "translateY(0px)"}
+        assert errors == []
+    finally:
+        page.close()
