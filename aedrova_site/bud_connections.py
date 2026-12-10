@@ -219,7 +219,8 @@ class BudConnections:
         if api_key:
             kind, sealed = "api_key", json.dumps({"kind": "api_key", "key": credential})
         else:
-            kind = "oauth" if isinstance(oauth, dict) and oauth.get("kind") == "oauth" else "token"
+            sealed_kind = oauth.get("kind") if isinstance(oauth, dict) else None
+            kind = sealed_kind if sealed_kind in {"oauth", "mcp"} else "token"
             sealed = json.dumps(oauth) if oauth else credential
         connection_id = self.workspace.upsert(
             workspace,
@@ -335,12 +336,18 @@ class BudConnections:
                 .mappings()
                 .first()
             )
+            mcp = envelope.get("kind") == "mcp"
             if (
                 not current
                 or current["secret"] != grant["secret"]
                 or current["expires"] <= int(time.time())
+                or (mcp and current["status"] == "Needs authorization")
             ):
-                if current and current["expires"] > int(time.time()):
+                if (
+                    current
+                    and current["expires"] > int(time.time())
+                    and current["secret"] != grant["secret"]
+                ):
                     latest = json.loads(self.store.cipher.decrypt(current["secret"].encode()))
                     return (
                         dict(current),
@@ -350,17 +357,36 @@ class BudConnections:
                 raise Denied("Needs authorization")
             if not envelope["refresh"]:
                 raise Denied("Needs authorization")
-            refreshed = self.oauth.token(grant["provider"], refresh=envelope["refresh"])
-            if grant["provider"] == "stripe" and refreshed.get("actor") != grant["resource"]:
-                raise Denied("Needs authorization")
-            encoded = self.store.cipher.encrypt(json.dumps(refreshed).encode()).decode()
-            result = db.execute(
-                text("UPDATE workspace_connections SET secret=:s WHERE id=:i AND secret=:old"),
-                {"s": encoded, "i": grant["id"], "old": grant["secret"]},
-            )
-            if result.rowcount != 1:
-                raise Denied("Needs authorization")
-            grant = {**grant, "secret": encoded}
+            try:
+                refreshed = self.oauth.token(
+                    grant["provider"], refresh=envelope["refresh"], issuer=envelope.get("issuer")
+                )
+            except Denied as error:
+                if not mcp or str(error) != "Needs authorization":
+                    raise
+                # One refresh per expiry, still under the lock: mark the grant and commit so
+                # nothing tries again until a member reconnects.
+                db.execute(
+                    text(
+                        "UPDATE workspace_connections SET status='Needs authorization' "
+                        "WHERE id=:i AND secret=:old"
+                    ),
+                    {"i": grant["id"], "old": grant["secret"]},
+                )
+                refreshed = None
+            if refreshed is not None:
+                if grant["provider"] == "stripe" and refreshed.get("actor") != grant["resource"]:
+                    raise Denied("Needs authorization")
+                encoded = self.store.cipher.encrypt(json.dumps(refreshed).encode()).decode()
+                result = db.execute(
+                    text("UPDATE workspace_connections SET secret=:s WHERE id=:i AND secret=:old"),
+                    {"s": encoded, "i": grant["id"], "old": grant["secret"]},
+                )
+                if result.rowcount != 1:
+                    raise Denied("Needs authorization")
+                grant = {**grant, "secret": encoded}
+        if refreshed is None:
+            raise Denied("Needs authorization")
         return grant, refreshed["access"], refreshed if grant["provider"] == "vercel" else True
 
     def disconnect(self, session, workspace, dot_id, connection_id):

@@ -18,6 +18,7 @@ from sqlalchemy import text
 
 from aedrova_site.bud_discovery import PICKERS, resources
 from aedrova_site.bud_providers import CATALOG, META, validate_resource
+from aedrova_site.bud_tools.mcp.auth import MCP_ENDPOINTS, McpAuth, endpoint
 from aedrova_site.bud_tools.scopes import REQUESTED, WRITE_SCOPE, grantable_scopes, requested
 from aedrova_site.connection_confirmation import TEMPLATES, confirmation
 from aedrova_site.social.providers import BufferAdapter
@@ -66,10 +67,43 @@ def workspace_of(payload):
     return payload.get("workspace") or payload["dot"]["workspace_id"]
 
 
+def is_mcp(provider):
+    meta = META.get(provider)
+    return meta is not None and meta.kind == "mcp"
+
+
 def state_key(state):
     if not re.fullmatch(r"[A-Za-z0-9_-]{40,100}", state):
         raise Denied("Invalid authorization. Connect your tool again.")
     return hashlib.sha256(state.encode()).hexdigest()
+
+
+def challenge(verifier):
+    """The PKCE S256 code challenge for a verifier."""
+    digest = hashlib.sha256(verifier.encode()).digest()
+    return base64.urlsafe_b64encode(digest).decode().rstrip("=")
+
+
+def bearer(result, refresh, default_seconds):
+    """Check a token response: one bearer access token, an optional refresh token, a sane expiry.
+
+    Returns ``(access, refresh_token, seconds)``; a missing refresh keeps the one in use."""
+    access = result.get("access_token", "")
+    refresh_token = result.get("refresh_token", refresh or "")
+    if (
+        not isinstance(access, str)
+        or not 8 <= len(access) <= 4096
+        or any(c.isspace() for c in access)
+        or str(result.get("token_type", "bearer")).lower() != "bearer"
+        or not isinstance(refresh_token, str)
+        or len(refresh_token) > 4096
+        or any(c.isspace() for c in refresh_token)
+    ):
+        raise Denied("Unsupported authorization response.")
+    seconds = result.get("expires_in", default_seconds)
+    if type(seconds) is not int or not 1 <= seconds <= 31536000:
+        raise Denied("Unsupported authorization expiry.")
+    return access, refresh_token, seconds
 
 
 class BudOAuth:
@@ -86,6 +120,7 @@ class BudOAuth:
         )
         with self.store.tx() as db:
             db.execute(text(SCHEMA))
+        self.mcp = McpAuth(self.store, self.client)
 
     def close(self):
         self.client.close()
@@ -107,6 +142,13 @@ class BudOAuth:
                 "Aedrova’s owner must configure managed web search before it is available. "
                 "No separate customer login is needed."
             )
+        if is_mcp(provider):
+            if not self.config.dots_enabled or provider not in MCP_ENDPOINTS:
+                return (
+                    "The Aedrova owner must configure this provider’s OAuth app first. "
+                    "Your Bud can be saved while account sign-in is set up."
+                )
+            return ""
         if provider == "vercel" and not self.config.vercel_bud_slug:
             return "The Aedrova owner must register its Vercel integration first."
         if provider in {
@@ -220,8 +262,10 @@ class BudOAuth:
         self.fresh(payload)
         if not self.available(payload["provider"]):
             raise Denied("Provider setup is no longer available.")
-        self.state(state, transition=("pending", "opened"))
         provider = payload["provider"]
+        if is_mcp(provider):
+            return self.authorize_mcp(state, payload), payload
+        self.state(state, transition=("pending", "opened"))
         if provider == "buffer":
             return BufferAdapter.connect_provider(
                 self.credentials(provider)[0], self.redirect(provider), state, payload["verifier"]
@@ -252,18 +296,111 @@ class BudOAuth:
             params["scope"] = scope
         if provider not in {"notion", "stripe", "vercel"}:
             params.update(
-                code_challenge=base64.urlsafe_b64encode(
-                    hashlib.sha256(payload["verifier"].encode()).digest()
-                )
-                .decode()
-                .rstrip("="),
-                code_challenge_method="S256",
+                code_challenge=challenge(payload["verifier"]), code_challenge_method="S256"
             )
         if provider == "notion":
             params["owner"] = "user"
         return target + "?" + urlencode(params), payload
 
-    def token(self, provider, *, code=None, verifier=None, refresh=None):
+    def save(self, state, payload):
+        with self.store.tx() as db:
+            db.execute(
+                text("UPDATE bud_oauth SET payload=:p WHERE id=:i"),
+                dict(
+                    i=state_key(state),
+                    p=self.store.cipher.encrypt(json.dumps(payload).encode()).decode(),
+                ),
+            )
+
+    def authorize_mcp(self, state, payload):
+        """Discover the vendor's sign-in, register Aedrova once, then send the member there.
+
+        Discovery and registration happen before the link is spent, so a member can retry."""
+        provider = payload["provider"]
+        server = self.mcp.discover(endpoint(provider))
+        client_id, _ = self.mcp.registered_client(provider, server, self.redirect(provider))
+        self.state(state, transition=("pending", "opened"))
+        payload["issuer"] = server.issuer
+        self.save(state, payload)
+        params = dict(
+            client_id=client_id,
+            redirect_uri=self.redirect(provider),
+            response_type="code",
+            state=state,
+            code_challenge=challenge(payload["verifier"]),
+            code_challenge_method="S256",
+            resource=endpoint(provider),  # RFC 8707, required by the MCP auth spec
+        )
+        if server.scopes:
+            params["scope"] = " ".join(server.scopes)
+        joiner = "&" if "?" in server.authorize else "?"
+        return server.authorize + joiner + urlencode(params)
+
+    def mcp_token(self, provider, issuer, *, code=None, verifier=None, refresh=None):
+        """Exchange or refresh at the token endpoint the vendor's issuer names today."""
+        server = self.mcp.discover(endpoint(provider))
+        if not issuer or server.issuer != issuer:
+            raise Denied("Needs authorization")
+        client = self.mcp.existing(provider, server, self.redirect(provider))
+        if client is None:
+            raise Denied("Needs authorization")
+        client_id, client_secret = client
+        if refresh:
+            body = {"grant_type": "refresh_token", "refresh_token": refresh}
+        else:
+            body = {
+                "grant_type": "authorization_code",
+                "code": code,
+                "redirect_uri": self.redirect(provider),
+                "code_verifier": verifier,
+            }
+        body["resource"] = endpoint(provider)
+        kwargs = {}
+        if client_secret:
+            kwargs["auth"] = (client_id, client_secret)
+        else:
+            body["client_id"] = client_id
+        try:
+            result = self.token_response(server.token, provider, refresh, data=body, **kwargs)
+            access, refresh_token, seconds = bearer(result, refresh, 3600)
+        except Denied:
+            raise
+        except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+            raise Denied("Authorization provider unavailable. Retry shortly.") from None
+        return {
+            "kind": "mcp",
+            "access": access,
+            "refresh": refresh_token,
+            "token_expires": int(time.time()) + seconds,
+            "issuer": issuer,
+        }
+
+    def token_response(self, token_url, provider, refresh, **kwargs):
+        """POST to a token endpoint and return its JSON object, failing closed."""
+        headers = {"Accept": "application/json"}
+        with self.client.stream("POST", token_url, headers=headers, **kwargs) as response:
+            if response.status_code == 429:
+                raise Denied("Authorization provider rate limit reached. Try again later.")
+            if response.status_code in {400, 401, 403} or (
+                provider == "supabase" and refresh and response.status_code == 404
+            ):
+                raise Denied("Needs authorization")
+            response.raise_for_status()
+            raw = bytearray()
+            for block in response.iter_bytes():
+                raw.extend(block)
+                if len(raw) > 32768:
+                    raise Denied("Unsupported authorization response.")
+            result = json.loads(raw)
+        if not isinstance(result, dict):
+            raise Denied("Unsupported authorization response.")
+        if result.get("error"):
+            raise Denied("Needs authorization")
+        return result
+
+    def token(self, provider, *, code=None, verifier=None, refresh=None, issuer=None):
+        if is_mcp(provider):
+            return self.mcp_token(provider, issuer, code=code, verifier=verifier, refresh=refresh)
         if provider == "buffer":
             adapter = BufferAdapter(transport=self.transport)
             try:
@@ -294,7 +431,6 @@ class BudOAuth:
         if provider == "figma" and refresh:
             token_url = "https://api.figma.com/v1/oauth/refresh"
             body = {"refresh_token": refresh}
-        headers = {"Accept": "application/json"}
         kwargs = {"auth": (client_id, client_secret)}
         if provider == "github":
             body.update(client_id=client_id, client_secret=client_secret)
@@ -304,37 +440,10 @@ class BudOAuth:
         else:
             kwargs["data"] = body
         try:
-            with self.client.stream("POST", token_url, headers=headers, **kwargs) as response:
-                if response.status_code == 429:
-                    raise Denied("Authorization provider rate limit reached. Try again later.")
-                if response.status_code in {400, 401, 403} or (
-                    provider == "supabase" and refresh and response.status_code == 404
-                ):
-                    raise Denied("Needs authorization")
-                response.raise_for_status()
-                raw = bytearray()
-                for block in response.iter_bytes():
-                    raw.extend(block)
-                    if len(raw) > 32768:
-                        raise Denied("Unsupported authorization response.")
-                result = json.loads(raw)
-            if not isinstance(result, dict):
-                raise Denied("Unsupported authorization response.")
-            if result.get("error"):
-                raise Denied("Needs authorization")
-            access = result.get("access_token", "")
-            refresh_token = result.get("refresh_token", refresh or "")
-            if (
-                not isinstance(access, str)
-                or not 8 <= len(access) <= 4096
-                or any(c.isspace() for c in access)
-                or str(result.get("token_type", "bearer")).lower() != "bearer"
-                or not isinstance(refresh_token, str)
-                or len(refresh_token) > 4096
-                or any(c.isspace() for c in refresh_token)
-            ):
-                raise Denied("Unsupported authorization response.")
-
+            result = self.token_response(token_url, provider, refresh, **kwargs)
+            access, refresh_token, seconds = bearer(
+                result, refresh, 28800 if provider == "github" else 3600
+            )
             scope = result.get("scope")
             if scope and provider in {"figma", "supabase"}:
                 scopes = set(scope.replace(",", " ").split() if isinstance(scope, str) else scope)
@@ -348,9 +457,6 @@ class BudOAuth:
                         "This OAuth app requests excessive permissions. Ask the owner "
                         "to configure only the scopes Aedrova requests."
                     )
-            seconds = result.get("expires_in", 28800 if provider == "github" else 3600)
-            if type(seconds) is not int or not 1 <= seconds <= 31536000:
-                raise Denied("Unsupported authorization expiry.")
             granted = set(
                 scope.replace(",", " ").split()
                 if isinstance(scope, str)
@@ -389,7 +495,9 @@ class BudOAuth:
                 raise Denied("Authorization was cancelled. Your account was not connected.")
             if not code or len(code) > 2000:
                 raise Denied("Missing authorization code. Connect your tool again.")
-            token = self.token(provider, code=code, verifier=payload["verifier"])
+            token = self.token(
+                provider, code=code, verifier=payload["verifier"], issuer=payload.get("issuer")
+            )
             resource = payload["resource"]
             if provider == "stripe":
                 if resource and resource != token["actor"]:
