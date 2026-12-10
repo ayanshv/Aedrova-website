@@ -123,7 +123,7 @@ class WorkspaceConnections:
         )
 
     def migrate_from_bud_connections(self, db):
-        """Collapse live per-Bud grants into workspace rows; the newest grant wins.
+        """Collapse live per-Bud grants into workspace rows; a working grant wins, then the newest.
 
         Grants of former members and of older Bud versions are skipped. Idempotent: existing
         workspace rows are kept. Returns the rows inserted."""
@@ -134,7 +134,7 @@ class WorkspaceConnections:
             db.execute(
                 text(
                     "SELECT * FROM bud_connections WHERE expires>:t AND provider NOT IN :retired "
-                    "ORDER BY expires DESC, id"
+                    "ORDER BY CASE WHEN status='Connected' THEN 0 ELSE 1 END, expires DESC, id"
                 ).bindparams(bindparam("retired", expanding=True)),
                 {"t": int(time.time()), "retired": sorted(RETIRED)},
             )

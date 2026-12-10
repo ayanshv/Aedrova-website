@@ -193,3 +193,21 @@ def test_tool_off_per_bud(service):
     assert service.off(str(uuid4()), "bud-a") == set()
     service.set_off(ws, "bud-a", "notion", False)
     assert service.off(ws, "bud-a") == set()
+
+
+def test_migration_prefers_a_working_grant_over_a_newer_broken_one(store):
+    ws = str(uuid4())
+    with store.tx() as db:
+        db.execute(text(BUD_SCHEMA))
+        insert_bud_grant(db, ws, "bud-a", "ana", "github", "acme/app", "working", later(1))
+        insert_bud_grant(db, ws, "bud-b", "ben", "github", "acme/app", "broken", later(5))
+        insert_bud_grant(db, ws, "bud-a", "ana", "notion", "page", "error", later(5))
+        db.execute(
+            text("UPDATE bud_connections SET status='Needs authorization' WHERE secret='broken'")
+        )
+        db.execute(text("UPDATE bud_connections SET status='Error' WHERE secret='error'"))
+    rows = WorkspaceConnections(store, functions=backend(ws)).rows(ws)
+    assert [(r["provider"], r["secret"], r["status"]) for r in rows] == [
+        ("github", "working", "Connected"),
+        ("notion", "error", "Error"),
+    ]

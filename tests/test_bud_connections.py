@@ -618,7 +618,10 @@ def chat_paths(client, workspace, dot, connection):
     assert all(c["id"] != connection for c in row.get("connections", []))
     read = client.post(
         "/api/dots/tools",
-        json={"workspace": workspace, "calls": [{"dot": dot["id"], "tool": connection + ".design"}]},
+        json={
+            "workspace": workspace,
+            "calls": [{"dot": dot["id"], "tool": connection + ".design"}],
+        },
         headers=bearer,
     )
     return offered, read
@@ -694,7 +697,9 @@ def test_connections_without_native_tools_leave_the_bud_roll_up_alone(connection
     service, dot, user = connections
     before = service.dots.list("session", dot["workspace_id"])[0]
     assert before["tools"] and before["status"] == "Needs authorization"
-    service.workspace.upsert(dot["workspace_id"], "linear", "workspace", user, "mcp", "x", 2**40, "")
+    service.workspace.upsert(
+        dot["workspace_id"], "linear", "workspace", user, "mcp", "x", 2**40, ""
+    )
     [row] = service.dots.list("session", dot["workspace_id"])
     assert [c["provider"] for c in row["connections"]] == ["linear"]
     assert row["status"] == "Needs authorization"
