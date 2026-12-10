@@ -93,3 +93,14 @@ def test_waitlist_removal_rolls_back_if_any_record_cannot_be_decrypted(client):
     with pytest.raises(InvalidToken):
         remove_registration(store, "person@example.com")
     assert store.session("valid")["email"] == "person@example.com"
+
+
+def test_privacy_and_subprocessors_name_linear_and_explain_browser_tools(client):
+    browser = (
+        "Browser tools open in your own browser. Aedrova stores no password or token for them. "
+        "Page content a Bud reads there is sent to the selected AI provider."
+    )
+    for path in ("/privacy", "/subprocessors"):
+        text = client.get(path).text
+        assert "Linear" in text, path
+        assert browser in text, path
