@@ -11,7 +11,7 @@ import time
 
 import httpx
 
-from aedrova_site.bud_tools.http import NOT_SENT
+from aedrova_site.bud_tools.http import NOT_SENT, VendorError
 from aedrova_site.store import Denied
 
 PROTOCOL_VERSION = "2025-06-18"
@@ -26,6 +26,10 @@ ACCEPT = "application/json, text/event-stream"
 
 class McpError(Denied):
     """The MCP server refused, failed or answered in a way Aedrova cannot use."""
+
+
+class McpVendorError(McpError, VendorError):
+    """A JSON-RPC error from the server: a fixed message, the server's own text as detail."""
 
 
 class Unclear(McpError):
@@ -104,7 +108,7 @@ class McpClient:
         if error is not None:
             text = error.get("message") if isinstance(error, dict) else None
             text = text.strip() if isinstance(text, str) else ""
-            raise McpError(text[:MESSAGE_LIMIT] or "The MCP server returned an error.")
+            raise McpVendorError("The MCP server returned an error.", text[:MESSAGE_LIMIT])
         result = reply.get("result")
         if not isinstance(result, dict):
             raise Unclear("The MCP server sent an unusable answer.")

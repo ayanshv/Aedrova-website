@@ -5,7 +5,7 @@ import pytest
 from test_bud_write_tools import GH_MARKER, KEY, REPO, Recorder, body, tool
 
 from aedrova_site.bud_tools import validate
-from aedrova_site.bud_tools.http import Uncertain
+from aedrova_site.bud_tools.http import Uncertain, VendorError
 from aedrova_site.bud_tools.registry import WRITE_FLAGS, offered
 from aedrova_site.config import Config
 from aedrova_site.store import Denied
@@ -389,11 +389,11 @@ def test_merge_refusal_names_githubs_reason(status):
     )
     with recorder.client() as client, pytest.raises(Denied) as raised:
         merge.run(client, "t", REPO, {"number": 12, "method": "merge", "sha": SHA}, KEY)
-    assert str(raised.value) == (
-        "GitHub cannot merge this pull request: "
-        "Head branch was modified. Review and try the merge again."
-    )
-    assert type(raised.value) is Denied  # a clear refusal, not an unknown outcome
+    # GitHub's reason is vendor text: kept as untrusted detail, never as Aedrova's message.
+    assert str(raised.value) == "GitHub cannot merge this pull request."
+    assert raised.value.detail == message
+    assert isinstance(raised.value, VendorError)
+    assert not isinstance(raised.value, Uncertain)  # a clear refusal, not an unknown outcome
 
 
 def test_merge_refusal_reason_is_trimmed_to_200_characters():
@@ -406,7 +406,7 @@ def test_merge_refusal_reason_is_trimmed_to_200_characters():
     )
     with recorder.client() as client, pytest.raises(Denied) as raised:
         merge.run(client, "t", REPO, {"number": 12, "method": "merge", "sha": SHA}, KEY)
-    assert str(raised.value) == "GitHub cannot merge this pull request: " + "x" * 200 + "."
+    assert raised.value.detail == "x" * 200
 
 
 def test_pull_request_write_schemas_are_bounded():

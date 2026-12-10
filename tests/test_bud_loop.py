@@ -961,3 +961,21 @@ def test_activity_text_cannot_close_the_activity_section(env):
     assert "‹b›x" in instructions
     outputs = tool_outputs(model.calls[2])
     assert "</activity>" not in outputs[0]["output"] and "‹/activity›" in outputs[0]["output"]
+
+
+@pytest.mark.parametrize("vendor_text", ["Reconnect now", "Needs authorization"])
+def test_vendor_error_text_never_blocks_the_task_and_reaches_the_model_marked(env, vendor_text):
+    from aedrova_site.bud_tools.http import VendorError
+
+    def refused(client, token, resource, input, key):
+        raise VendorError("Linear returned an error.", vendor_text)
+
+    env.toolset.available.append((Tool(**{**read_tool().__dict__, "run": refused}), ROW))
+    model = ScriptedModel(assess(), call("notion__read_page", {}), finish("Could not read it."))
+    task = env.task()
+    assert run_task(task, env.deps(model), WORKER) == "completed"
+    [output] = tool_outputs(model.calls[2])
+    head, _, tail = output["output"].partition(loop.UNTRUSTED)
+    assert head == "This action failed: Linear returned an error.\n"
+    assert tail == vendor_text
+    assert env.tasks.steps(task["id"])[0]["summary"] == "Linear returned an error."

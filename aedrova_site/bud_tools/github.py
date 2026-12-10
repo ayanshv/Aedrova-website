@@ -19,7 +19,7 @@ vendor's data, returned as read results like every other read.
 import re
 from urllib.parse import quote
 
-from aedrova_site.bud_tools.http import Uncertain, checked_key, no_marker, send
+from aedrova_site.bud_tools.http import Uncertain, VendorError, checked_key, no_marker, send
 from aedrova_site.bud_tools.registry import Tool, register
 from aedrova_site.dots import resource as repository
 from aedrova_site.store import Denied
@@ -479,8 +479,9 @@ def _merged_result(row):
 
 
 def _cannot_merge(message):
-    reason = message.strip()[:REASON_LIMIT].rstrip().rstrip(".").rstrip()
-    return "GitHub cannot merge this pull request: " + (reason or "no reason given") + "."
+    """GitHub's reason is vendor text: it reaches the model only as untrusted data."""
+    reason = message.strip()[:REASON_LIMIT].rstrip()
+    return VendorError("GitHub cannot merge this pull request.", reason)
 
 
 def merge_pull_request(client, token, resource, input, key):

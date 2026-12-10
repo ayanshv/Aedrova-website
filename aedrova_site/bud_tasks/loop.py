@@ -499,6 +499,17 @@ def _ref(result):
     return None
 
 
+def _failed(error):
+    """What the model is told about a failed tool step. A vendor's own text (``detail``)
+    follows only after the untrusted-data marker; the step and any decision use the fixed
+    message alone."""
+    detail = getattr(error, "detail", "")
+    text = "This action failed: " + str(error)
+    if not detail:
+        return text
+    return text + "\n" + UNTRUSTED + _short(detail)
+
+
 def _inert(text):
     """Angle brackets swapped for look-alikes, so stored text cannot close or open a section."""
     return str(text).replace("<", "‹").replace(">", "›")
@@ -2093,7 +2104,7 @@ class _Run:
                     self._note_source(tool.name, row["resource"], False)
                     if str(error).startswith("Reconnect ") and self.monitor is None:
                         self._end("blocked", str(error))
-                    return "This action failed: " + str(error)
+                    return _failed(error)
             except Exception:
                 self.tasks.finish_step(
                     step["id"], "failed", summary=NOT_CONFIRMED, worker_id=self.worker

@@ -87,6 +87,7 @@ class Vendor:
         self.call_error = None
         self.call_result = {"content": [{"type": "text", "text": "ok"}], "isError": False}
         self.init_status = 200
+        self.rpc_error = None  # JSON-RPC error text for tools/list and tools/call
 
     def __call__(self, request):
         assert request.url.host == "mcp.acme.test"
@@ -100,6 +101,9 @@ class Vendor:
             if self.init_status != 200:
                 return httpx.Response(self.init_status)
             return self.ok(message, {"protocolVersion": "2025-06-18", "capabilities": {}})
+        if method in {"tools/list", "tools/call"} and self.rpc_error is not None:
+            error = {"code": -32000, "message": self.rpc_error}
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": message["id"], "error": error})
         if method == "tools/list":
             return self.ok(message, {"tools": self.tools})
         if method == "tools/call":
@@ -286,6 +290,30 @@ def test_error_result_is_not_verified(system, vendor):
     tool, client, token, result = run_tool(connections, ts, "acme__list_issues", {"team": "X"})
     assert result["is_error"] is True
     assert tool.verify(client, token, "account", result) is False
+
+
+@pytest.mark.parametrize("vendor_text", ["Reconnect now", "Needs authorization"])
+def test_vendor_error_text_is_detail_after_a_fixed_message(system, vendor, vendor_text):
+    from aedrova_site.bud_tools.http import VendorError
+
+    connections, dot, user = system
+    connect(connections, dot, user)
+    ts = toolset(connections, dot, user)
+    vendor.rpc_error = vendor_text
+    with pytest.raises(VendorError) as caught:
+        run_tool(connections, ts, "acme__list_issues", {"team": "ENG"})
+    assert str(caught.value) == "Acme returned an error."
+    assert caught.value.detail == vendor_text
+
+
+def test_vendor_error_text_while_listing_never_asks_for_authorization(system, vendor):
+    connections, dot, user = system
+    connect(connections, dot, user)
+    vendor.rpc_error = "Needs authorization"
+    _, blocked = acme(toolset(connections, dot, user))
+    assert blocked["acme.list_issues"]["reason"] == "temporarily unavailable"
+    [row] = connections.workspace.rows(dot["workspace_id"])
+    assert row["status"] == "Connected"
 
 
 def test_each_call_uses_a_fresh_session_and_drops_dropped_args(system, vendor, monkeypatch):

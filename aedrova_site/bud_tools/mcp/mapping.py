@@ -22,7 +22,7 @@ from dataclasses import dataclass
 
 from aedrova_site.bud_providers import CATALOG
 from aedrova_site.bud_tools.http import Uncertain
-from aedrova_site.bud_tools.mcp.client import McpClient, McpError, Unclear
+from aedrova_site.bud_tools.mcp.client import McpClient, McpError, McpVendorError, Unclear
 from aedrova_site.bud_tools.registry import WRITE_FLAGS, Drift, Tool, register
 from aedrova_site.store import Denied
 
@@ -209,6 +209,10 @@ class _Run:
             mcp = McpClient(url, token, client)
             try:
                 answer = mcp.call(spec.vendor, arguments)
+            except McpVendorError as error:  # the vendor's text stays untrusted detail
+                raise McpVendorError(
+                    CATALOG[provider][0] + " returned an error.", error.detail
+                ) from None
             except Unclear as error:
                 if spec.effect == "write":
                     raise Uncertain(

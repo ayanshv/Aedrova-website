@@ -201,7 +201,7 @@ def test_json_rpc_error_message_truncated():
     mcp, _ = make(reply)
     with pytest.raises(McpError) as caught:
         mcp.call("x", {})
-    assert str(caught.value) == long[:300]
+    assert caught.value.detail == long[:300]
 
 
 def test_oversize_body_refused():
@@ -282,3 +282,26 @@ def test_endless_keepalive_stream_hits_deadline():
     with pytest.raises(McpError, match="^The MCP server took too long to answer.$"):
         mcp.call("x", {})
     assert len(reads) < 100
+
+
+@pytest.mark.parametrize("vendor_text", ["Reconnect now", "Needs authorization"])
+def test_json_rpc_error_text_is_detail_never_the_message(vendor_text):
+    from aedrova_site.bud_tools.http import VendorError
+
+    def reply(message, request):
+        return httpx.Response(
+            200,
+            json={
+                "jsonrpc": "2.0",
+                "id": message["id"],
+                "error": {"code": 1, "message": vendor_text},
+            },
+        )
+
+    mcp, _ = make(reply)
+    for action in (lambda: mcp.call("x", {}), mcp.list_tools):
+        with pytest.raises(McpError) as caught:
+            action()
+        assert isinstance(caught.value, VendorError)
+        assert str(caught.value) == "The MCP server returned an error."
+        assert caught.value.detail == vendor_text
