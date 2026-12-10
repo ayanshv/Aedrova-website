@@ -145,7 +145,7 @@ class BudOAuth:
                 CATALOG[provider][0] + " connects with your own API key, not account sign-in."
             )
         if bud is not None:
-            dot, user = self.dots.dot(session, workspace, bud)
+            dot, user = self.dots.dot(session, workspace, bud, guests=False)
             workspace = dot["workspace_id"]
         else:
             dot = None

@@ -21,7 +21,7 @@ from aedrova_site.bud_providers import (
 )
 from aedrova_site.bud_tools import actions
 from aedrova_site.store import Denied
-from aedrova_site.workspace_connections import WorkspaceConnections
+from aedrova_site.workspace_connections import GUEST, WorkspaceConnections
 
 SCHEMA = """CREATE TABLE IF NOT EXISTS bud_connections (
  id TEXT PRIMARY KEY, dot TEXT NOT NULL, workspace TEXT NOT NULL, user_id TEXT NOT NULL,
@@ -98,12 +98,17 @@ class BudConnections:
         return self.workspace.rows(dot["workspace_id"], prune=prune)
 
     def member(self, session, workspace):
-        """The workspace id and the signed-in member's id; raises unless they belong to it."""
+        """The workspace id and the signed-in member's id; raises unless they belong to it.
+
+        Guests may not manage the workspace's shared tools."""
         from aedrova_site.dots import identifier
 
         self.dots.enabled()
         workspace = identifier(workspace)
-        return workspace, self.dots.identity.require(session, workspace)["id"]
+        user = self.dots.identity.require(session, workspace)
+        if user.get("workspace_role") == "guest":
+            raise Denied(GUEST)
+        return workspace, user["id"]
 
     def is_admin(self, session, workspace):
         """True for a workspace owner or admin, resolved as billing access is."""
@@ -159,7 +164,7 @@ class BudConnections:
         oauth=None,
     ):
         """Per-Bud entry point kept for older desktops; the connection is the workspace's."""
-        dot, _ = self.dots.dot(session, workspace, dot_id)
+        dot, _ = self.dots.dot(session, workspace, dot_id, guests=False)
         return self.connect_workspace(
             session, workspace, provider, resource, credential, hours, oauth=oauth, dot=dict(dot)
         )
@@ -360,7 +365,7 @@ class BudConnections:
 
     def disconnect(self, session, workspace, dot_id, connection_id):
         """Per-Bud entry point kept for older desktops."""
-        dot, _ = self.dots.dot(session, workspace, dot_id)
+        dot, _ = self.dots.dot(session, workspace, dot_id, guests=False)
         return self.disconnect_workspace(session, workspace, connection_id, dot=dict(dot))
 
     def disconnect_workspace(self, session, workspace, connection_id, *, dot=None):
@@ -376,8 +381,8 @@ class BudConnections:
         return {"disconnected": True, "provider_revoked": False}
 
     def switch(self, session, workspace, dot_id, provider, off):
-        """Switch a workspace tool off (or back on) for one Bud; any member may."""
-        dot, user = self.dots.dot(session, workspace, dot_id)
+        """Switch a workspace tool off (or back on) for one Bud; any member but a guest may."""
+        dot, user = self.dots.dot(session, workspace, dot_id, guests=False)
         if provider not in CATALOG:
             raise Denied("Choose a supported tool.")
         self.workspace.set_off(dot["workspace_id"], dot["id"], provider, off)
@@ -532,7 +537,7 @@ def install(app, dots, auth):
 
     @app.get("/api/buds/connections")
     def connections(request: Request, workspace: UUID, dot: UUID):
-        row, user = dots.dot(auth(request), str(workspace), str(dot))
+        row, user = dots.dot(auth(request), str(workspace), str(dot), guests=False)
         return {"items": service.listing(row, user)}
 
     @app.post("/api/buds/connections")

@@ -532,3 +532,52 @@ def test_workspace_connection_routes(tmp_path):
         # Outsiders see nothing.
         app.state.identity.require.side_effect = Denied("No membership")
         assert client.get(base, headers=bearer).status_code == 403
+
+
+def test_guests_cannot_manage_workspace_tools(tmp_path):
+    from fastapi.testclient import TestClient
+
+    from aedrova_site.workspace_connections import GUEST
+
+    app, dot = workspace_app(tmp_path)
+    workspace = dot["workspace_id"]
+    bearer = {"authorization": "Bearer fixture"}
+    base = "/api/workspaces/" + workspace + "/connections"
+    tool = "/api/workspaces/" + workspace + "/buds/" + dot["id"] + "/tools/figma"
+    body = {"provider": "figma", "resource": "fileKey123", "credential": "private-fixture-token"}
+    with TestClient(app) as client:
+        as_member(app, "member-a", admin=False)
+        connection = client.post(base, json=body, headers=bearer).json()["id"]
+
+        def guest(token, workspace, *, billing=False):
+            if billing:
+                raise Denied("Only an authorized workspace owner or admin can manage billing.")
+            return {"id": "guest-g", "workspace_role": "guest"}
+
+        app.state.identity.require.side_effect = guest
+        oauth = {"workspace": workspace, "provider": "figma", "resource": "fileKey123"}
+        old = {"workspace": workspace, "dot": dot["id"]}
+        responses = [
+            client.get(base, headers=bearer),
+            client.post(base, json=body, headers=bearer),
+            client.delete(base + "/" + connection, headers=bearer),
+            client.put(tool, json={"off": True}, headers=bearer),
+            client.post("/api/buds/oauth/start", json=oauth, headers=bearer),
+            client.post("/api/buds/oauth/start", json={**oauth, "dot": dot["id"]}, headers=bearer),
+            client.get("/api/buds/connections", params=old, headers=bearer),
+            client.post("/api/buds/connections", json={**body, **old}, headers=bearer),
+            client.post(
+                "/api/buds/connections/disconnect",
+                json={**old, "connection": connection},
+                headers=bearer,
+            ),
+        ]
+        for response in responses:
+            assert response.status_code == 403 and response.json() == {"error": GUEST}
+        assert app.state.dots.connections.workspace.off(workspace, dot["id"]) == set()
+        # A regular member still manages them.
+        app.state.identity.require.side_effect = None
+        app.state.identity.require.return_value = {"id": "member-a", "workspace_role": "member"}
+        assert client.get(base, headers=bearer).json()["items"][0]["id"] == connection
+        assert client.put(tool, json={"off": True}, headers=bearer).status_code == 200
+        assert client.delete(base + "/" + connection, headers=bearer).status_code == 200

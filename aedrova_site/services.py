@@ -110,7 +110,8 @@ class Identity:
                 if billing
                 else "You no longer have access to this workspace."
             )
-        return user
+        # The membership role rides along so callers need no second lookup.
+        return {**user, "workspace_role": memberships[0]["role"]}
 
 
 class Payments:

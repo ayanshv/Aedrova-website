@@ -308,10 +308,15 @@ class DotService:
                 },
             )
 
-    def dot(self, token, workspace, dot_id):
+    def dot(self, token, workspace, dot_id, *, guests=True):
+        """``guests=False`` refuses workspace guests, for routes that manage shared tools."""
         self.enabled()
         workspace, dot_id = identifier(workspace), identifier(dot_id)
         user = self.identity.require(token, workspace)
+        if not guests and user.get("workspace_role") == "guest":
+            from aedrova_site.workspace_connections import GUEST
+
+            raise Denied(GUEST)
         with self.store.tx() as db:
             db.execute(text("DELETE FROM dot_grants WHERE expires<:t"), {"t": int(time.time())})
             db.execute(

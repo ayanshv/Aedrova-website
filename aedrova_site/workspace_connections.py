@@ -17,6 +17,7 @@ LOCK = 73114013
 MEMBER_ROLES = frozenset({"owner", "admin", "member"})
 LIMIT = 100
 KINDS = frozenset({"oauth", "api_key", "token", "mcp", "browser"})
+GUEST = "Guests can't manage workspace tools."
 DENIED = "Only the person who connected this tool or a workspace admin can disconnect it."
 FULL = "This workspace has reached 100 connected tools."
 MIGRATION = "bud_connections"
