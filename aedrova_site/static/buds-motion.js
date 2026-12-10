@@ -86,7 +86,8 @@
   function draw(row, closed) {
     const color = (row.el.dataset.budColor || '').toUpperCase();
     const configured = paletteColors.indexOf(color);
-    const custom = configured < 0 && /^#[0-9A-F]{6}$/.test(color) && color !== '#4388F5';
+    const custom = configured < 0 && /^#[0-9A-F]{6}$/.test(color) && color !== '#4388F5'
+      && color !== baseColors[row.index].toUpperCase();
     const selected = row.el.hasAttribute('data-bud-color') ? Math.max(0, configured) : palette;
     if (row.closed === closed && row.palette === selected) return;
     const {ctx, index} = row;
