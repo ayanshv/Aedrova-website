@@ -526,7 +526,7 @@ def test_unexpected_vendor_failure_blocks_only_that_vendor(
         monkeypatch.setattr(connections, "access", access)
     else:
 
-        def endpoint(row):
+        def endpoint(row, config):
             raise RuntimeError("private detail")
 
         register_vendor("acme", endpoint, MAPPED)

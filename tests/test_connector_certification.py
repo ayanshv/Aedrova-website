@@ -20,7 +20,6 @@ dot_system = _dot_system
 RESOURCES = {
     "buffer": "org-1",
     "github": "owner/repository",
-    "supabase": "a" * 20,
     "figma": "fileKey123",
     "notion": "11111111-1111-1111-1111-111111111111",
     "stripe": "acct_Test123",

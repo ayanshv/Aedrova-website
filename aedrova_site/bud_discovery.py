@@ -5,6 +5,7 @@ from urllib.parse import urlencode
 from aedrova_site.bud_providers import ReadProvider, validate_resource
 from aedrova_site.store import Denied
 
+# Supabase is a picker too; its projects are listed over MCP (``mcp.supabase.projects``).
 PICKERS = {"github", "supabase", "notion", "vercel", "buffer"}
 
 
@@ -47,11 +48,6 @@ def resources(provider, token, transport=None, *, team=""):
                 )
                 for repo in data.get("repositories", [])[:100]:
                     add(repo["full_name"], repo["full_name"])
-        elif provider == "supabase":
-            for project in reader.request(
-                token, "https://api.supabase.com/v1/projects", list_response=True
-            )[:100]:
-                add(project.get("ref") or project["id"], project.get("name"))
         elif provider == "notion":
             data = reader.request(
                 token,

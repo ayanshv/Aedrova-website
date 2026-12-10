@@ -202,12 +202,6 @@ def test_provider_failures_do_not_leak_secrets_or_follow_redirect(status):
         ("figma", "fileKey123", {"name": "Design", "document": {"children": []}}, "design"),
         ("notion", str(uuid4()), {"properties": {}, "results": []}, "page"),
         (
-            "supabase",
-            "abcdefghijklmnopqrst",
-            {"id": "abcdefghijklmnopqrst", "name": "Project", "api_keys": ["must-not-return"]},
-            "project",
-        ),
-        (
             "stripe",
             "acct_example123",
             {

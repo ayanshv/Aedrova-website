@@ -102,13 +102,10 @@ def test_real_read_required_encrypted_credentials_and_poll_bound_to_account(syst
         ("github", "owner/repo"),
         ("figma", "fileKey123"),
         ("notion", str(uuid4())),
-        ("supabase", "a" * 20),
     ],
 )
 def test_fixed_endpoints_provider_scopes_pkce_and_confidential_exchange(system, provider, resource):
     oauth, _, _, seen = system
-    if provider == "supabase":
-        oauth.config.origin = "https://connections.example.test"
     state, payload, target = started(system, provider, resource)
     parsed = urlparse(target)
     assert parsed.hostname == urlparse(PROVIDERS[provider][0]).hostname
@@ -135,8 +132,6 @@ def test_fixed_endpoints_provider_scopes_pkce_and_confidential_exchange(system, 
     assert body["redirect_uri"] == oauth.redirect(provider)
     if provider != "github":
         assert request.headers["authorization"].startswith("Basic ")
-    if provider == "supabase":
-        assert "scope" not in params
 
 
 def test_wrong_browser_provider_replay_and_expiry_are_blocked(system):
@@ -237,7 +232,7 @@ def test_bad_token_responses_fail_closed_without_leaking_secrets(system, respons
         transport=httpx.MockTransport(lambda _: response), follow_redirects=False
     )
     with pytest.raises(Denied) as error:
-        oauth.token("supabase", code="code", verifier="verifier")
+        oauth.token("figma", code="code", verifier="verifier")
     assert "private-token" not in str(error.value)
 
 
@@ -515,20 +510,20 @@ def test_sign_in_first_keeps_token_private_and_requires_verified_resource(system
 
 def test_discovered_resources_are_account_bound_and_not_arbitrary(system, monkeypatch):
     oauth, _, _, _ = system
-    oauth.config.origin = "https://connections.example.test"
+    page, other = str(uuid4()), str(uuid4())
     monkeypatch.setattr(
-        "aedrova_site.bud_oauth.resources", lambda *args: [{"id": "a" * 20, "name": "My app"}]
+        "aedrova_site.bud_oauth.resources", lambda *args: [{"id": page, "name": "My page"}]
     )
-    state, payload, _ = started(system, "supabase", "")
-    oauth.callback("supabase", state, payload["proof"], "code")
-    assert oauth.status("session", state)["resources"][0]["name"] == "My app"
+    state, payload, _ = started(system, "notion", "")
+    oauth.callback("notion", state, payload["proof"], "code")
+    assert oauth.status("session", state)["resources"][0]["name"] == "My page"
     with pytest.raises(Denied, match="authorized account"):
-        oauth.select("session", state, "b" * 20)
+        oauth.select("session", state, other)
     assert oauth.state(state)[0]["status"] == "choose_resource"
-    oauth.connections.providers["supabase"].execute = MagicMock(return_value={"records": {}})
-    oauth.select("session", state, "a" * 20)
-    oauth.connections.providers["supabase"].execute.assert_called_once_with(
-        "oauth-access-private", "a" * 20, "project", oauth=True
+    oauth.connections.providers["notion"].execute = MagicMock(return_value={"records": {}})
+    oauth.select("session", state, page)
+    oauth.connections.providers["notion"].execute.assert_called_once_with(
+        "oauth-access-private", page, "page", oauth=True
     )
 
 
@@ -583,18 +578,8 @@ def test_revoked_refresh_returned_with_http_200_requires_reauthorization(system,
         oauth.token(provider, refresh="revoked-refresh-private")
 
 
-def test_supabase_revoked_refresh_not_found_requires_reauthorization(system):
-    oauth, _, _, _ = system
-    oauth.config.supabase_bud_client_id = "client-id"
-    oauth.config.supabase_bud_client_secret = "client-secret"
-    oauth.client.close()
-    oauth.client = httpx.Client(
-        transport=httpx.MockTransport(
-            lambda request: httpx.Response(404, json={"message": "Token not found"})
-        )
-    )
-    with pytest.raises(Denied, match="^Needs authorization$"):
-        oauth.token("supabase", refresh="revoked-refresh-private")
+# Supabase's revoked refresh token (404 from its token endpoint) is covered in
+# test_mcp_supabase now that it signs in through its hosted MCP server.
 
 
 def test_granted_scopes_are_saved_on_the_connection(system):

@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 from aedrova_site.bud_discovery import PICKERS, resources
-from aedrova_site.bud_providers import CATALOG, MCP_RESOURCE, META, validate_resource
+from aedrova_site.bud_providers import CATALOG, MCP_PINNED, MCP_RESOURCE, META, validate_resource
 from aedrova_site.bud_tools.mcp.auth import MCP_ENDPOINTS, InvalidClient, McpAuth, endpoint
 from aedrova_site.bud_tools.scopes import REQUESTED, WRITE_SCOPE, grantable_scopes, requested
 from aedrova_site.connection_confirmation import TEMPLATES, confirmation
@@ -49,11 +49,6 @@ PROVIDERS = {
     "notion": (
         "https://api.notion.com/v1/oauth/authorize",
         "https://api.notion.com/v1/oauth/token",
-        "",
-    ),
-    "supabase": (
-        "https://api.supabase.com/v1/oauth/authorize",
-        "https://api.supabase.com/v1/oauth/token",
         "",
     ),
 }
@@ -148,11 +143,15 @@ class BudOAuth:
                     "The Aedrova owner must configure this provider’s OAuth app first. "
                     "Your Bud can be saved while account sign-in is set up."
                 )
+            if provider == "supabase" and not self.config.origin.startswith("https://"):
+                return (
+                    "Supabase requires an HTTPS callback. Aedrova’s owner must configure "
+                    "the HTTPS connection service before account sign-in is available."
+                )
             return ""
         if provider == "vercel" and not self.config.vercel_bud_slug:
             return "The Aedrova owner must register its Vercel integration first."
         if provider in {
-            "supabase",
             "stripe",
             "vercel",
             "buffer",
@@ -390,6 +389,14 @@ class BudOAuth:
             "issuer": issuer,
         }
 
+    def mcp_choices(self, provider, access):
+        """The resources a pinned MCP provider's sign-in may pick, for the picker only."""
+        from aedrova_site.bud_tools.mcp import supabase
+
+        if provider != supabase.PROVIDER:
+            raise Denied("Choose a supported tool and resource.")
+        return supabase.projects(access, self.client)
+
     def token_response(self, token_url, provider, refresh, **kwargs):
         """POST to a token endpoint and return its JSON object, failing closed."""
         headers = {"Accept": "application/json"}
@@ -471,13 +478,10 @@ class BudOAuth:
                 result, refresh, 28800 if provider == "github" else 3600
             )
             scope = result.get("scope")
-            if scope and provider in {"figma", "supabase"}:
+            if scope and provider == "figma":
                 scopes = set(scope.replace(",", " ").split() if isinstance(scope, str) else scope)
-                allowed = {
-                    # Reading the design, plus posting and reading back Bud comments.
-                    "figma": {"file_content:read", "file_comments:read", "file_comments:write"},
-                    "supabase": {"projects:read"},
-                }[provider]
+                # Reading the design, plus posting and reading back Bud comments.
+                allowed = {"file_content:read", "file_comments:read", "file_comments:write"}
                 if not scopes <= allowed:
                     raise Denied(
                         "This OAuth app requests excessive permissions. Ask the owner "
@@ -525,20 +529,27 @@ class BudOAuth:
                 provider, code=code, verifier=payload["verifier"], issuer=payload.get("issuer")
             )
             resource = payload["resource"]
-            if is_mcp(provider):
+            if is_mcp(provider) and provider not in MCP_PINNED:
                 resource = MCP_RESOURCE  # the vendor account; no picker
+            if provider in MCP_PINNED:
+                # The member picks one project from the account they signed in to; a project
+                # chosen beforehand is kept only if the account has it.
+                payload["choices"] = self.mcp_choices(provider, token["access"])
+                if resource not in {choice["id"] for choice in payload["choices"]}:
+                    resource = ""
             if provider == "stripe":
                 if resource and resource != token["actor"]:
                     raise Denied("The provider authorized a different account.")
                 resource = token["actor"]
             if not resource:
                 payload["token"] = token
-                payload["choices"] = resources(
-                    provider,
-                    token["access"],
-                    self.transport,
-                    **({"team": token.get("team", "")} if provider == "vercel" else {}),
-                )
+                if provider not in MCP_PINNED:
+                    payload["choices"] = resources(
+                        provider,
+                        token["access"],
+                        self.transport,
+                        **({"team": token.get("team", "")} if provider == "vercel" else {}),
+                    )
                 if provider == "vercel" and len(payload["choices"]) == 1:
                     resource = payload["choices"][0]["id"]
                 else:

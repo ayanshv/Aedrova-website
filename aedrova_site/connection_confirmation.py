@@ -12,9 +12,7 @@ COPY = {
         "Choose channels in Social; every post needs your approval."
     ),
     "github": "can now read your repository, issues, pull requests and deployments.",
-    "supabase": (
-        "can now check your project’s health and region. Database rows and keys stay private."
-    ),
+    "supabase": "can now read your project’s tables, migrations, logs and advisors.",
     "figma": "can now explore the structure and labels in your selected design file.",
     "notion": "can now read the page you shared and its content.",
     "stripe": "can now check your account’s available and pending balance.",

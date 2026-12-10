@@ -39,6 +39,12 @@ SCHEMA = [
 RETIRED_ROWS = text("DELETE FROM workspace_connections WHERE provider IN :retired").bindparams(
     bindparam("retired", expanding=True)
 )
+# Supabase grants made before it moved to its hosted MCP server hold management-API tokens
+# the MCP server does not accept: people reconnect once. MCP rows are never touched.
+REAUTHORIZE = text(
+    "UPDATE workspace_connections SET status='Needs authorization' "
+    "WHERE provider='supabase' AND kind<>'mcp' AND status<>'Needs authorization'"
+)
 
 
 class WorkspaceConnections:
@@ -64,6 +70,11 @@ class WorkspaceConnections:
                     text("INSERT INTO workspace_connection_migrations VALUES(:n,:t)"),
                     {"n": MIGRATION, "t": int(time.time())},
                 )
+            # Every start, after the per-Bud migration (which may have been deferred), so a
+            # grant it carries over later is caught too. Idempotent; never deletes.
+            marked = db.execute(REAUTHORIZE).rowcount
+            if marked:
+                LOG.info("Supabase connections needing reauthorization: %d", marked)
 
     def authority_available(self, db):
         if self.functions is not None:

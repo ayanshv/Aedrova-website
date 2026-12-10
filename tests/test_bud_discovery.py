@@ -11,7 +11,6 @@ from aedrova_site.store import Denied
     "provider,expected",
     [
         ("github", "owner/repo"),
-        ("supabase", "a" * 20),
         ("notion", "11111111-1111-1111-1111-111111111111"),
     ],
 )
@@ -25,8 +24,6 @@ def test_discovery_uses_fixed_hosts_and_named_authorized_choices(provider, expec
             data = {"installations": [{"id": 23}]}
         elif req.url.path == "/user/installations/23/repositories":
             data = {"repositories": [{"full_name": expected}]}
-        elif req.url.path == "/v1/projects":
-            data = [{"id": expected, "name": "My app"}]
         else:
             assert str(req.url) == "https://api.notion.com/v1/search"
             data = {

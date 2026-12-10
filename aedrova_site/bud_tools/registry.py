@@ -69,6 +69,7 @@ WRITE_FLAGS = {
     "stripe": "stripe_bud_writes",
     "vercel": "vercel_bud_writes",
     "linear": "linear_bud_writes",
+    "supabase": "supabase_bud_writes",
 }
 
 

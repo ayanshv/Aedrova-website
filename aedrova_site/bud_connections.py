@@ -205,7 +205,7 @@ class BudConnections:
             raise Denied("Choose an access lifetime from 1 hour to 90 days.")
 
         if mcp:
-            self.list_mcp_tools(provider, credential)
+            self.list_mcp_tools(provider, credential, resource)
             tools = ()
         elif api_key:
             # The customer's own key: one real read proves it works without spending more.
@@ -265,14 +265,16 @@ class BudConnections:
         self.audit(workspace, user, "connector_authorized:" + provider, dot)
         return {"connected": True, "id": connection_id}
 
-    def list_mcp_tools(self, provider, token):
-        """Prove a new MCP sign-in works by listing the vendor's tools, else refuse it."""
-        from aedrova_site.bud_tools.mcp.auth import endpoint
+    def list_mcp_tools(self, provider, token, resource):
+        """Prove a new MCP sign-in works by listing the vendor's tools on the endpoint the
+        connection will use (Supabase: its one project), else refuse it."""
         from aedrova_site.bud_tools.mcp.client import McpClient
+        from aedrova_site.bud_tools.mcp.mapping import endpoint_for
 
         name = CATALOG[provider][0]
+        url = endpoint_for(provider, {"resource": resource}, self.dots.config)
         try:
-            McpClient(endpoint(provider), token, self.oauth.client).list_tools()
+            McpClient(url, token, self.oauth.client).list_tools()
         except Denied:  # the reason may carry vendor text; the member needs only this
             raise Denied(
                 name + " did not let Aedrova list its tools. Connect " + name + " again."

@@ -1,0 +1,644 @@
+{
+  "_provenance": "Provisional. Built by hand on 2026-12-10 from Supabase's public MCP docs (https://supabase.com/docs/guides/getting-started/mcp) and the tool definitions in the supabase-community/supabase-mcp repository (packages/mcp-server-supabase/src/tools), not captured from a live tools/list. 'tools' is the project-scoped list (?project_ref=...), where project_id is injected and left out of every schema; 'account_tools' are the extra tools listed without project_ref. Tools whose annotations say readOnlyHint false are left out under read_only=true. Descriptions are shortened and JSON Schema details ($schema, additionalProperties, defaults, required) are best guesses at the zod conversion. Replace with a live capture and re-pin before turning on AEDROVA_SUPABASE_BUD_WRITES.",
+  "tools": [
+    {
+      "name": "search_docs",
+      "title": "Search docs",
+      "description": "Search the Supabase documentation using GraphQL.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "graphql_query": {
+            "type": "string",
+            "description": "GraphQL query string"
+          }
+        },
+        "required": [
+          "graphql_query"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Search docs",
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "list_tables",
+      "title": "List tables",
+      "description": "Lists all tables in one or more schemas. By default returns a compact summary.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "schemas": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "List of schemas to include. Defaults to [\"public\"].",
+            "default": [
+              "public"
+            ]
+          },
+          "verbose": {
+            "type": "boolean",
+            "description": "When true, includes column details, primary keys, and foreign key constraints.",
+            "default": false
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "List tables",
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "list_extensions",
+      "title": "List extensions",
+      "description": "Lists all extensions in the database.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "List extensions",
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "list_migrations",
+      "title": "List migrations",
+      "description": "Lists all migrations in the database.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "List migrations",
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "apply_migration",
+      "title": "Apply migration",
+      "description": "Applies a migration to the database. Use this when executing DDL operations.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The name of the migration in snake_case"
+          },
+          "query": {
+            "type": "string",
+            "description": "The SQL query to apply"
+          }
+        },
+        "required": [
+          "name",
+          "query"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Apply migration",
+        "readOnlyHint": false
+      }
+    },
+    {
+      "name": "execute_sql",
+      "title": "Execute SQL",
+      "description": "Executes raw SQL in the Postgres database.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "The SQL query to execute"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Execute SQL",
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "get_logs",
+      "title": "Get project logs",
+      "description": "Gets logs for a Supabase project by service type.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "service": {
+            "type": "string",
+            "enum": [
+              "api",
+              "branch-action",
+              "postgres",
+              "edge-function",
+              "edge-function-runtime",
+              "auth",
+              "storage",
+              "realtime"
+            ],
+            "description": "The service to fetch logs for"
+          },
+          "iso_timestamp_start": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The start of the log window as an ISO 8601 timestamp, including a UTC \"Z\" suffix or explicit offset. Defaults to 24 hours before the end of the window."
+          },
+          "iso_timestamp_end": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The end of the log window as an ISO 8601 timestamp, including a UTC \"Z\" suffix or explicit offset. Defaults to the current time."
+          }
+        },
+        "required": [
+          "service"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Get project logs",
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "get_advisors",
+      "title": "Get project advisors",
+      "description": "Gets a list of advisory notices for the Supabase project.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "type": {
+            "type": "string",
+            "enum": [
+              "security",
+              "performance",
+              "health"
+            ],
+            "description": "The type of advisors to fetch"
+          }
+        },
+        "required": [
+          "type"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Get project advisors",
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "get_project_url",
+      "title": "Get project URL",
+      "description": "Gets the API URL for a project.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Get project URL",
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "get_publishable_keys",
+      "title": "Get publishable keys",
+      "description": "Gets all publishable API keys for a project.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Get publishable keys",
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "generate_typescript_types",
+      "title": "Generate TypeScript types",
+      "description": "Generates TypeScript types for a project.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Generate TypeScript types",
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "list_edge_functions",
+      "title": "List Edge Functions",
+      "description": "Lists all Edge Functions in a Supabase project.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "List Edge Functions",
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "get_edge_function",
+      "title": "Get Edge Function",
+      "description": "Retrieves file contents for an Edge Function in a Supabase project.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "function_slug": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "function_slug"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Get Edge Function",
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "deploy_edge_function",
+      "title": "Deploy Edge Function",
+      "description": "Deploys an Edge Function to a Supabase project.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "The name of the function"
+          },
+          "entrypoint_path": {
+            "type": "string",
+            "default": "index.ts",
+            "description": "The entrypoint of the function"
+          },
+          "verify_jwt": {
+            "type": "boolean",
+            "default": true
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$schema": "http://json-schema.org/draft-07/schema#",
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "content": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "name",
+                "content"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "name",
+          "files"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Deploy Edge Function",
+        "readOnlyHint": false
+      }
+    },
+    {
+      "name": "create_branch",
+      "title": "Create branch",
+      "description": "Creates a development branch on a Supabase project.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "default": "develop",
+            "description": "Name of the branch to create"
+          },
+          "confirm_cost_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "confirm_cost_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Create branch",
+        "readOnlyHint": false
+      }
+    },
+    {
+      "name": "list_branches",
+      "title": "List branches",
+      "description": "Lists all development branches of a Supabase project.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "List branches",
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "delete_branch",
+      "title": "Delete branch",
+      "description": "Deletes a development branch.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "branch_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "branch_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Delete branch",
+        "readOnlyHint": false
+      }
+    },
+    {
+      "name": "merge_branch",
+      "title": "Merge branch",
+      "description": "Merges migrations and edge functions from a development branch to production.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "branch_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "branch_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Merge branch",
+        "readOnlyHint": false
+      }
+    },
+    {
+      "name": "reset_branch",
+      "title": "Reset branch",
+      "description": "Resets migrations of a development branch.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "branch_id": {
+            "type": "string"
+          },
+          "migration_version": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "branch_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Reset branch",
+        "readOnlyHint": false
+      }
+    },
+    {
+      "name": "rebase_branch",
+      "title": "Rebase branch",
+      "description": "Rebases a development branch on production.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "branch_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "branch_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Rebase branch",
+        "readOnlyHint": false
+      }
+    }
+  ],
+  "account_tools": [
+    {
+      "name": "list_organizations",
+      "title": "List organizations",
+      "description": "Lists all organizations that the user is a member of.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "List organizations",
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "get_organization",
+      "title": "Get organization",
+      "description": "Gets details for an organization.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The organization ID"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Get organization",
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "list_projects",
+      "title": "List projects",
+      "description": "Lists all Supabase projects for the user.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "List projects",
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "get_project",
+      "title": "Get project",
+      "description": "Gets details for a Supabase project.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "The project ID"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Get project",
+        "readOnlyHint": true
+      }
+    },
+    {
+      "name": "create_project",
+      "title": "Create project",
+      "description": "Creates a new Supabase project.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "region": {
+            "type": "string"
+          },
+          "organization_id": {
+            "type": "string"
+          },
+          "confirm_cost_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "organization_id",
+          "confirm_cost_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Create project",
+        "readOnlyHint": false
+      }
+    },
+    {
+      "name": "pause_project",
+      "title": "Pause project",
+      "description": "Pauses a Supabase project.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Pause project",
+        "readOnlyHint": false
+      }
+    },
+    {
+      "name": "restore_project",
+      "title": "Restore project",
+      "description": "Restores a Supabase project.",
+      "inputSchema": {
+        "$schema": "http://json-schema.org/draft-07/schema#",
+        "type": "object",
+        "properties": {
+          "project_id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "project_id"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "title": "Restore project",
+        "readOnlyHint": false
+      }
+    }
+  ]
+}

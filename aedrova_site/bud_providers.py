@@ -32,12 +32,13 @@ CATALOG = {
             "deployments": "Deployments",
         },
     ),
+    # Over Supabase's hosted MCP server, pinned to one project; no native reads.
     "supabase": (
         "Supabase",
         "Code & delivery",
-        "Project health and region; no rows, SQL or keys",
+        "Tables, migrations, logs and advisors for one project",
         "project reference",
-        {"project": "Project health"},
+        {},
     ),
     "figma": (
         "Figma",
@@ -184,6 +185,8 @@ CATALOG = {
 }
 # The resource an MCP connection stores: the whole vendor account the member signed in to.
 MCP_RESOURCE = "workspace"
+# MCP providers pinned to one resource the member picks after sign-in, by its pattern.
+MCP_PINNED = {"supabase": r"[a-z]{20}"}
 # The resource a browser connection stores: the tool itself, used in the person's browser.
 BROWSER_RESOURCE = "browser"
 
@@ -204,7 +207,7 @@ class Meta:
 META = {
     "buffer": Meta("native", {"marketing": True, "product": False}),
     "github": Meta("native", {"builder": True, "product": False}),
-    "supabase": Meta("native", {"builder": True, "product": False}),
+    "supabase": Meta("mcp", {"builder": True, "product": False}),
     "figma": Meta(
         "native", {"designer": True, "product": False, "marketing": False, "builder": False}
     ),
@@ -321,6 +324,10 @@ def validate_resource(provider, value):
         raise Denied("Choose a supported tool and resource.")
     meta = META.get(provider)
     if meta is not None and meta.kind == "mcp":
+        if provider in MCP_PINNED:
+            if not re.fullmatch(MCP_PINNED[provider], value):
+                raise Denied("Choose a " + CATALOG[provider][0] + " project from your account.")
+            return value
         if value != MCP_RESOURCE:
             raise Denied("Connect " + CATALOG[provider][0] + " through account sign-in.")
         return value
@@ -340,7 +347,6 @@ def validate_resource(provider, value):
     patterns = {
         "buffer": r"[A-Za-z0-9_-]{1,120}",
         "github": r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}",
-        "supabase": r"[a-z]{20}",
         "figma": r"[A-Za-z0-9_-]{5,100}",
         "stripe": r"acct_[A-Za-z0-9]{5,100}",
         "vercel": r"prj_[A-Za-z0-9]{5,100}",
@@ -471,12 +477,6 @@ class ReadProvider:
             }
             source = "https://www.figma.com/design/" + resource
             coverage = "Top 20 pages and 20 top-level frames per page; no image analysis"
-        elif self.key == "supabase":
-            row = get("https://api.supabase.com/v1/projects/" + resource)
-            if row.get("id") != resource:
-                raise Denied("The project does not match the selected resource.")
-            records = {k: row.get(k) for k in ("id", "name", "region", "status", "created_at")}
-            source = "https://supabase.com/dashboard/project/" + resource
         elif self.key == "stripe":
             if not oauth and not token.startswith(("rk_live_", "rk_test_")):
                 raise Denied(

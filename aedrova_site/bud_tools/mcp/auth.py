@@ -27,13 +27,19 @@ from sqlalchemy import inspect, text
 from aedrova_site.store import Denied
 
 # The hosted MCP endpoint each ``mcp`` provider signs in to. One source for every caller.
+# It is also the OAuth ``resource`` (RFC 8707). Supabase adds the connection's project to
+# this base per call (``supabase.endpoint``); its protected-resource document names the base.
 MCP_ENDPOINTS: dict[str, str] = {
     "linear": "https://mcp.linear.app/mcp",
+    "supabase": "https://mcp.supabase.com/mcp",
 }
 # The authorization server each provider's endpoint must name; anything else is refused
 # before its metadata is fetched. From the vendor's published OAuth metadata.
 MCP_ISSUERS: dict[str, str] = {
     "linear": "https://mcp.linear.app",
+    # https://mcp.supabase.com/.well-known/oauth-protected-resource/mcp names this server,
+    # and its RFC 8414 metadata gives this issuer (checked 2026-12-10).
+    "supabase": "https://api.supabase.com",
 }
 LIMIT = 64 * 1024
 SCHEMA = """CREATE TABLE IF NOT EXISTS mcp_clients (

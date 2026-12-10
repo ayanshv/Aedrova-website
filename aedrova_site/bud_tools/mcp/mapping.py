@@ -6,7 +6,8 @@ model then sees that live schema. A missing or changed tool is blocked as drift 
 maintainer reviews it and updates the pin. Unmapped vendor tools are never kept or shown.
 
 Live tool lists are cached for ten minutes per workspace connection, and the cache entry is
-dropped when the connection's secret changes (a reconnect or a refreshed token). Every tool
+dropped when the connection's secret changes (a reconnect or a refreshed token) or its
+endpoint does (an endpoint built per connection can depend on a write flag). Every tool
 call opens its own MCP session over the caller's HTTP client. Results are untrusted text,
 capped at 12,000 characters.
 """
@@ -39,6 +40,8 @@ clock = time.monotonic
 # or the Denied a failed listing raised)
 _LIVE: dict[tuple, tuple[str, float, dict | Denied]] = {}
 _lock = threading.Lock()
+# provider -> its endpoint: a URL, or a callable (row, config) -> URL for one connection
+_ENDPOINTS: dict[str, str | Callable[[dict, object], str]] = {}
 
 
 @dataclass(frozen=True)
@@ -74,12 +77,25 @@ def pin(provider: str, client) -> dict[str, str]:
     }
 
 
-def _endpoint(endpoint, row):
-    return endpoint(row) if callable(endpoint) else endpoint
+def _config(connections):
+    return getattr(getattr(connections, "dots", None), "config", None)
 
 
-def _digest(secret):
-    return hashlib.sha256(str(secret).encode()).hexdigest()
+def _endpoint(endpoint, row, config):
+    return endpoint(row, config) if callable(endpoint) else endpoint
+
+
+def endpoint_for(provider: str, row: dict, config) -> str:
+    """The MCP endpoint one connection of a registered vendor uses."""
+    try:
+        endpoint = _ENDPOINTS[provider]
+    except KeyError:
+        raise Denied("Choose a supported tool and resource.") from None
+    return _endpoint(endpoint, row, config)
+
+
+def _digest(secret, endpoint=""):
+    return hashlib.sha256((str(secret) + "\n" + endpoint).encode()).hexdigest()
 
 
 def _fetch(endpoint, wanted, connections, row, client):
@@ -89,28 +105,29 @@ def _fetch(endpoint, wanted, connections, row, client):
     asked on every toolset; a reconnect (a new secret) asks again at once."""
     key = (row.get("workspace"), row["id"])
     now = clock()
+    url = _endpoint(endpoint, row, _config(connections))
     with _lock:
         entry = _LIVE.get(key)
-    if entry and entry[0] == _digest(row["secret"]) and entry[1] > now:
+    if entry and entry[0] == _digest(row["secret"], url) and entry[1] > now:
         if isinstance(entry[2], Denied):
             raise entry[2]
         return entry[2]
     try:
-        return _list(endpoint, wanted, connections, row, client, key, now)
+        return _list(url, wanted, connections, row, client, key, now)
     except Denied as error:
         failure = error
     except Exception as error:  # one vendor's failure must never break the whole toolset
         LOG.warning("MCP tool list failed: %s", type(error).__name__)
         failure = Denied(CATALOG[row["provider"]][0] + " is temporarily unavailable.")
     with _lock:
-        _LIVE[key] = (_digest(row["secret"]), now + FAILED_TTL, failure)
+        _LIVE[key] = (_digest(row["secret"], url), now + FAILED_TTL, failure)
     raise failure
 
 
-def _list(endpoint, wanted, connections, row, client, key, now):
+def _list(url, wanted, connections, row, client, key, now):
     grant, token, _ = connections.access(row)
     with client() as http:
-        listed = McpClient(_endpoint(endpoint, grant), token, http).list_tools()
+        listed = McpClient(url, token, http).list_tools()
     found = {}
     for tool in listed:
         name = tool.get("name")
@@ -118,7 +135,7 @@ def _list(endpoint, wanted, connections, row, client, key, now):
             # A name listed twice is ambiguous: treat it as changed.
             found[name] = None if name in found else tool.get("inputSchema")
     with _lock:
-        _LIVE[key] = (_digest(grant.get("secret", row["secret"])), now + TTL, found)
+        _LIVE[key] = (_digest(grant.get("secret", row["secret"]), url), now + TTL, found)
     return found
 
 
@@ -187,7 +204,9 @@ class _Run:
 
         def run(client, token, resource, input, key):
             arguments = {k: v for k, v in (input or {}).items() if k not in drop}
-            mcp = McpClient(_endpoint(self.endpoint, row), token, client)
+            # Built per call, so a write flag switched off since the toolset applies at once.
+            url = _endpoint(self.endpoint, row, _config(connections))
+            mcp = McpClient(url, token, client)
             try:
                 answer = mcp.call(spec.vendor, arguments)
             except Unclear as error:
@@ -224,13 +243,17 @@ def _verify(client, token, resource, result):
 
 
 def register_vendor(
-    provider: str, endpoint: str | Callable[[dict], str], tools: list[McpTool]
+    provider: str, endpoint: str | Callable[[dict, object], str], tools: list[McpTool]
 ) -> None:
-    """Register one registry tool per reviewed mapping entry; write tools need a write flag."""
+    """Register one registry tool per reviewed mapping entry; write tools need a write flag.
+
+    ``endpoint`` is the vendor's MCP URL, or a callable taking the connection row and the
+    app's config that returns the URL for that connection."""
     if provider not in CATALOG:
         raise ValueError("Unknown provider: " + provider)
     if any(spec.effect == "write" for spec in tools) and provider not in WRITE_FLAGS:
         raise ValueError("MCP write tools need a write flag: " + provider)
+    _ENDPOINTS[provider] = endpoint
     wanted = frozenset(spec.vendor for spec in tools)
     for spec in tools:
         register(

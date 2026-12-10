@@ -70,6 +70,8 @@ class Config:
     notion_bud_client_id: str = ""
     notion_bud_client_secret: str = field(default="", repr=False)
     notion_bud_writes: bool = False
+    # Unused since Supabase moved to its hosted MCP server (dynamic registration); kept so
+    # existing deployments' settings still load. Safe to remove with the deploy files.
     supabase_bud_client_id: str = ""
     supabase_bud_client_secret: str = field(default="", repr=False)
     stripe_bud_client_id: str = ""
@@ -81,6 +83,7 @@ class Config:
     vercel_bud_slug: str = ""
     vercel_bud_writes: bool = False
     linear_bud_writes: bool = False
+    supabase_bud_writes: bool = False
     search_bud_key: str = field(default="", repr=False)
     search_bud_daily_limit: int = 100
     search_bud_workspace_daily_limit: int = 10
