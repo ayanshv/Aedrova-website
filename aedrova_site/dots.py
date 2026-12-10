@@ -387,6 +387,9 @@ class DotService:
             if hasattr(self, "connections"):
                 connections = self.connections.listing(row, user, guest=guest)
                 row["connections"] = connections
+                # Browser and MCP connections have no native tools to offer here, so they
+                # say nothing about this Bud's status or its older tools.
+                connections = [c for c in connections if c["tools"]]
                 if connections and status != "Connected":
                     row["tools"] = {}
                 for connection in connections:

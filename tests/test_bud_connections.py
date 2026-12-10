@@ -688,3 +688,14 @@ def test_chat_path_gives_guests_no_workspace_connection(tmp_path):
         assert listed.json()["items"][0]["connections"] == []
         assert read.status_code == 403 and read.json() == {"error": GUEST}
         app.state.dots.connections.providers["figma"].execute.assert_not_called()
+
+
+def test_connections_without_native_tools_leave_the_bud_roll_up_alone(connections):
+    service, dot, user = connections
+    before = service.dots.list("session", dot["workspace_id"])[0]
+    assert before["tools"] and before["status"] == "Needs authorization"
+    service.workspace.upsert(dot["workspace_id"], "linear", "workspace", user, "mcp", "x", 2**40, "")
+    [row] = service.dots.list("session", dot["workspace_id"])
+    assert [c["provider"] for c in row["connections"]] == ["linear"]
+    assert row["status"] == "Needs authorization"
+    assert row["tools"] == before["tools"]
