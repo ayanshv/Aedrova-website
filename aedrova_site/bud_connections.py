@@ -17,6 +17,7 @@ from aedrova_site.bud_providers import (
     RETIRED,
     ReadProvider,
     descriptor,
+    is_browser,
     validate_resource,
 )
 from aedrova_site.bud_tools import actions
@@ -48,7 +49,9 @@ class BudConnections:
 
         self.research = Research(dots.config, self.store, dots.identity, transport=transport)
         self.providers = {
-            key: ReadProvider(key, transport=transport) for key in CATALOG if key != "github"
+            key: ReadProvider(key, transport=transport)
+            for key in CATALOG
+            if key != "github" and not is_browser(key)
         }
 
         self.providers["github"] = dots.providers["github"]
@@ -179,6 +182,10 @@ class BudConnections:
         workspace, user = self.member(session, workspace)
         if provider not in CATALOG:
             raise Denied("Choose a supported tool and resource.")
+        if is_browser(provider):
+            return self.connect_browser(
+                workspace, user, provider, resource, credential, hours, oauth=oauth, dot=dot
+            )
         api_key = META[provider].kind == "api_key"
         if api_key and oauth is not None:
             raise Denied(
@@ -238,6 +245,22 @@ class BudConnections:
             self.store.cipher.encrypt(sealed.encode()).decode(),
             int(time.time()) + hours * 3600,
             " ".join(granted_scopes(oauth)),
+        )
+        self.audit(workspace, user, "connector_authorized:" + provider, dot)
+        return {"connected": True, "id": connection_id}
+
+    def connect_browser(
+        self, workspace, user, provider, resource, credential, hours, *, oauth, dot
+    ):
+        """Add a tool a Bud opens in the person's own browser: no secret, no vendor call."""
+        name = CATALOG[provider][0]
+        if credential or oauth is not None:
+            raise Denied(name + " opens in your browser. Add it without a password or token.")
+        resource = validate_resource(provider, resource)
+        if not 1 <= hours <= 2160:
+            raise Denied("Choose an access lifetime from 1 hour to 90 days.")
+        connection_id = self.workspace.upsert(
+            workspace, provider, resource, user, "browser", "", int(time.time()) + hours * 3600, ""
         )
         self.audit(workspace, user, "connector_authorized:" + provider, dot)
         return {"connected": True, "id": connection_id}
@@ -325,6 +348,8 @@ class BudConnections:
 
     def access(self, grant, *, force=False):
         """Serialize token rotation without ever recreating a disconnected grant."""
+        if is_browser(grant["provider"]):
+            raise Denied("This Bud cannot use the selected tool.")  # nothing to decrypt
         if grant["provider"] == "buffer":
             from aedrova_site.social.tokens import access
 
@@ -449,6 +474,8 @@ class BudConnections:
         except ValueError:
             raise Denied("Invalid connector selection.") from None
         grant = next((r for r in self.rows(dot, user) if r["id"] == connection_id), None)
+        if grant and is_browser(grant["provider"]):
+            raise Denied("This Bud cannot use the selected tool.")
         if not grant or grant["status"] not in {"Connected", "Error"}:
             raise Denied("Needs authorization")
         try:
@@ -518,7 +545,7 @@ class ConnectionBody(BaseModel):
     dot: UUID
     provider: str = Field(min_length=1, max_length=40)
     resource: str = Field(min_length=1, max_length=200)
-    credential: SecretStr
+    credential: SecretStr = SecretStr("")  # empty for a browser tool
     hours: int = Field(default=24, ge=1, le=2160, strict=True)
 
 
@@ -526,7 +553,7 @@ class WorkspaceConnectionBody(BaseModel):
     model_config = {"extra": "forbid"}
     provider: str = Field(min_length=1, max_length=40)
     resource: str = Field(min_length=1, max_length=200)
-    credential: SecretStr
+    credential: SecretStr = SecretStr("")  # empty for a browser tool
     hours: int = Field(default=24, ge=1, le=2160, strict=True)
 
 

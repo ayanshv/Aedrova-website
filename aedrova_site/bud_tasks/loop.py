@@ -208,6 +208,8 @@ BROWSER_CAP = (
     "Finish with what you have."
 )
 BROWSER_REFUSED = "The browser did not do this: {reason}"
+BROWSER_TOOLS = "Tools this team uses in the browser: {tools}."
+MAX_BROWSER_TOOLS = 20
 REFUSAL_LIMIT = 1000
 LABEL_LIMIT = 60
 WEB_UNTRUSTED = (
@@ -363,6 +365,16 @@ BROWSER_FUNCTION = {
         "additionalProperties": False,
     },
 }
+
+
+def browser_function(tools):
+    """The browser built-in, naming up to MAX_BROWSER_TOOLS (name, home) pairs from the
+    catalog that this Bud may open; with none it is BROWSER_FUNCTION unchanged."""
+    if not tools:
+        return BROWSER_FUNCTION
+    listed = ", ".join(f"{name} ({home})" for name, home in tools[:MAX_BROWSER_TOOLS])
+    description = BROWSER_FUNCTION["description"] + " " + BROWSER_TOOLS.format(tools=listed)
+    return {**BROWSER_FUNCTION, "description": description}
 
 
 def _assess_function(better):
@@ -659,7 +671,8 @@ class _Run:
             builtins = [f for f in BUILTINS if f["name"] in MONITOR_BUILTINS]
         else:
             self.instructions = self._instructions()
-            builtins = [*BUILTINS, *([BROWSER_FUNCTION] if self.browser == "offered" else [])]
+            browser = browser_function(getattr(self.toolset, "browser", []))
+            builtins = [*BUILTINS, *([browser] if self.browser == "offered" else [])]
         self.functions = [*self.toolset.functions(), *builtins]
         if self.task["state"] == "planning":
             self.tasks.transition(self.id, "running", worker_id=self.worker)

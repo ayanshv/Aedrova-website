@@ -186,6 +186,8 @@ class BudOAuth:
             raise Denied(
                 CATALOG[provider][0] + " connects with your own API key, not account sign-in."
             )
+        if meta is not None and meta.kind == "browser":
+            raise Denied(CATALOG[provider][0] + " opens in your browser. It needs no sign-in.")
         if bud is not None:
             dot, user = self.dots.dot(session, workspace, bud, guests=False)
             workspace = dot["workspace_id"]

@@ -25,7 +25,7 @@ from dataclasses import dataclass, field, replace
 
 import httpx
 
-from aedrova_site.bud_providers import CATALOG, fits
+from aedrova_site.bud_providers import CATALOG, META, fits, is_browser
 from aedrova_site.bud_roles import role_for
 from aedrova_site.store import Denied
 
@@ -140,6 +140,8 @@ class Toolset:
     connections: object
     available: list = field(default_factory=list)
     blocked: list = field(default_factory=list)
+    # (name, home) of browser tools this Bud may open; never functions, never read here.
+    browser: list = field(default_factory=list)
 
     def functions(self):
         seen, result = set(), []
@@ -370,7 +372,24 @@ def toolset(connections, dot, user, *, session=None, run_token=None):
         result.blocked.append(
             {"name": tool.name, "provider": tool.provider, "reason": reason, "fix": fix}
         )
+    result.browser = _browser_tools(rows, role, off, now)
     return result
+
+
+def _browser_tools(rows, role, off, now):
+    """Connected browser tools that fit the role and are on for this Bud, as (name, home).
+
+    Names and homes come from the catalog, never from a stored row."""
+    providers = {
+        row["provider"]
+        for row in rows
+        if is_browser(row["provider"])
+        and row["expires"] > now
+        and row["status"] == "Connected"
+        and fits(row["provider"], role)
+        and row["provider"] not in off
+    }
+    return [(CATALOG[key][0], META[key].home) for key in CATALOG if key in providers]
 
 
 _TYPES = {

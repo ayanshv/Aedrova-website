@@ -4,7 +4,7 @@ from pathlib import Path
 
 from fastapi.templating import Jinja2Templates
 
-from aedrova_site.bud_providers import CATALOG
+from aedrova_site.bud_providers import CATALOG, is_browser
 
 COPY = {
     "buffer": (
@@ -22,6 +22,13 @@ COPY = {
     "vercel": "can now check your project and recent deployments.",
     "linear": "can now read your Linear teams, projects, issues and comments.",
 }
+COPY.update(
+    {
+        key: "can now open " + CATALOG[key][0] + " in your own browser on your computer."
+        for key in CATALOG
+        if is_browser(key)
+    }
+)
 
 
 def consent(provider):

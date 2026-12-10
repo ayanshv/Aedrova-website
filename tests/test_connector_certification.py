@@ -30,7 +30,10 @@ RESOURCES = {
 
 
 # MCP providers have no native reads; their sign-in and tools are covered in test_mcp_*.
-@pytest.mark.parametrize("provider", sorted(k for k in CATALOG if META[k].kind != "mcp"))
+# Browser providers store no secret; they are covered in test_browser_connectors.
+@pytest.mark.parametrize(
+    "provider", sorted(k for k in CATALOG if META[k].kind not in {"mcp", "browser"})
+)
 def test_every_catalog_grant_is_workspace_shared_reconnectable_and_revocable(connections, provider):
     service, dot, owner = connections
     reader = service.providers[provider]

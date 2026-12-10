@@ -3,7 +3,7 @@
 import json
 import re
 from dataclasses import dataclass
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlsplit
 from uuid import UUID
 
 import httpx
@@ -82,9 +82,110 @@ CATALOG = {
         "Linear workspace",
         {},
     ),
+    # Browser providers have no public API: a Bud opens them in the person's own browser.
+    "adobe_cc": (
+        "Adobe Creative Cloud",
+        "Design & knowledge",
+        "Creative Cloud files and apps, opened in your browser",
+        "Opens in your browser",
+        {},
+    ),
+    "sketch": (
+        "Sketch",
+        "Design & knowledge",
+        "Sketch documents and workspaces, opened in your browser",
+        "Opens in your browser",
+        {},
+    ),
+    "loom": (
+        "Loom",
+        "Design & knowledge",
+        "Loom videos and comments, opened in your browser",
+        "Opens in your browser",
+        {},
+    ),
+    "linkedin": (
+        "LinkedIn",
+        "Marketing",
+        "Company pages, posts and profiles, opened in your browser",
+        "Opens in your browser",
+        {},
+    ),
+    "hootsuite": (
+        "Hootsuite",
+        "Marketing",
+        "Social scheduling and analytics, opened in your browser",
+        "Opens in your browser",
+        {},
+    ),
+    "gusto": (
+        "Gusto",
+        "Finance",
+        "Payroll, benefits and team details, opened in your browser",
+        "Opens in your browser",
+        {},
+    ),
+    "jirav": (
+        "Jirav",
+        "Finance",
+        "Budgets, forecasts and reports, opened in your browser",
+        "Opens in your browser",
+        {},
+    ),
+    "google_scholar": (
+        "Google Scholar",
+        "Research",
+        "Academic papers and citations, opened in your browser",
+        "Opens in your browser",
+        {},
+    ),
+    "pitchbook": (
+        "PitchBook",
+        "Research",
+        "Company, deal and investor data, opened in your browser",
+        "Opens in your browser",
+        {},
+    ),
+    "statista": (
+        "Statista",
+        "Research",
+        "Market statistics and reports, opened in your browser",
+        "Opens in your browser",
+        {},
+    ),
+    "g2": (
+        "G2",
+        "Research",
+        "Software reviews and comparisons, opened in your browser",
+        "Opens in your browser",
+        {},
+    ),
+    "similarweb": (
+        "Similarweb",
+        "Research",
+        "Website traffic and competitor insights, opened in your browser",
+        "Opens in your browser",
+        {},
+    ),
+    "exploding_topics": (
+        "Exploding Topics",
+        "Research",
+        "Rising trends and topics, opened in your browser",
+        "Opens in your browser",
+        {},
+    ),
+    "usertesting": (
+        "UserTesting",
+        "Product & planning",
+        "Usability tests and recordings, opened in your browser",
+        "Opens in your browser",
+        {},
+    ),
 }
 # The resource an MCP connection stores: the whole vendor account the member signed in to.
 MCP_RESOURCE = "workspace"
+# The resource a browser connection stores: the tool itself, used in the person's browser.
+BROWSER_RESOURCE = "browser"
 
 
 @dataclass(frozen=True)
@@ -133,7 +234,43 @@ META = {
     "vercel": Meta("native", {"builder": True, "product": False}),
     "linear": Meta("mcp", {"product": True, "builder": True}),
 }
+
+
+def _browser(home, *roles):
+    """A browser provider: recommended for each listed role, known by its home host and that
+    host's registrable parent (every home here is a plain two-label domain or a subdomain of
+    one)."""
+    host = urlsplit(home).hostname
+    parent = ".".join(host.split(".")[-2:])
+    domains = (host,) if host == parent else (host, parent)
+    return Meta("browser", {role: True for role in roles}, home, domains)
+
+
+META.update(
+    {
+        "adobe_cc": _browser("https://creativecloud.adobe.com", "designer"),
+        "sketch": _browser("https://www.sketch.com", "designer"),
+        "loom": _browser("https://www.loom.com", "designer", "product"),
+        "linkedin": _browser("https://www.linkedin.com", "marketing", "research"),
+        "hootsuite": _browser("https://hootsuite.com", "marketing"),
+        "gusto": _browser("https://app.gusto.com", "finance"),
+        "jirav": _browser("https://app.jirav.com", "finance"),
+        "google_scholar": _browser("https://scholar.google.com", "research"),
+        "pitchbook": _browser("https://my.pitchbook.com", "research"),
+        "statista": _browser("https://www.statista.com", "research"),
+        "g2": _browser("https://www.g2.com", "research", "marketing"),
+        "similarweb": _browser("https://pro.similarweb.com", "research", "marketing"),
+        "exploding_topics": _browser("https://explodingtopics.com", "research", "marketing"),
+        "usertesting": _browser("https://app.usertesting.com", "product"),
+    }
+)
 assert set(META) == set(CATALOG), "Every catalog provider needs a META entry"
+
+
+def is_browser(provider):
+    """True for a provider a Bud uses only in the person's own browser."""
+    meta = META.get(provider)
+    return meta is not None and meta.kind == "browser"
 
 
 def fits(provider, role):
@@ -144,6 +281,22 @@ def fits(provider, role):
 
 def descriptor(key):
     name, group, description, hint, tools = CATALOG[key]
+    if is_browser(key):
+        return {
+            "id": key,
+            "name": name,
+            "group": group,
+            "description": description,
+            "resource_hint": hint,
+            "tools": tools,
+            "auth": "None",
+            "permissions": (
+                "Buds open " + name + " in your own browser on your computer. "
+                "Aedrova stores no password or token."
+            ),
+            "configurable": True,
+            "available": True,
+        }
     return {
         "id": key,
         "name": name,
@@ -170,6 +323,10 @@ def validate_resource(provider, value):
     if meta is not None and meta.kind == "mcp":
         if value != MCP_RESOURCE:
             raise Denied("Connect " + CATALOG[provider][0] + " through account sign-in.")
+        return value
+    if meta is not None and meta.kind == "browser":
+        if value != BROWSER_RESOURCE:
+            raise Denied(CATALOG[provider][0] + " opens in your browser; it needs no resource.")
         return value
     if provider == "search":
         if len(value) < 3 or any(ord(c) < 32 for c in value):
