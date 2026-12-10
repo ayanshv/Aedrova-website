@@ -68,6 +68,7 @@ WRITE_FLAGS = {
     "notion": "notion_bud_writes",
     "stripe": "stripe_bud_writes",
     "vercel": "vercel_bud_writes",
+    "linear": "linear_bud_writes",
 }
 
 

@@ -74,7 +74,17 @@ CATALOG = {
         "prj_ project ID",
         {"project": "Project", "deployments": "Deployments"},
     ),
+    # MCP providers list no native reads: their tools come from the vendor's MCP server.
+    "linear": (
+        "Linear",
+        "Product & planning",
+        "Teams, projects, issues and comments",
+        "Linear workspace",
+        {},
+    ),
 }
+# The resource an MCP connection stores: the whole vendor account the member signed in to.
+MCP_RESOURCE = "workspace"
 
 
 @dataclass(frozen=True)
@@ -121,6 +131,7 @@ META = {
         },
     ),
     "vercel": Meta("native", {"builder": True, "product": False}),
+    "linear": Meta("mcp", {"product": True, "builder": True}),
 }
 assert set(META) == set(CATALOG), "Every catalog provider needs a META entry"
 
@@ -155,6 +166,11 @@ def validate_resource(provider, value):
     value = value.strip()
     if provider not in CATALOG or not value or len(value) > 200:
         raise Denied("Choose a supported tool and resource.")
+    meta = META.get(provider)
+    if meta is not None and meta.kind == "mcp":
+        if value != MCP_RESOURCE:
+            raise Denied("Connect " + CATALOG[provider][0] + " through account sign-in.")
+        return value
     if provider == "search":
         if len(value) < 3 or any(ord(c) < 32 for c in value):
             raise Denied("Enter a research topic of 3–200 characters.")

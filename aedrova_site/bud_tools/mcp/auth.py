@@ -6,27 +6,45 @@ Aedrova registers itself once per provider, issuer and callback (RFC 7591) and k
 client in ``mcp_clients`` with its secret encrypted. When a server offers no registration,
 the owner may configure ``AEDROVA_<PROVIDER>_CLIENT_ID`` and ``_CLIENT_SECRET`` instead.
 
+A provider with a pinned issuer refuses any other authorization server before fetching its
+metadata. A registered client keeps the token-endpoint auth method the server answered and
+when its secret expires; an expired client, or one the token endpoint calls
+``invalid_client``, is forgotten so the next sign-in registers Aedrova again, once.
+
 Only https URLs are fetched, redirects are not followed and responses are size-capped.
 Tokens, codes, verifiers and client secrets never appear in logs or error text.
 """
 
 import json
 import os
+import time
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 import httpx
-from sqlalchemy import text
+from sqlalchemy import inspect, text
 
 from aedrova_site.store import Denied
 
 # The hosted MCP endpoint each ``mcp`` provider signs in to. One source for every caller.
-MCP_ENDPOINTS: dict[str, str] = {}
+MCP_ENDPOINTS: dict[str, str] = {
+    "linear": "https://mcp.linear.app/mcp",
+}
+# The authorization server each provider's endpoint must name; anything else is refused
+# before its metadata is fetched. From the vendor's published OAuth metadata.
+MCP_ISSUERS: dict[str, str] = {
+    "linear": "https://mcp.linear.app",
+}
 LIMIT = 64 * 1024
 SCHEMA = """CREATE TABLE IF NOT EXISTS mcp_clients (
  provider TEXT NOT NULL, issuer TEXT NOT NULL, redirect_uri TEXT NOT NULL,
  client_id TEXT NOT NULL, client_secret TEXT,
+ auth_method TEXT NOT NULL DEFAULT 'client_secret_basic',
+ secret_expires BIGINT NOT NULL DEFAULT 0,
  PRIMARY KEY(provider, issuer, redirect_uri))"""
+METHODS = frozenset({"client_secret_basic", "client_secret_post", "none"})
+# A client whose secret expires within this many seconds is treated as already expired.
+EXPIRY_MARGIN = 60
 UNAVAILABLE = "The tool's sign-in service is unavailable. Retry shortly."
 UNSUPPORTED = "The tool's sign-in service is not set up in a way Aedrova can use."
 
@@ -39,6 +57,31 @@ class AuthServer:
     register: str | None
     scopes: tuple[str, ...] = ()
     auth_methods: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True)
+class Registered:
+    """The client Aedrova signs in with at one authorization server."""
+
+    client_id: str
+    secret: str | None
+    method: str  # token-endpoint auth: client_secret_basic, client_secret_post or none
+    expires: int = 0  # when the secret expires (Unix seconds); 0 never
+
+    @property
+    def expired(self):
+        return bool(self.expires) and self.expires <= int(time.time()) + EXPIRY_MARGIN
+
+
+class InvalidClient(Denied):
+    """The token endpoint no longer knows Aedrova's client.
+
+    ``forget`` drops that registration; a caller holding a database lock calls it after
+    releasing the lock."""
+
+    def __init__(self, forget):
+        super().__init__("Needs authorization")
+        self.forget = forget
 
 
 def endpoint(provider):
@@ -88,8 +131,10 @@ def fetch(client, url):
     return document
 
 
-def discover(endpoint: str, client) -> AuthServer:
-    """Find the authorization server for an MCP endpoint and check its metadata."""
+def discover(endpoint: str, client, *, issuer: str | None = None) -> AuthServer:
+    """Find the authorization server for an MCP endpoint and check its metadata.
+
+    ``issuer``, when given, is the only authorization server accepted."""
     if not secure(endpoint):
         raise Denied(UNSUPPORTED)
     canonical = endpoint.rstrip("/")
@@ -105,6 +150,8 @@ def discover(endpoint: str, client) -> AuthServer:
         raise Denied(UNSUPPORTED)
     servers = resource.get("authorization_servers")
     if not isinstance(servers, list) or not servers or not secure(servers[0]):
+        raise Denied(UNSUPPORTED)
+    if issuer is not None and servers[0] != issuer:
         raise Denied(UNSUPPORTED)
     issuer = servers[0]
     metadata = fetch(client, well_known(issuer, "oauth-authorization-server"))
@@ -154,24 +201,45 @@ class McpAuth:
         self.store, self.client = store, client
         with store.tx() as db:
             db.execute(text(SCHEMA))
+            columns = {column["name"] for column in inspect(db).get_columns("mcp_clients")}
+            if "auth_method" not in columns:
+                db.execute(
+                    text(
+                        "ALTER TABLE mcp_clients ADD COLUMN auth_method TEXT NOT NULL "
+                        "DEFAULT 'client_secret_basic'"
+                    )
+                )
+            if "secret_expires" not in columns:
+                db.execute(
+                    text(
+                        "ALTER TABLE mcp_clients ADD COLUMN secret_expires BIGINT NOT NULL "
+                        "DEFAULT 0"
+                    )
+                )
 
     def discover(self, endpoint):
         return discover(endpoint, self.client)
 
-    def registered_client(
-        self, provider: str, server: AuthServer, redirect_uri: str
-    ) -> tuple[str, str | None]:
-        """The client id and secret Aedrova signs in with, registering once if needed."""
+    def server(self, provider):
+        """The checked authorization server for a provider's endpoint and pinned issuer."""
+        return discover(endpoint(provider), self.client, issuer=MCP_ISSUERS.get(provider))
+
+    def registered_client(self, provider: str, server: AuthServer, redirect_uri: str) -> Registered:
+        """The client Aedrova signs in with, registering once if needed.
+
+        An expired cached client is forgotten and registered again, once."""
         from aedrova_site.bud_providers import CATALOG
 
         key = {"p": provider, "i": server.issuer, "r": redirect_uri}
         cached = self.lookup(key)
-        if cached:
+        if cached and not cached.expired:
             return cached
+        if cached:
+            self.forget(provider, server, redirect_uri, cached.client_id)
         if not server.register:
-            client_id, secret = configured(provider)
-            if client_id:
-                return client_id, secret
+            client = self.configured_client(provider)
+            if client:
+                return client
             name = CATALOG[provider][0] if provider in CATALOG else provider.title()
             raise Denied(name + " needs an app registration before it can connect.")
         method = "client_secret_basic"
@@ -207,15 +275,24 @@ class McpAuth:
             raise Denied(UNSUPPORTED)
         if secret is not None and (not isinstance(secret, str) or not 1 <= len(secret) <= 4096):
             raise Denied(UNSUPPORTED)
+        answered = result.get("token_endpoint_auth_method", method)
+        if answered not in METHODS or (answered != "none" and not secret):
+            raise Denied(UNSUPPORTED)
+        expires = result.get("client_secret_expires_at", 0)
+        if type(expires) is not int or expires < 0:
+            raise Denied(UNSUPPORTED)
+        if Registered(client_id, secret, answered, expires).expired:
+            raise Denied(UNSUPPORTED)  # registering again would only loop
         sealed = self.store.cipher.encrypt(secret.encode()).decode() if secret else None
         with self.store.tx() as db:
             # A concurrent registration may have won; keep the first so both flows agree.
             db.execute(
                 text(
-                    "INSERT INTO mcp_clients(provider,issuer,redirect_uri,client_id,client_secret) "
-                    "VALUES(:p,:i,:r,:c,:s) ON CONFLICT(provider,issuer,redirect_uri) DO NOTHING"
+                    "INSERT INTO mcp_clients(provider,issuer,redirect_uri,client_id,"
+                    "client_secret,auth_method,secret_expires) VALUES(:p,:i,:r,:c,:s,:m,:e) "
+                    "ON CONFLICT(provider,issuer,redirect_uri) DO NOTHING"
                 ),
-                {**key, "c": client_id, "s": sealed},
+                {**key, "c": client_id, "s": sealed, "m": answered, "e": expires},
             )
         return self.lookup(key)
 
@@ -223,22 +300,41 @@ class McpAuth:
         """The client a sign-in already used, without registering; None when there is none.
 
         Token requests use this: a newly registered client could not redeem an earlier
-        client's code or refresh token, and it reads only, so it is safe under a row lock."""
+        client's code or refresh token, and it reads only, so it is safe under a row lock.
+        An expired client reads as None; the member's next sign-in registers again."""
         cached = self.lookup({"p": provider, "i": server.issuer, "r": redirect_uri})
         if cached:
-            return cached
-        client_id, secret = configured(provider)
-        if client_id and not server.register:
-            return client_id, secret
+            return None if cached.expired else cached
+        if not server.register:
+            return self.configured_client(provider)
         return None
 
+    @staticmethod
+    def configured_client(provider):
+        client_id, secret = configured(provider)
+        if not client_id:
+            return None
+        return Registered(client_id, secret, "client_secret_basic" if secret else "none")
+
+    def forget(self, provider, server, redirect_uri, client_id):
+        """Drop a registration the server no longer honours; a newer one is kept."""
+        with self.store.tx() as db:
+            db.execute(
+                text(
+                    "DELETE FROM mcp_clients WHERE provider=:p AND issuer=:i "
+                    "AND redirect_uri=:r AND client_id=:c"
+                ),
+                {"p": provider, "i": server.issuer, "r": redirect_uri, "c": client_id},
+            )
+
     def lookup(self, key):
+        """The cached client, or None. Reads only."""
         with self.store.tx(write=False) as db:
             row = (
                 db.execute(
                     text(
-                        "SELECT client_id,client_secret FROM mcp_clients "
-                        "WHERE provider=:p AND issuer=:i AND redirect_uri=:r"
+                        "SELECT client_id,client_secret,auth_method,secret_expires "
+                        "FROM mcp_clients WHERE provider=:p AND issuer=:i AND redirect_uri=:r"
                     ),
                     key,
                 )
@@ -248,6 +344,9 @@ class McpAuth:
         if not row:
             return None
         secret = row["client_secret"]
-        return row["client_id"], (
-            self.store.cipher.decrypt(secret.encode()).decode() if secret else None
+        return Registered(
+            row["client_id"],
+            self.store.cipher.decrypt(secret.encode()).decode() if secret else None,
+            row["auth_method"] if row["auth_method"] in METHODS else "client_secret_basic",
+            row["secret_expires"] or 0,
         )

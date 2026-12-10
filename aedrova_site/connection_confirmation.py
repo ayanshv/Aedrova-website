@@ -20,6 +20,7 @@ COPY = {
     "stripe": "can now check your account’s available and pending balance.",
     "search": "can now find web sources for your selected research topic.",
     "vercel": "can now check your project and recent deployments.",
+    "linear": "can now read your Linear teams, projects, issues and comments.",
 }
 
 

@@ -11,7 +11,7 @@ from test_bud_connections import connections as _connections
 from test_bud_connections import system as _system
 from test_dots import system as _dot_system
 
-from aedrova_site.bud_providers import CATALOG
+from aedrova_site.bud_providers import CATALOG, META
 from aedrova_site.store import Denied
 
 connections = _connections
@@ -29,7 +29,8 @@ RESOURCES = {
 }
 
 
-@pytest.mark.parametrize("provider", sorted(CATALOG))
+# MCP providers have no native reads; their sign-in and tools are covered in test_mcp_*.
+@pytest.mark.parametrize("provider", sorted(k for k in CATALOG if META[k].kind != "mcp"))
 def test_every_catalog_grant_is_workspace_shared_reconnectable_and_revocable(connections, provider):
     service, dot, owner = connections
     reader = service.providers[provider]

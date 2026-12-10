@@ -45,6 +45,9 @@ class Vendor:
         self.asm = dict(ASM) if asm is None else asm
         self.seen = []
         self.token_status = 200
+        self.token_error = "invalid_grant"
+        self.registration = {}
+        self.registered = 0
 
     def __call__(self, request):
         self.seen.append(request)
@@ -56,12 +59,19 @@ class Vendor:
         if path == "/.well-known/oauth-authorization-server" and self.asm:
             return httpx.Response(200, json=self.asm)
         if path == "/register":
+            self.registered += 1
+            client_id = "dyn-client" if self.registered == 1 else f"dyn-client-{self.registered}"
             return httpx.Response(
-                201, json={"client_id": "dyn-client", "client_secret": "dyn-client-secret"}
+                201,
+                json={
+                    "client_id": client_id,
+                    "client_secret": "dyn-client-secret",
+                    **self.registration,
+                },
             )
         if path == "/token":
             if self.token_status != 200:
-                return httpx.Response(self.token_status, json={"error": "invalid_grant"})
+                return httpx.Response(self.token_status, json={"error": self.token_error})
             return httpx.Response(
                 200,
                 json={
@@ -317,3 +327,130 @@ def test_tokens_codes_and_secrets_never_logged(system, vendor, caplog):
         "dyn-client-secret",
     ):
         assert secret not in caplog.text
+
+
+def client_row(oauth):
+    with oauth.store.tx() as db:
+        return db.execute(text("SELECT * FROM mcp_clients")).mappings().all()
+
+
+def test_registration_stores_the_auth_method_and_secret_expiry(system, vendor):
+    oauth, _, _ = system
+    expires = int(time.time()) + 86400
+    vendor.registration = {
+        "token_endpoint_auth_method": "client_secret_post",
+        "client_secret_expires_at": expires,
+    }
+    _, payload, _ = authorized(system)
+    [row] = client_row(oauth)
+    assert row["auth_method"] == "client_secret_post" and row["secret_expires"] == expires
+    oauth.token("acme", code="the-code", verifier=payload["verifier"], issuer=ISSUER)
+    exchange = vendor.calls("/token")[-1]
+    assert "authorization" not in exchange.headers
+    body = parse_qs(exchange.content.decode())
+    assert body["client_id"] == ["dyn-client"]
+    assert body["client_secret"] == ["dyn-client-secret"]
+
+
+def test_registration_without_an_answered_method_keeps_the_requested_one(system, vendor):
+    oauth, _, _ = system
+    authorized(system)
+    [row] = client_row(oauth)
+    assert row["auth_method"] == "client_secret_basic" and row["secret_expires"] == 0
+
+
+def test_public_client_sends_only_its_id(system, vendor):
+    oauth, _, _ = system
+    vendor.asm["token_endpoint_auth_methods_supported"] = ["none"]
+    vendor.registration = {"client_secret": None, "token_endpoint_auth_method": "none"}
+    _, payload, _ = authorized(system)
+    oauth.token("acme", code="the-code", verifier=payload["verifier"], issuer=ISSUER)
+    exchange = vendor.calls("/token")[-1]
+    assert "authorization" not in exchange.headers
+    body = parse_qs(exchange.content.decode())
+    assert body["client_id"] == ["dyn-client"] and "client_secret" not in body
+
+
+def expire_client(oauth):
+    with oauth.store.tx() as db:
+        db.execute(text("UPDATE mcp_clients SET secret_expires=:t"), {"t": int(time.time()) - 5})
+
+
+def test_expired_client_is_registered_again_once(system, vendor):
+    oauth, _, _ = system
+    authorized(system)
+    expire_client(oauth)
+    _, _, target = authorized(system)
+    assert parse_qs(urlparse(target).query)["client_id"] == ["dyn-client-2"]
+    assert vendor.registered == 2
+    [row] = client_row(oauth)
+    assert row["client_id"] == "dyn-client-2"
+
+
+def test_a_registration_that_is_already_expired_is_refused(system, vendor):
+    oauth, dot, user = system
+    vendor.registration = {"client_secret_expires_at": int(time.time()) - 5}
+    started = oauth.start("session", dot["workspace_id"], None, "acme", "", 24)
+    with pytest.raises(Denied):
+        oauth.authorize(started["state"], user)
+    assert vendor.registered == 1
+    assert client_row(oauth) == []
+
+
+def test_expired_client_at_token_time_needs_authorization(system, vendor):
+    oauth, _, _ = system
+    authorized(system)
+    expire_client(oauth)
+    with pytest.raises(Denied, match="^Needs authorization$"):
+        oauth.token("acme", code="the-code", verifier="v" * 43, issuer=ISSUER)
+    assert vendor.calls("/token") == []
+    authorized(system)  # the next sign-in replaces the expired client, once
+    assert vendor.registered == 2
+    [row] = client_row(oauth)
+    assert row["client_id"] == "dyn-client-2"
+
+
+@pytest.mark.parametrize("status", [400, 401])
+def test_invalid_client_forgets_the_registration(system, vendor, status):
+    oauth, _, _ = system
+    authorized(system)
+    vendor.token_status, vendor.token_error = status, "invalid_client"
+    with pytest.raises(Denied, match="^Needs authorization$"):
+        oauth.token("acme", code="the-code", verifier="v" * 43, issuer=ISSUER)
+    assert client_row(oauth) == []
+    authorized(system)  # the next sign-in registers Aedrova again, once
+    assert vendor.registered == 2
+
+
+def test_invalid_grant_keeps_the_registration(system, vendor):
+    oauth, _, _ = system
+    authorized(system)
+    vendor.token_status = 400
+    with pytest.raises(Denied, match="^Needs authorization$"):
+        oauth.token("acme", code="the-code", verifier="v" * 43, issuer=ISSUER)
+    assert len(client_row(oauth)) == 1
+
+
+def test_pinned_issuer_refuses_another_authorization_server(system, vendor, monkeypatch):
+    oauth, dot, user = system
+    monkeypatch.setitem(auth.MCP_ISSUERS, "acme", "https://auth.other.test")
+    started = oauth.start("session", dot["workspace_id"], None, "acme", "", 24)
+    with pytest.raises(Denied):
+        oauth.authorize(started["state"], user)
+    assert vendor.calls("/.well-known/oauth-authorization-server") == []
+    assert vendor.calls("/register") == []
+
+
+def test_invalid_client_on_refresh_forgets_the_registration_after_the_lock(system, vendor):
+    oauth, dot, user = system
+    authorized(system)
+    vendor.token_status, vendor.token_error = 401, "invalid_client"
+    grant = mcp_grant(oauth, dot, user)
+    with pytest.raises(Denied, match="^Needs authorization$"):
+        oauth.connections.access(grant)
+    assert client_row(oauth) == []
+    with oauth.store.tx() as db:
+        status = db.execute(
+            text("SELECT status FROM workspace_connections WHERE id=:i"), {"i": grant["id"]}
+        ).scalar()
+    assert status == "Needs authorization"

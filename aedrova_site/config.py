@@ -80,6 +80,7 @@ class Config:
     vercel_bud_client_secret: str = field(default="", repr=False)
     vercel_bud_slug: str = ""
     vercel_bud_writes: bool = False
+    linear_bud_writes: bool = False
     search_bud_key: str = field(default="", repr=False)
     search_bud_daily_limit: int = 100
     search_bud_workspace_daily_limit: int = 10

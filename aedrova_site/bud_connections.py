@@ -20,6 +20,7 @@ from aedrova_site.bud_providers import (
     validate_resource,
 )
 from aedrova_site.bud_tools import actions
+from aedrova_site.bud_tools.mcp.auth import InvalidClient
 from aedrova_site.store import Denied
 from aedrova_site.workspace_connections import GUEST, WorkspaceConnections
 
@@ -187,13 +188,19 @@ class BudConnections:
             raise Denied(
                 "Connect Buffer through account sign-in; personal API keys are not accepted."
             )
+        mcp = META[provider].kind == "mcp"
+        if mcp and (not isinstance(oauth, dict) or oauth.get("kind") != "mcp"):
+            raise Denied("Connect " + CATALOG[provider][0] + " through account sign-in.")
         resource = validate_resource(provider, resource)
         if not 8 <= len(credential) <= 4096 or any(c.isspace() for c in credential):
             raise Denied("Enter a valid access token without spaces.")
         if not 1 <= hours <= 2160:
             raise Denied("Choose an access lifetime from 1 hour to 90 days.")
 
-        if api_key:
+        if mcp:
+            self.list_mcp_tools(provider, credential)
+            tools = ()
+        elif api_key:
             # The customer's own key: one real read proves it works without spending more.
             tools = list(CATALOG[provider][4])[:1]
         elif (
@@ -234,6 +241,19 @@ class BudConnections:
         )
         self.audit(workspace, user, "connector_authorized:" + provider, dot)
         return {"connected": True, "id": connection_id}
+
+    def list_mcp_tools(self, provider, token):
+        """Prove a new MCP sign-in works by listing the vendor's tools, else refuse it."""
+        from aedrova_site.bud_tools.mcp.auth import endpoint
+        from aedrova_site.bud_tools.mcp.client import McpClient
+
+        name = CATALOG[provider][0]
+        try:
+            McpClient(endpoint(provider), token, self.oauth.client).list_tools()
+        except Denied:  # the reason may carry vendor text; the member needs only this
+            raise Denied(
+                name + " did not let Aedrova list its tools. Connect " + name + " again."
+            ) from None
 
     def managed_search(self, session, workspace, dot_id, topic, hours):
         dot, user = self.dots.dot(session, workspace, dot_id)
@@ -326,6 +346,7 @@ class BudConnections:
         if not force and envelope["token_expires"] > int(time.time()) + 60:
             return grant, envelope["access"], envelope if grant["provider"] == "vercel" else True
 
+        stale = None  # an MCP registration to forget once the row lock is released
         with self.store.tx() as db:
             suffix = " FOR UPDATE" if self.store.engine.dialect.name == "postgresql" else ""
             current = (
@@ -364,6 +385,8 @@ class BudConnections:
             except Denied as error:
                 if not mcp or str(error) != "Needs authorization":
                     raise
+                if isinstance(error, InvalidClient) and error.forget:
+                    stale = error.forget
                 # One refresh per expiry, still under the lock: mark the grant and commit so
                 # nothing tries again until a member reconnects.
                 db.execute(
@@ -385,6 +408,8 @@ class BudConnections:
                 if result.rowcount != 1:
                     raise Denied("Needs authorization")
                 grant = {**grant, "secret": encoded}
+        if stale:
+            stale()
         if refreshed is None:
             raise Denied("Needs authorization")
         return grant, refreshed["access"], refreshed if grant["provider"] == "vercel" else True
@@ -528,7 +553,7 @@ class SearchBody(BaseModel):
 def install(app, dots, auth):
     service = BudConnections(dots)
     dots.connections = service
-    from aedrova_site.bud_oauth import PROVIDERS
+    from aedrova_site.bud_oauth import PROVIDERS, is_mcp
     from aedrova_site.bud_oauth import install as install_oauth
     from aedrova_site.connection_confirmation import consent
 
@@ -550,7 +575,7 @@ def install(app, dots, auth):
                     "consent": consent(key),
                     "available": dots.config.dots_enabled,
                     "oauth_available": service.oauth.available(key),
-                    "oauth_supported": key in PROVIDERS,
+                    "oauth_supported": key in PROVIDERS or is_mcp(key),
                     "oauth_setup_hint": service.oauth.setup_hint(key),
                     "managed_available": key == "search"
                     and (service.research.available or bool(dots.config.search_bud_key))

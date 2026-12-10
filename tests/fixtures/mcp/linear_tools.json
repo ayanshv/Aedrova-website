@@ -1,0 +1,776 @@
+{
+  "_provenance": "Provisional. Built by hand on 2026-12-10 from public descriptions of Linear's hosted MCP server (https://mcp.linear.app/mcp), not captured from a live tools/list. Tool names and parameters follow the public tool references cited in the Task 8 report; descriptions are paraphrased and keyword details (defaults, maximums, nullable types, additionalProperties, $schema) are best guesses. Replace with a live capture and re-pin before turning on AEDROVA_LINEAR_BUD_WRITES.",
+  "tools": [
+    {
+      "name": "list_teams",
+      "description": "List teams in the user's Linear workspace.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Search query"
+          },
+          "includeArchived": {
+            "type": "boolean",
+            "description": "Include archived teams",
+            "default": false
+          },
+          "limit": {
+            "type": "number",
+            "description": "Maximum number of teams",
+            "default": 50,
+            "maximum": 250
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Pagination cursor from a previous page"
+          },
+          "orderBy": {
+            "type": "string",
+            "enum": [
+              "createdAt",
+              "updatedAt"
+            ],
+            "default": "updatedAt",
+            "description": "Sort order"
+          },
+          "createdAt": {
+            "type": "string",
+            "description": "ISO-8601 date or duration (for example -P1D); returns items created after it"
+          },
+          "updatedAt": {
+            "type": "string",
+            "description": "ISO-8601 date or duration (for example -P1D); returns items updated after it"
+          },
+          "parentTeam": {
+            "type": "string",
+            "description": "Return the direct sub-teams of this team"
+          },
+          "ancestorTeam": {
+            "type": "string",
+            "description": "Return every descendant team of this team"
+          }
+        },
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "list_projects",
+      "description": "List projects in the user's Linear workspace.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Search project names"
+          },
+          "team": {
+            "type": "string",
+            "description": "Team name or ID"
+          },
+          "state": {
+            "type": "string",
+            "description": "Project state type, name or ID"
+          },
+          "member": {
+            "type": "string",
+            "description": "User ID, name, email or \"me\""
+          },
+          "initiative": {
+            "type": "string",
+            "description": "Initiative name, ID, identifier or slug"
+          },
+          "label": {
+            "type": "string",
+            "description": "Label name or ID"
+          },
+          "customView": {
+            "type": "string",
+            "description": "Saved view ID, URL, slug or exact name"
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Fields to include in each result"
+          },
+          "includeArchived": {
+            "type": "boolean",
+            "description": "Include archived projects",
+            "default": false
+          },
+          "includeMembers": {
+            "type": "boolean",
+            "description": "Include project members",
+            "default": false
+          },
+          "includeMilestones": {
+            "type": "boolean",
+            "description": "Include project milestones",
+            "default": false
+          },
+          "includeSubTeams": {
+            "type": "boolean",
+            "description": "Include projects of sub-teams",
+            "default": false
+          },
+          "limit": {
+            "type": "number",
+            "description": "Maximum number of projects",
+            "default": 50,
+            "maximum": 50
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Pagination cursor from a previous page"
+          },
+          "orderBy": {
+            "type": "string",
+            "enum": [
+              "createdAt",
+              "updatedAt"
+            ],
+            "default": "updatedAt",
+            "description": "Sort order"
+          },
+          "createdAt": {
+            "type": "string",
+            "description": "ISO-8601 date or duration (for example -P1D); returns items created after it"
+          },
+          "updatedAt": {
+            "type": "string",
+            "description": "ISO-8601 date or duration (for example -P1D); returns items updated after it"
+          }
+        },
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "list_issues",
+      "description": "List issues in the user's Linear workspace, with filters.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Search issue titles and descriptions; not with customView"
+          },
+          "team": {
+            "type": "string",
+            "description": "Team name or ID"
+          },
+          "project": {
+            "type": "string",
+            "description": "Project name, ID, identifier or slug"
+          },
+          "state": {
+            "type": "string",
+            "description": "State type, name or ID"
+          },
+          "assignee": {
+            "type": "string",
+            "description": "User ID, name, email or \"me\"; \"null\" for unassigned"
+          },
+          "creator": {
+            "type": "string",
+            "description": "User ID, name, email or \"me\""
+          },
+          "delegate": {
+            "type": "string",
+            "description": "Agent name or ID"
+          },
+          "label": {
+            "type": "string",
+            "description": "Label name or ID"
+          },
+          "cycle": {
+            "type": "string",
+            "description": "Cycle name, number or ID"
+          },
+          "release": {
+            "type": "string",
+            "description": "Release ID or slug"
+          },
+          "parentId": {
+            "type": "string",
+            "description": "Parent issue ID or identifier"
+          },
+          "priority": {
+            "type": "number",
+            "description": "0 none, 1 urgent, 2 high, 3 medium, 4 low"
+          },
+          "customView": {
+            "type": "string",
+            "description": "Saved view; not with query"
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Fields to include in each result"
+          },
+          "includeArchived": {
+            "type": "boolean",
+            "description": "Include archived issues",
+            "default": false
+          },
+          "includeSubTeams": {
+            "type": "boolean",
+            "description": "Include issues of sub-teams",
+            "default": false
+          },
+          "limit": {
+            "type": "number",
+            "description": "Maximum number of issues",
+            "default": 50,
+            "maximum": 250
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Pagination cursor from a previous page"
+          },
+          "orderBy": {
+            "type": "string",
+            "enum": [
+              "createdAt",
+              "updatedAt"
+            ],
+            "default": "updatedAt",
+            "description": "Sort order"
+          },
+          "createdAt": {
+            "type": "string",
+            "description": "ISO-8601 date or duration (for example -P1D); returns items created after it"
+          },
+          "updatedAt": {
+            "type": "string",
+            "description": "ISO-8601 date or duration (for example -P1D); returns items updated after it"
+          },
+          "completedAt": {
+            "type": "string",
+            "description": "ISO-8601 date or duration (for example -P1D); returns items completed after it"
+          },
+          "triagedAt": {
+            "type": "string",
+            "description": "ISO-8601 date or duration (for example -P1D); returns items left triage after it"
+          }
+        },
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "get_issue",
+      "description": "Get one Linear issue by ID or identifier, such as LIN-123.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Issue ID or identifier"
+          },
+          "fields": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Fields to include; empty for the default response"
+          },
+          "includeRelations": {
+            "type": "boolean",
+            "description": "Include related issues",
+            "default": false
+          },
+          "includeCustomerNeeds": {
+            "type": "boolean",
+            "description": "Include customer needs",
+            "default": false
+          },
+          "includeReleases": {
+            "type": "boolean",
+            "description": "Include releases",
+            "default": false
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "list_comments",
+      "description": "List comments on one Linear issue, project, initiative, document, milestone or status update.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "issueId": {
+            "type": "string",
+            "description": "Issue ID or identifier"
+          },
+          "projectId": {
+            "type": "string",
+            "description": "Project name, ID, identifier or slug"
+          },
+          "initiativeId": {
+            "type": "string",
+            "description": "Initiative name, ID, identifier or slug"
+          },
+          "documentId": {
+            "type": "string",
+            "description": "Document ID or slug"
+          },
+          "milestoneId": {
+            "type": "string",
+            "description": "Milestone ID"
+          },
+          "statusUpdateId": {
+            "type": "string",
+            "description": "Status update ID"
+          },
+          "statusUpdateType": {
+            "type": "string",
+            "enum": [
+              "project",
+              "initiative"
+            ],
+            "description": "Only with statusUpdateId"
+          },
+          "limit": {
+            "type": "number",
+            "description": "Maximum number of comments",
+            "default": 50,
+            "maximum": 250
+          },
+          "cursor": {
+            "type": "string",
+            "description": "Pagination cursor from a previous page"
+          },
+          "orderBy": {
+            "type": "string",
+            "enum": [
+              "createdAt",
+              "updatedAt"
+            ],
+            "default": "updatedAt",
+            "description": "Sort order"
+          }
+        },
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "list_issue_statuses",
+      "description": "List the issue statuses (workflow states) of a Linear team.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "team": {
+            "type": "string",
+            "description": "Team name or ID"
+          }
+        },
+        "required": [
+          "team"
+        ],
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "save_issue",
+      "description": "Create a Linear issue, or update one when id is given. Creating needs title and team.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Issue ID or identifier; update only, omit to create"
+          },
+          "title": {
+            "type": "string",
+            "description": "Issue title; required when creating"
+          },
+          "description": {
+            "type": "string",
+            "description": "Markdown description"
+          },
+          "team": {
+            "type": "string",
+            "description": "Team name or ID; required when creating"
+          },
+          "template": {
+            "type": "string",
+            "description": "Template name or ID; create only"
+          },
+          "state": {
+            "type": "string",
+            "description": "State type, name or ID"
+          },
+          "priority": {
+            "type": "number",
+            "description": "0 none, 1 urgent, 2 high, 3 medium, 4 low"
+          },
+          "assignee": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "User ID, name, email or \"me\"; null removes"
+          },
+          "delegate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Agent name or ID; null removes"
+          },
+          "project": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Project name, ID, identifier or slug; null removes"
+          },
+          "milestone": {
+            "type": "string",
+            "description": "Milestone name or ID"
+          },
+          "cycle": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Cycle name, number or ID; null removes"
+          },
+          "parentId": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Parent issue ID or identifier; null removes"
+          },
+          "duplicateOf": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Issue this duplicates; null removes"
+          },
+          "estimate": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "description": "Estimate; null clears"
+          },
+          "dueDate": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "ISO due date; null removes"
+          },
+          "slaBreachesAt": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "ISO-8601 time; null removes"
+          },
+          "slaType": {
+            "type": "string",
+            "enum": [
+              "all",
+              "onlyBusinessDays"
+            ],
+            "description": "SLA day type"
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Replace the full label set; not with addLabels or removeLabels"
+          },
+          "addLabels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Labels to add"
+          },
+          "removeLabels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Labels to remove; update only"
+          },
+          "blocks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Issues this one blocks; appended"
+          },
+          "blockedBy": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Issues blocking this one; appended"
+          },
+          "relatedTo": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Related issues; appended"
+          },
+          "removeBlocks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Issues to stop blocking"
+          },
+          "removeBlockedBy": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Blockers to remove"
+          },
+          "removeRelatedTo": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Related issues to remove"
+          },
+          "setReleases": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Replace every release"
+          },
+          "addReleases": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Releases to add"
+          },
+          "removeReleases": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Releases to remove; update only"
+          },
+          "links": {
+            "type": "array",
+            "description": "Links to attach; appended",
+            "items": {
+              "type": "object",
+              "properties": {
+                "url": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "url"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "patch": {
+            "type": "array",
+            "description": "Partial description edits; update only",
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "save_comment",
+      "description": "Create a comment, or update one when id is given. A new thread needs exactly one parent.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Comment ID; updates that comment"
+          },
+          "body": {
+            "type": "string",
+            "description": "Markdown content"
+          },
+          "issueId": {
+            "type": "string",
+            "description": "Issue ID or identifier"
+          },
+          "projectId": {
+            "type": "string",
+            "description": "Project name, ID, identifier or slug"
+          },
+          "initiativeId": {
+            "type": "string",
+            "description": "Initiative name, ID, identifier or slug"
+          },
+          "documentId": {
+            "type": "string",
+            "description": "Document ID or slug"
+          },
+          "milestoneId": {
+            "type": "string",
+            "description": "Milestone ID"
+          },
+          "statusUpdateId": {
+            "type": "string",
+            "description": "Status update ID"
+          },
+          "statusUpdateType": {
+            "type": "string",
+            "enum": [
+              "project",
+              "initiative"
+            ],
+            "description": "Only with statusUpdateId"
+          },
+          "parentId": {
+            "type": "string",
+            "description": "Parent comment ID for a reply; create only"
+          }
+        },
+        "required": [
+          "body"
+        ],
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "get_team",
+      "description": "Get one Linear team.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Team name or ID"
+          }
+        },
+        "required": [
+          "query"
+        ],
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "list_users",
+      "description": "List users in the Linear workspace.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "query": {
+            "type": "string",
+            "description": "Search query"
+          },
+          "team": {
+            "type": "string",
+            "description": "Team name or ID"
+          }
+        },
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "save_project",
+      "description": "Create or update a Linear project.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Project ID; update only"
+          },
+          "name": {
+            "type": "string",
+            "description": "Project name"
+          },
+          "addTeams": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Teams to add"
+          },
+          "setTeams": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Replace every team"
+          }
+        },
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "delete_comment",
+      "description": "Delete a Linear comment.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Comment ID"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    },
+    {
+      "name": "delete_attachment",
+      "description": "Delete a Linear attachment.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "description": "Attachment ID"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false,
+        "$schema": "http://json-schema.org/draft-07/schema#"
+      }
+    }
+  ]
+}

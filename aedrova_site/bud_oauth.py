@@ -17,8 +17,8 @@ from pydantic import BaseModel, Field
 from sqlalchemy import text
 
 from aedrova_site.bud_discovery import PICKERS, resources
-from aedrova_site.bud_providers import CATALOG, META, validate_resource
-from aedrova_site.bud_tools.mcp.auth import MCP_ENDPOINTS, McpAuth, endpoint
+from aedrova_site.bud_providers import CATALOG, MCP_RESOURCE, META, validate_resource
+from aedrova_site.bud_tools.mcp.auth import MCP_ENDPOINTS, InvalidClient, McpAuth, endpoint
 from aedrova_site.bud_tools.scopes import REQUESTED, WRITE_SCOPE, grantable_scopes, requested
 from aedrova_site.connection_confirmation import TEMPLATES, confirmation
 from aedrova_site.social.providers import BufferAdapter
@@ -317,13 +317,13 @@ class BudOAuth:
 
         Discovery and registration happen before the link is spent, so a member can retry."""
         provider = payload["provider"]
-        server = self.mcp.discover(endpoint(provider))
-        client_id, _ = self.mcp.registered_client(provider, server, self.redirect(provider))
+        server = self.mcp.server(provider)
+        client = self.mcp.registered_client(provider, server, self.redirect(provider))
         self.state(state, transition=("pending", "opened"))
         payload["issuer"] = server.issuer
         self.save(state, payload)
         params = dict(
-            client_id=client_id,
+            client_id=client.client_id,
             redirect_uri=self.redirect(provider),
             response_type="code",
             state=state,
@@ -337,14 +337,17 @@ class BudOAuth:
         return server.authorize + joiner + urlencode(params)
 
     def mcp_token(self, provider, issuer, *, code=None, verifier=None, refresh=None):
-        """Exchange or refresh at the token endpoint the vendor's issuer names today."""
-        server = self.mcp.discover(endpoint(provider))
+        """Exchange or refresh at the token endpoint the vendor's issuer names today.
+
+        The client authenticates the way it registered. When the endpoint answers
+        ``invalid_client`` the registration is forgotten: at once after a code exchange,
+        and through ``InvalidClient.forget`` after a refresh, whose caller holds a row lock."""
+        server = self.mcp.server(provider)
         if not issuer or server.issuer != issuer:
             raise Denied("Needs authorization")
         client = self.mcp.existing(provider, server, self.redirect(provider))
         if client is None:
             raise Denied("Needs authorization")
-        client_id, client_secret = client
         if refresh:
             body = {"grant_type": "refresh_token", "refresh_token": refresh}
         else:
@@ -356,13 +359,23 @@ class BudOAuth:
             }
         body["resource"] = endpoint(provider)
         kwargs = {}
-        if client_secret:
-            kwargs["auth"] = (client_id, client_secret)
+        if client.method == "client_secret_basic" and client.secret:
+            kwargs["auth"] = (client.client_id, client.secret)
         else:
-            body["client_id"] = client_id
+            body["client_id"] = client.client_id
+            if client.method == "client_secret_post" and client.secret:
+                body["client_secret"] = client.secret
         try:
             result = self.token_response(server.token, provider, refresh, data=body, **kwargs)
             access, refresh_token, seconds = bearer(result, refresh, 3600)
+        except InvalidClient:
+
+            def forget():
+                self.mcp.forget(provider, server, self.redirect(provider), client.client_id)
+
+            if not refresh:
+                forget()
+            raise InvalidClient(forget) from None
         except Denied:
             raise
         except (httpx.HTTPError, ValueError, TypeError, AttributeError):
@@ -381,17 +394,28 @@ class BudOAuth:
         with self.client.stream("POST", token_url, headers=headers, **kwargs) as response:
             if response.status_code == 429:
                 raise Denied("Authorization provider rate limit reached. Try again later.")
-            if response.status_code in {400, 401, 403} or (
+            refused = response.status_code in {400, 401, 403} or (
                 provider == "supabase" and refresh and response.status_code == 404
-            ):
-                raise Denied("Needs authorization")
-            response.raise_for_status()
+            )
+            if not refused:
+                response.raise_for_status()
             raw = bytearray()
             for block in response.iter_bytes():
                 raw.extend(block)
                 if len(raw) > 32768:
+                    if refused:
+                        raise Denied("Needs authorization")
                     raise Denied("Unsupported authorization response.")
-            result = json.loads(raw)
+            try:
+                result = json.loads(raw)
+            except ValueError:
+                if refused:
+                    raise Denied("Needs authorization") from None
+                raise
+        if isinstance(result, dict) and result.get("error") == "invalid_client":
+            raise InvalidClient(None)
+        if refused:
+            raise Denied("Needs authorization")
         if not isinstance(result, dict):
             raise Denied("Unsupported authorization response.")
         if result.get("error"):
@@ -499,6 +523,8 @@ class BudOAuth:
                 provider, code=code, verifier=payload["verifier"], issuer=payload.get("issuer")
             )
             resource = payload["resource"]
+            if is_mcp(provider):
+                resource = MCP_RESOURCE  # the vendor account; no picker
             if provider == "stripe":
                 if resource and resource != token["actor"]:
                     raise Denied("The provider authorized a different account.")

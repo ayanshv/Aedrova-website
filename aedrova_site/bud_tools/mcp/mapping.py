@@ -51,6 +51,9 @@ class McpTool:
     risk: str
     schema_hash: str
     drop_args: tuple[str, ...] = ()  # vendor arguments the model never sees or sets
+    # Vendor arguments the model must set though the vendor's schema leaves them optional,
+    # so one vendor tool can back a narrower Aedrova tool (an update that needs an id).
+    require_args: tuple[str, ...] = ()
 
 
 def schema_hash(input_schema: dict) -> str:
@@ -144,11 +147,15 @@ class _Live:
         actual = schema_hash(schema) if isinstance(schema, dict) else None
         if actual != self.spec.schema_hash:
             raise Drift(self.spec.schema_hash, actual)
-        return _model_schema(schema, self.spec.drop_args)
+        return _model_schema(schema, self.spec.drop_args, self.spec.require_args)
 
 
-def _model_schema(schema, drop):
+def _model_schema(schema, drop, require=()):
     schema = json.loads(json.dumps(schema))
+    if require:  # the pinned hash already proves these are properties of the schema
+        required = schema.get("required")
+        required = list(required) if isinstance(required, list) else []
+        schema["required"] = required + [k for k in require if k not in required]
     if drop:
         properties = schema.get("properties")
         if isinstance(properties, dict):
