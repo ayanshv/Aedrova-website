@@ -577,7 +577,7 @@ if(pricing){document.querySelectorAll('[data-billing-choice]').forEach(choice=>c
   if(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
   event.preventDefault();
   pricing.querySelectorAll('[data-price-interval]').forEach(price=>{price.hidden=price.dataset.priceInterval!==choice.dataset.billingChoice;});
-  pricing.querySelectorAll('[data-subscription-tier]').forEach(link=>{link.href='/account?plan='+link.dataset.subscriptionTier+'_'+choice.dataset.billingChoice;});
+  pricing.querySelectorAll('[data-subscription-tier]').forEach(link=>{link.href='/signup?plan='+link.dataset.subscriptionTier+'_'+choice.dataset.billingChoice;});
   document.querySelectorAll('[data-billing-choice]').forEach(link=>link.setAttribute('aria-current',String(link===choice)));
   history.replaceState(null,'',choice.href);
 }));}

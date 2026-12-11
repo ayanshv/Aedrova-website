@@ -27,23 +27,24 @@
 <script src="/static/localization.js?v={{ asset_version }}" defer></script>
 <link rel="stylesheet" href="/static/refine.css?v={{ asset_version }}">
 <link rel="stylesheet" href="/static/look.css?v={{ asset_version }}">
+{% block head_extra %}{% endblock %}
 </head>
 <body class="{% block body_class %}inner-page{% endblock %}">
 <a class="skip" href="#main">Skip to content</a>
-<header class="nav{% if request.url.path == '/' %} nav-over-film{% endif %}">
+{% block site_header %}<header class="nav{% if request.url.path == '/' %} nav-over-film{% endif %}">
   <a class="wordmark" href="/" aria-label="Aedrova home"><img src="/static/brand.png" alt="" width="36" height="36">{% include "brand-wordmark.svg" %}</a>
   <nav class="desktop-nav liquid-glass" aria-label="Main navigation">
-    <a href="/#how-it-works">How it works</a><a href="/#features">The workspace</a><a href="/#ai-teammates">Buds</a><a href="/#meetings">Meetings</a><a href="/onboarding">Plans</a>{% if not waitlist_only %}<a href="/account">Sign in</a>{% endif %}
+    <a href="/#how-it-works">How it works</a><a href="/#features">The workspace</a><a href="/#ai-teammates">Buds</a><a href="/#meetings">Meetings</a><a href="/onboarding">Plans</a>{% if not waitlist_only %}<a href="/signin">Sign in</a>{% endif %}
     <button class="theme-toggle" aria-label="Change color theme"><span aria-hidden="true">◐</span></button>
     <a class="button small" href="{{ "/waitlist" if waitlist_only else "/onboarding" }}">{{ "Join waitlist today" if waitlist_only else "Get started" }} <span aria-hidden="true">↗</span></a>
   </nav>
   <button class="menu-toggle liquid-glass" aria-label="Open navigation" aria-expanded="false" aria-controls="mobile-menu"><span class="menu-lines" aria-hidden="true"></span></button>
 </header>
 <div id="mobile-menu" class="mobile-menu" hidden>
-  <nav aria-label="Mobile navigation"><a href="/#how-it-works">How it works</a><a href="/#features">The workspace</a><a href="/#ai-teammates">Buds</a><a href="/#meetings">Meetings</a><a href="/onboarding">Plans</a>{% if not waitlist_only %}<a href="/account">Sign in</a>{% endif %}<a href="/download">Downloads</a><a class="button" href="{{ "/waitlist" if waitlist_only else "/onboarding" }}">{{ "Join waitlist today" if waitlist_only else "Get started" }} ↗</a><button class="theme-toggle" aria-label="Change color theme">Change appearance ◐</button></nav>
-</div>
+  <nav aria-label="Mobile navigation"><a href="/#how-it-works">How it works</a><a href="/#features">The workspace</a><a href="/#ai-teammates">Buds</a><a href="/#meetings">Meetings</a><a href="/onboarding">Plans</a>{% if not waitlist_only %}<a href="/signin">Sign in</a>{% endif %}<a href="/download">Downloads</a><a class="button" href="{{ "/waitlist" if waitlist_only else "/onboarding" }}">{{ "Join waitlist today" if waitlist_only else "Get started" }} ↗</a><button class="theme-toggle" aria-label="Change color theme">Change appearance ◐</button></nav>
+</div>{% endblock %}
 <main id="main" tabindex="-1">{% if stripe_test_mode %}<aside class="sandbox-badge" role="status">Stripe sandbox · Test payments only</aside>{% endif %}{% block main %}{% endblock %}</main>
-<footer id="footer" class="trust-footer bud-corner-section page-end">
+{% block site_footer %}<footer id="footer" class="trust-footer bud-corner-section page-end">
 <div class="footer-brand"><a class="wordmark" href="/" aria-label="Aedrova home"><img src="/static/brand.png" alt="" width="28" height="28">{% include "brand-wordmark.svg" %}</a><p>Your team, plus Agents.</p></div>
 <div class="language-preferences" data-no-translate><label for="display-language">Language</label><select id="display-language" data-language aria-label="Display language"></select><p data-language-note>Navigation translations are included. Page content stays in its original language.</p><p data-language-status role="status" hidden></p></div>
 <nav class="footer-columns" aria-label="Footer navigation">
@@ -66,7 +67,7 @@
     </a>
   </nav>
 </div>
-</footer>
+</footer>{% endblock %}
 {% if request.url.path in ["/onboarding", "/account"] %}{% include "preparation.html" %}{% endif %}
 <aside id="storage-notice" class="storage-notice" aria-labelledby="storage-title" hidden>
 <div><h2 id="storage-title">Browser storage choices</h2><p>Essential storage supports sign-in and remembers this choice. Allow preferences to remember your appearance and introduction answers on this device. No advertising or analytics cookies. <a href="/cookies">Details</a></p></div>

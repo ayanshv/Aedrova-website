@@ -1,0 +1,51 @@
+{% extends "base.html" %}{% import "auth-parts.html" as auth with context %}
+{% set plan = selected_plan or "free" %}
+{% set tier = "free" if plan == "free" else plan.split("_")[0] %}
+{% set cycle = "annual" if plan.endswith("_annual") else "monthly" %}
+{% block body_class %}auth-page{% endblock %}
+{% block head_extra %}{{ auth.head() }}{% endblock %}
+{% block site_header %}{% endblock %}
+{% block site_footer %}{% endblock %}
+{% block main %}<div class="auth-stage"><div class="auth-card auth-card-signup">
+<section class="auth-side" aria-labelledby="auth-title">
+{{ auth.top() }}
+<div class="auth-column">
+<h1 id="auth-title">Create your account</h1>
+<p class="auth-lede">One account for the website and the desktop app.</p>
+<a class="auth-plan-chip" href="#plan" data-plan-chip><span>Plan</span><strong data-plan-summary>{{ plan_names[plan] if plan != "free" else "Free" }}</strong><em>Change</em></a>
+<form class="auth-form" method="post" action="/auth/email/sign-up" data-auth-form data-email-ready="{{ 'true' if email_auth_enabled else 'false' }}" novalidate>
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="plan" value="{{ plan }}" data-plan-field>
+<div class="auth-field"><label for="name">Full name</label><input id="name" name="name" type="text" autocomplete="name" placeholder="Maya Chen" maxlength="80" required></div>
+<div class="auth-field"><label for="email">Work email</label><input id="email" name="email" type="email" autocomplete="email" inputmode="email" placeholder="name@company.com" required></div>
+<div class="auth-field"><label for="password">Password</label>{{ auth.password("password", "new-password", "At least 8 characters") }}
+<div class="auth-strength" data-strength="0" aria-hidden="true"><i></i><i></i><i></i></div><p class="auth-hint" id="password-hint" data-strength-text>Use 8 or more characters. A phrase is easiest to remember.</p></div>
+<label class="auth-check"><input type="checkbox" name="terms" value="1" required><span>I agree to the <a href="/terms">Terms of service</a> and <a href="/privacy">Privacy policy</a>.</span></label>
+<p class="auth-message" role="alert" data-auth-message data-tone="{{ message_tone }}"{% if not message %} hidden{% endif %}>{{ message }}</p>
+<button class="auth-submit" type="submit">Create account{{ auth.arrow() }}</button>
+</form>
+{{ auth.providers("Sign up", plan) }}
+<p class="auth-note">We’ll send a confirmation link before your account opens.</p>
+</div>
+<footer class="auth-switch"><span>Already have an account?</span><a href="/signin{% if plan != 'free' %}?plan={{ plan }}{% endif %}" data-plan-link="/signin">Sign in{{ auth.chevron() }}</a></footer>
+</section>
+<aside class="auth-showcase auth-showcase-plan" id="plan" aria-labelledby="plan-title">
+<div class="auth-copy"><h2 id="plan-title">Start with the plan that fits.</h2><p>We keep your choice while you create your account. Nothing is charged until you check out.</p></div>
+<div class="plan-card" data-plan-picker data-plan="{{ plan }}">
+<div class="plan-card-head"><span>Your plan</span>
+<fieldset class="plan-cycle" data-cycle-group><legend class="visually-hidden">Billing</legend>
+<label><input type="radio" name="cycle" value="monthly"{% if cycle == "monthly" %} checked{% endif %}><span>Monthly</span></label>
+<label><input type="radio" name="cycle" value="annual"{% if cycle == "annual" %} checked{% endif %}><span>Yearly</span></label>
+</fieldset></div>
+<fieldset class="plan-options"><legend class="visually-hidden">Plan</legend>
+<label class="plan-option"><input type="radio" name="tier" value="free"{% if tier == "free" %} checked{% endif %}><span class="plan-name">Free</span><span class="plan-line">A home for your team.</span><span class="plan-price"><b>$0</b></span></label>
+{% for key, title, line in [("pro", "Pro", "Expanded AI access."), ("power", "Teams", "Higher-capacity AI for your team.")] %}{% set prices = public_prices[key] %}
+<label class="plan-option"><input type="radio" name="tier" value="{{ key }}"{% if tier == key %} checked{% endif %}><span class="plan-name">{{ title }}</span><span class="plan-line">{{ line }}</span><span class="plan-price" data-monthly="${{ prices.monthly }}" data-annual="${{ prices.annual // 12 if prices.annual % 12 == 0 else "%.2f"|format(prices.annual / 12) }}" data-monthly-unit="/mo" data-annual-unit="/mo"><b>${{ prices.monthly if cycle == "monthly" else (prices.annual // 12 if prices.annual % 12 == 0 else "%.2f"|format(prices.annual / 12)) }}</b><small>/mo</small><small data-annual-total{% if cycle != "annual" %} hidden{% endif %}>${{ prices.annual }} billed yearly</small></span></label>
+{% endfor %}</fieldset>
+<ul class="plan-includes" data-tier-list="free"{% if tier != "free" %} hidden{% endif %}><li>Channels, messages, threads and files</li><li>{{ bud_limits.free }} Bud per workspace</li><li>Limited AI access</li><li>No card required</li></ul>
+<ul class="plan-includes" data-tier-list="pro"{% if tier != "pro" %} hidden{% endif %}><li>Everything in Free</li><li>One active AI workflow</li><li>Up to {{ bud_limits.pro }} Buds per workspace (planned)</li><li>Usage visibility and billing controls</li></ul>
+<ul class="plan-includes" data-tier-list="power"{% if tier != "power" %} hidden{% endif %}><li>Everything in Free</li><li>Two simultaneous AI workflows</li><li>Up to {{ bud_limits.team }} Buds per workspace (planned)</li><li>Longer workflows and larger project context</li></ul>
+<p class="plan-note" data-plan-note>Per person. Yearly saves 20%. Taxes shown at checkout.</p>
+</div>
+</aside>
+</div></div>{% endblock %}

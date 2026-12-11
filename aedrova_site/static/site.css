@@ -733,6 +733,6 @@ input[type=checkbox]:disabled{opacity:.5;cursor:default}
 
 /* Shared color choices for the Bud illustrations. */
 .bud-colors{display:flex;flex-wrap:wrap;justify-content:center;gap:8px;margin:20px auto}
-.bud-colors button{border:1px solid var(--border,#d5d7de);border-radius:999px;padding:8px 14px;background:var(--bg,#fff);color:var(--text,#202127);cursor:pointer}
+.bud-colors button{border:1px solid var(--border,#d5d7de);border-radius:10px;min-height:44px;padding:8px 14px;background:var(--bg,#fff);color:var(--text,#202127);cursor:pointer}
 .bud-colors button[aria-pressed=true]{outline:2px solid currentColor;outline-offset:2px}
 .bud-colors button:focus-visible{outline:3px solid #4388f5;outline-offset:3px}

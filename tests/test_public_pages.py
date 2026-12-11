@@ -91,7 +91,7 @@ def test_plan_links_keep_approved_prices_and_billing_choice(client):
     assert "/plans?billing=annual" in targets
     assert "/waitlist" in targets
     assert not any(
-        target and target.startswith("/account?plan=") and target != "/account?plan=free"
+        target and target.startswith("/signup?plan=") and target != "/signup?plan=free"
         for target in targets
     )
     assert "/enterprise" in targets

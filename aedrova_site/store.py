@@ -1313,6 +1313,29 @@ class Store:
             except Exception as exc:
                 raise Denied("Your session expired. Sign in again.") from exc
 
+    def update_session(self, token, update):
+        """Update or consume a session atomically without extending its expiry."""
+        identifier = digest(token)
+        suffix = " FOR UPDATE" if self.engine.dialect.name == "postgresql" else ""
+        with self.tx() as db:
+            row = db.execute(
+                text("SELECT payload FROM sessions WHERE id=:id AND expires>:now" + suffix),
+                {"id": identifier, "now": int(time.time())},
+            ).first()
+            if not row:
+                raise Denied("Your session expired. Sign in again.")
+            current = json.loads(self.cipher.decrypt(row[0].encode()))
+            payload = update(current)
+            if payload is None:
+                db.execute(text("DELETE FROM sessions WHERE id=:id"), {"id": identifier})
+                return None
+            encrypted = self.cipher.encrypt(json.dumps(payload).encode()).decode()
+            db.execute(
+                text("UPDATE sessions SET payload=:payload WHERE id=:id"),
+                {"id": identifier, "payload": encrypted},
+            )
+            return payload
+
     def delete_session(self, token):
         with self.tx() as db:
             db.execute(text("DELETE FROM sessions WHERE id=:id"), {"id": digest(token)})
