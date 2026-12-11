@@ -83,6 +83,7 @@ class RunBody(BaseModel):
     workspace: str = Field(min_length=1, max_length=100)
     provider: str
     request_id: str = Field(min_length=16, max_length=100)
+    workflow: Literal["reply", "build"] = "reply"
 
 
 class MeetingJoinBody(BaseModel):
@@ -1431,11 +1432,15 @@ def create_app(config=None):
             body.provider,
             body.request_id,
             billing_workspace=context["billing_workspace"],
+            workflow=body.workflow,
         )
         store.session(run["token"], {"access_token": token}, lifetime=7200)
         return {
             **run,
-            "limits": store.run_limits(store.run(run["token"])),
+            "limits": {
+                **store.run_limits(store.run(run["token"])),
+                "run_seconds": run["run_seconds"],
+            },
             "model": config.models[body.provider]["id"],
             "base_url": config.origin
             + "/gateway/"
