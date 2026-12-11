@@ -91,6 +91,33 @@ def begin(client, provider="codex"):
     return response.json()
 
 
+def test_coding_build_access_stays_valid_past_reply_limit(client):
+    from sqlalchemy import text
+
+    before = int(time.time())
+    response = client.post(
+        "/api/runs",
+        headers={"x-csrf-token": "csrf-a"},
+        json={
+            "workspace": "space-a",
+            "provider": "codex",
+            "request_id": "long-build-request-01",
+            "workflow": "build",
+        },
+    )
+    assert response.status_code == 200
+    run = response.json()
+    assert run["limits"]["run_seconds"] == 45 * 60
+    assert run["expires"] >= before + 45 * 60
+    store = client.app.state.store
+    with store.engine.connect() as db:
+        expires = db.execute(
+            text("SELECT expires FROM runs WHERE id=:id"), {"id": run["id"]}
+        ).scalar_one()
+    assert expires == run["expires"]
+    assert store.run(run["token"])["id"] == run["id"]
+
+
 @pytest.mark.parametrize(
     "path,body",
     [
