@@ -892,7 +892,9 @@ class Store:
             and row["customer"] == "development:" + user + ":" + row["workspace"]
         )
 
-    def create_run(self, user, workspace, provider, request_key, *, billing_workspace=None):
+    def create_run(
+        self, user, workspace, provider, request_key, *, billing_workspace=None, workflow="reply"
+    ):
         now = int(time.time())
         run_id, token = secrets.token_urlsafe(24), secrets.token_urlsafe(48)
         with self.tx() as db:
@@ -940,6 +942,10 @@ class Store:
             ).scalar()
             if count >= row["concurrency"]:
                 raise Denied("This workspace is at its concurrent build limit.")
+            run_seconds = self.usage_policy.get(row["plan"], {}).get("run_seconds", 7200)
+            if workflow == "build":
+                run_seconds = max(run_seconds, 45 * 60)
+            expires = now + run_seconds
             db.execute(
                 text(
                     "INSERT INTO "
@@ -953,12 +959,11 @@ class Store:
                     "w": workspace,
                     "p": provider,
                     "t": digest(token),
-                    "expires": now
-                    + self.usage_policy.get(row["plan"], {}).get("run_seconds", 7200),
+                    "expires": expires,
                     "key": key,
                 },
             )
-        return {"id": run_id, "token": token, "expires": now + 7200}
+        return {"id": run_id, "token": token, "expires": expires, "run_seconds": run_seconds}
 
     def run_for_request(self, user, workspace, request_key):
         """The run created for this user, originating workspace and request key, if any."""
