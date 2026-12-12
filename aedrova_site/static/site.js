@@ -331,11 +331,32 @@ if(form){
   show();
 }
 const inquiry=$('#enterprise-form');if(inquiry)inquiry.addEventListener('submit',event=>{event.preventDefault();busy(inquiry.querySelector('button[type=submit]'),async()=>{const body=Object.fromEntries(new FormData(inquiry));await api('/api/inquiries',body);inquiry.hidden=true;$('#inquiry-success').hidden=false;$('#inquiry-success').tabIndex=-1;$('#inquiry-success').focus();});});
+const maxSeats = 999;
+const seatCurrency = new Intl.NumberFormat('en-US', {
+  style: 'currency', currency: 'USD', minimumFractionDigits: 0, maximumFractionDigits: 2,
+});
+function validSeatCount(value) {
+  const count = Number(value);
+  return Number.isInteger(count) && count >= 1 && count <= maxSeats ? count : 1;
+}
+function checkoutSeats(value) {
+  try {
+    if (value !== undefined) sessionStorage.setItem('aedrova-checkout-seats', String(value));
+    return validSeatCount(sessionStorage.getItem('aedrova-checkout-seats'));
+  } catch {
+    return validSeatCount(value);
+  }
+}
+const requestedSeats = new URLSearchParams(location.search).get('seats');
+if (requestedSeats !== null) checkoutSeats(validSeatCount(requestedSeats));
 if ($('#workspace') && $('#billing-plan')) {
   let selected = '', spaces = [], checkoutReady = false, testMode = false, earlyAccessActive = false;
   let balanceRevision = 0, personalBilling = false;
   const select = $('#workspace'), status = $('#account-status'), planSelect = $('#billing-plan');
-  let plan = storage.get('aedrova-plan', 'pro_monthly');
+  const seatsInput = $('#order-seats');
+  seatsInput.value = String(checkoutSeats());
+  let plan = new URLSearchParams(location.search).get('plan') ||
+    storage.get('aedrova-plan', 'pro_monthly');
   if (![...planSelect.options].some(option => option.value === plan)) plan = 'pro_monthly';
   planSelect.value = plan;
   function renderPlan() {
@@ -346,13 +367,25 @@ if ($('#workspace') && $('#billing-plan')) {
     $('#selected-plan').textContent = planSelect.selectedOptions[0].dataset.description +
       ', renews until cancelled.';
     $('#order-billing').textContent = planSelect.selectedOptions[0].dataset.interval === 'year' ? 'Annual' : 'Monthly';
-    $('#order-price').textContent = planSelect.selectedOptions[0].dataset.description;
+    const option = planSelect.selectedOptions[0];
+    const seats = validSeatCount(seatsInput.value);
+    const total = seatCurrency.format(Number(option.dataset.amountCents) * seats / 100);
+    $('#order-price').textContent = option.dataset.description;
+    $('#order-total').textContent = `${total} / ${option.dataset.interval} before tax`;
+    $('#multi-seat-notice').hidden = seats === 1;
+    $('#confirm-team-checkout').disabled = seats > 1;
     $('#confirm-team-checkout').checked = false;
     $('#checkout').disabled = true;
   }
   $('#activate-free').addEventListener('click', () => busy($('#activate-free'), async () => { await api('/api/free/' + encodeURIComponent(select.value), {}); await balance(); }));
   renderPlan();
   planSelect.addEventListener('change', renderPlan);
+  seatsInput.addEventListener('change', () => {
+    const seats = validSeatCount(seatsInput.value);
+    seatsInput.value = String(seats);
+    checkoutSeats(seats);
+    renderPlan();
+  });
   function checkoutKey(kind = plan) {
     const scope = personalBilling && kind !== 'ai_credits' ? 'account' : selected;
     const key = 'aedrova-checkout-' + scope + '-' + kind;
@@ -480,7 +513,7 @@ if ($('#workspace') && $('#billing-plan')) {
     if (!$('#confirm-space-move').checked) throw new Error('Confirm the shared billing change before moving.');
     const result = await api('/api/subspaces/' + encodeURIComponent(selected) + '/move', {parent_id:$('#move-parent').value,expected_parent:entry.parent_id,confirmed:true}); await load(result.id); notice('Subspace moved. New work uses the destination’s shared capacity.');
   }));
-  $('#confirm-team-checkout').addEventListener('change', event => { $('#checkout').disabled = !event.target.checked || $('#checkout').dataset.available !== 'true'; });
+  $('#confirm-team-checkout').addEventListener('change', event => { $('#checkout').disabled = validSeatCount(seatsInput.value) !== 1 || !event.target.checked || $('#checkout').dataset.available !== 'true'; });
   $('#create-subspace').addEventListener('click', event => busy(event.currentTarget, async () => {
     const name = $('#new-workspace').value.trim(), parent_id = $('#subspace-parent').value;
     if (!name || !parent_id) throw new Error('Choose a parent Space and name your subspace.');
@@ -493,6 +526,7 @@ if ($('#workspace') && $('#billing-plan')) {
     return target.href;
   }
   $('#checkout').addEventListener('click', event => busy(event.currentTarget, async () => {
+    if (validSeatCount(seatsInput.value) !== 1) throw new Error('Checkout currently supports one seat.');
     if (!$('#confirm-team-checkout').checked) throw new Error('Review and confirm your order summary first.');
     const prepare = async signal => {
       const body = {plan, request_id: checkoutKey()};
@@ -572,16 +606,49 @@ if(unsubscribeForm)unsubscribeForm.addEventListener('submit',async event=>{
 });
 
 
-const pricing=document.querySelector('[data-pricing]');
-if(pricing){document.querySelectorAll('[data-billing-choice]').forEach(choice=>choice.addEventListener('click',event=>{
-  if(event.metaKey||event.ctrlKey||event.shiftKey||event.altKey)return;
-  event.preventDefault();
-  pricing.querySelectorAll('[data-price-interval]').forEach(price=>{price.hidden=price.dataset.priceInterval!==choice.dataset.billingChoice;});
-  pricing.querySelectorAll('[data-subscription-tier]').forEach(link=>{link.href='/signup?plan='+link.dataset.subscriptionTier+'_'+choice.dataset.billingChoice;});
-  document.querySelectorAll('[data-billing-choice]').forEach(link=>link.setAttribute('aria-current',String(link===choice)));
-  history.replaceState(null,'',choice.href);
-}));}
+const pricing = document.querySelector('[data-pricing]');
+if (pricing) {
+  const choices = document.querySelectorAll('[data-billing-choice]');
+  const picker = document.querySelector('[data-seat-picker]');
+  const seatCount = picker.querySelector('[data-seat-count]');
+  const removeSeat = picker.querySelector('[data-seat-step="-1"]');
+  const addSeat = picker.querySelector('[data-seat-step="1"]');
+  let seats = 1;
+  let billing = [...choices].find(choice => choice.getAttribute('aria-current') === 'true')
+    .dataset.billingChoice;
 
+  function updatePlanLinks() {
+    pricing.querySelectorAll('[data-subscription-tier]').forEach(link => {
+      const params = new URLSearchParams({plan: link.dataset.subscriptionTier + '_' + billing});
+      if (seats > 1) params.set('seats', String(seats));
+      link.href = '/signup?' + params;
+    });
+  }
+
+  picker.querySelectorAll('[data-seat-step]').forEach(button => button.addEventListener('click', () => {
+    seats = Math.min(maxSeats, Math.max(1, seats + Number(button.dataset.seatStep)));
+    seatCount.textContent = seats === 1 ? '1 seat' : `${seats} seats`;
+    removeSeat.disabled = seats === 1;
+    addSeat.disabled = seats === maxSeats;
+    updatePlanLinks();
+  }));
+  pricing.querySelectorAll('[data-subscription-tier]').forEach(link => {
+    link.addEventListener('click', () => checkoutSeats(seats));
+  });
+  picker.hidden = false;
+
+  choices.forEach(choice => choice.addEventListener('click', event => {
+    if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    billing = choice.dataset.billingChoice;
+    pricing.querySelectorAll('[data-price-interval]').forEach(price => {
+      price.hidden = price.dataset.priceInterval !== billing;
+    });
+    updatePlanLinks();
+    choices.forEach(link => link.setAttribute('aria-current', String(link === choice)));
+    history.replaceState(null, '', choice.href);
+  }));
+}
 
 
 const earlyOffer=document.querySelector('[data-early-access]');

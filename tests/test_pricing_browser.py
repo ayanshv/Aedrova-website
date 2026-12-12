@@ -1,4 +1,4 @@
-"""Pricing interactions preserve waitlist gates and per-person rates."""
+"""Pricing interactions preserve waitlist gates and per-seat rates."""
 
 from pathlib import Path
 
@@ -16,17 +16,26 @@ def test_billing_toggle_prices_icons_and_responsive_layout(ui):  # noqa: F811
     team = page.locator(".plan").filter(has=page.get_by_role("heading", name="Teams", exact=True))
     expect(pro.locator(".price > [data-price-interval]:visible")).to_contain_text("$15")
     expect(team.locator(".price > [data-price-interval]:visible")).to_contain_text("$30")
+    remove_seat = page.get_by_role("button", name="Remove a seat")
+    expect(remove_seat).to_be_disabled()
+    page.get_by_role("button", name="Add a seat").click()
+    expect(pro.locator(".regular-amount:visible")).to_have_text("$15")
+    expect(team.locator(".regular-amount:visible")).to_have_text("$30")
     annual = page.locator('[data-billing-choice="annual"]')
     annual.focus()
     page.keyboard.press("Enter")
     expect(annual).to_have_attribute("aria-current", "true")
+    expect(pro.locator("a.button")).to_have_attribute("href", "/signup?plan=pro_annual&seats=2")
+    expect(team.locator("a.button")).to_have_attribute("href", "/signup?plan=power_annual&seats=2")
+    remove_seat.click()
+    expect(remove_seat).to_be_disabled()
     expect(pro.locator(".regular-amount:visible")).to_have_text("$12")
     expect(team.locator(".regular-amount:visible")).to_have_text("$24")
     expect(pro.locator(".annual-equivalent")).to_have_text(
-        "$144 per person, billed annually"
+        "$144 per seat, billed annually"
     )
     expect(team.locator(".annual-equivalent")).to_have_text(
-        "$288 per person, billed annually"
+        "$288 per seat, billed annually"
     )
     expect(page.get_by_role("link", name="Let’s Talk ↗")).to_have_attribute("href", "/enterprise")
     expect(pro.locator(".price > [data-price-interval]:visible")).not_to_contain_text("$15")
@@ -48,3 +57,13 @@ def test_billing_toggle_prices_icons_and_responsive_layout(ui):  # noqa: F811
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
     page.set_viewport_size({"width": 390, "height": 844})
     page.screenshot(path=str(output / "monthly-mobile.png"), full_page=True)
+
+
+
+def test_seat_count_calculates_only_in_checkout_summary(ui):  # noqa: F811
+    page, _, _, _ = ui
+    page.goto("https://aedrova.test/account?plan=power_annual&seats=3")
+    expect(page.locator("#order-price")).to_contain_text("$288/year per seat")
+    expect(page.locator("#order-seats")).to_have_value("3")
+    expect(page.locator("#order-total")).to_have_text("$864 / year before tax")
+    expect(page.locator("#checkout")).to_be_disabled()

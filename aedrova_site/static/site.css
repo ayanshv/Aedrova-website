@@ -387,7 +387,8 @@ footer.trust-footer{display:grid;grid-template-columns:minmax(180px,1fr) 3fr;gap
 :root[data-theme=dark] .removed{color:#e6a69f}:root[data-theme=dark] .added{color:#a2ce99}
 
 
-.billing-switch{display:flex;width:max-content;gap:4px;margin:0 auto 40px;padding:5px;border:1px solid var(--edge);border-radius:999px;background:var(--surface)}
+.pricing-controls{display:flex;justify-content:center;align-items:center;flex-wrap:wrap;gap:12px;margin:0 16px 40px}
+.billing-switch{display:flex;width:max-content;gap:4px;margin:0;padding:5px;border:1px solid var(--edge);border-radius:999px;background:var(--surface)}
 .billing-switch a{padding:10px 22px;border-radius:999px;font-size:14px;font-weight:600;color:var(--muted);text-decoration:none}
 .billing-switch a[aria-current="true"]{background:var(--text);color:var(--surface)}
 .billing-switch a:focus-visible{outline:2px solid #007aff;outline-offset:3px}
@@ -736,3 +737,12 @@ input[type=checkbox]:disabled{opacity:.5;cursor:default}
 .bud-colors button{border:1px solid var(--border,#d5d7de);border-radius:10px;min-height:44px;padding:8px 14px;background:var(--bg,#fff);color:var(--text,#202127);cursor:pointer}
 .bud-colors button[aria-pressed=true]{outline:2px solid currentColor;outline-offset:2px}
 .bud-colors button:focus-visible{outline:3px solid #4388f5;outline-offset:3px}
+
+.seat-picker{display:flex;align-items:center;gap:8px;padding:5px;border:1px solid var(--edge);border-radius:999px;background:var(--surface);font-size:14px;font-weight:600}
+.seat-picker[hidden]{display:none}
+.seat-picker button{width:38px;height:38px;border:0;border-radius:50%;background:transparent;color:var(--text);font:inherit;font-size:20px;cursor:pointer}
+.seat-picker button:hover:not(:disabled){background:var(--edge)}
+.seat-picker button:focus-visible{outline:2px solid #007aff;outline-offset:2px}
+.seat-picker button:disabled{opacity:.4;cursor:default}
+.seat-picker span{min-width:64px;text-align:center;font-variant-numeric:tabular-nums}
+#order-seats{width:80px}
