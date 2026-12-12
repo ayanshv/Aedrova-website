@@ -72,6 +72,23 @@ def test_public_navigation_keeps_destinations_and_anchors(client, path):
             assert target.fragment in ids, target.geturl()
 
 
+@pytest.mark.parametrize(
+    ("environment", "enabled", "links"),
+    [("production", False, 0), ("production", True, 2), ("staging", False, 2)],
+)
+def test_production_sign_in_navigation_is_optional(client, environment, enabled, links):
+    config = client.app.state.config
+    config.production = True
+    config.deployment_environment = environment
+    config.waitlist_only = True
+    config.email_auth_enabled = True
+    config.public_sign_in_enabled = enabled
+
+    page = Document(client.get("/").text)
+    assert sum(tag == "a" and attrs.get("href") == "/signin" for tag, attrs in page.nodes) == links
+    assert client.get("/signin").status_code == 200
+
+
 def test_external_media_cannot_expand_script_or_connection_policy(client):
     policy = client.get("/").headers["content-security-policy"]
     assert "media-src 'self';" in policy

@@ -421,6 +421,12 @@ def create_app(config=None):
                 "personal_billing_enabled": config.personal_billing_enabled,
                 "waitlist_only": config.waitlist_only,
                 "email_auth_enabled": config.email_auth_enabled,
+                "show_sign_in_link": (
+                    not config.production
+                    or config.deployment_environment == "staging"
+                    or config.public_sign_in_enabled
+                )
+                and (not config.waitlist_only or config.email_auth_enabled),
                 "apple_login_enabled": config.apple_login_enabled,
                 "plan_policy": PLAN_POLICY,
                 "public_prices": PUBLIC_PLAN_PRICES,
