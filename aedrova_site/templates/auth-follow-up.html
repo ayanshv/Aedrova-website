@@ -1,0 +1,35 @@
+{% extends "base.html" %}{% import "auth-parts.html" as auth with context %}
+{% block body_class %}auth-page{% endblock %}
+{% block head_extra %}{{ auth.head() }}{% endblock %}
+{% block site_header %}{% endblock %}
+{% block site_footer %}{% endblock %}
+{% block main %}<div class="auth-stage"><div class="auth-card">
+<section class="auth-side" aria-labelledby="auth-title">
+{{ auth.top() }}
+<div class="auth-column">
+<h1 id="auth-title">{{ title }}</h1>
+{% if follow_up == "email" %}
+<p class="auth-lede">We sent a confirmation link to {{ email }}.</p>
+<form class="auth-form" method="post" action="/auth/email/resend">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="plan" value="{{ selected_plan }}">
+{% if message %}<p class="auth-message" role="status">{{ message }}</p>{% endif %}
+<button class="auth-submit" type="submit">Resend confirmation link{{ auth.arrow() }}</button>
+</form>
+{% else %}
+<p class="auth-lede">Choose a new password for your account.</p>
+<form class="auth-form" method="post" action="/auth/reset" data-auth-form data-email-ready="true">
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<div class="auth-field"><label for="new-password">New password</label>{{ auth.password("new-password", "new-password", "At least 8 characters") }}</div>
+<p class="auth-message" role="alert" data-auth-message data-tone="error"{% if not message %} hidden{% endif %}>{{ message }}</p>
+<button class="auth-submit" type="submit">Save new password{{ auth.arrow() }}</button>
+</form>
+{% endif %}
+</div>
+<footer class="auth-switch"><a href="/signin{% if selected_plan and selected_plan != 'free' %}?plan={{ selected_plan }}{% endif %}">Back to sign in{{ auth.chevron() }}</a></footer>
+</section>
+<aside class="auth-showcase" aria-label="The Aedrova desktop app">
+<div class="auth-copy"><h2>Build together.</h2><p>Bring team conversations, projects, and AI into one workspace.</p></div>
+<figure class="auth-shot" aria-hidden="true"><img class="auth-shot-light" src="/static/app-light.webp" alt="" width="2200" height="1375" decoding="async"><img class="auth-shot-dark" src="/static/app-dark.webp" alt="" width="2200" height="1375" decoding="async"></figure>
+</aside>
+</div></div>{% endblock %}

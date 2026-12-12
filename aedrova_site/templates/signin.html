@@ -1,0 +1,31 @@
+{% extends "base.html" %}{% import "auth-parts.html" as auth with context %}
+{% block body_class %}auth-page{% endblock %}
+{% block head_extra %}{{ auth.head() }}{% endblock %}
+{% block site_header %}{% endblock %}
+{% block site_footer %}{% endblock %}
+{% block main %}<div class="auth-stage"><div class="auth-card">
+<section class="auth-side" aria-labelledby="auth-title">
+{{ auth.top() }}
+<div class="auth-column" data-auth-mode="signin">
+<h1 id="auth-title" data-mode-text data-signin="Sign in to your account" data-recover="Reset your password">Sign in to your account</h1>
+<p class="auth-lede" data-mode-text data-signin="Use your email or connect an account." data-recover="Enter your email and we’ll send you a link to choose a new password.">Use your email or connect an account.</p>
+<form class="auth-form" method="post" action="/auth/email/sign-in" data-auth-form data-email-ready="{{ 'true' if email_auth_enabled else 'false' }}" novalidate>
+<input type="hidden" name="csrf" value="{{ csrf }}">
+<input type="hidden" name="plan" value="{{ selected_plan }}" data-plan-field>
+<div class="auth-field"><label for="email">Email</label><input id="email" name="email" type="email" autocomplete="email" inputmode="email" placeholder="name@company.com" required></div>
+<div class="auth-field" data-signin-only><label for="password">Password</label>{{ auth.password("password", "current-password", "Your password") }}</div>
+<div class="auth-row" data-signin-only><label class="auth-check"><input type="checkbox" name="remember" value="1" checked><span>Remember me</span></label><button class="auth-inline" type="button" data-recover-start>Forgot password?</button></div>
+<p class="auth-message" role="alert" data-auth-message data-tone="{{ message_tone }}"{% if not message %} hidden{% endif %}>{{ message }}</p>
+<button class="auth-submit" type="submit"><span data-mode-text data-signin="Sign in" data-recover="Send reset link">Sign in</span>{{ auth.arrow() }}</button>
+<button class="auth-inline auth-back" type="button" data-recover-end hidden>Back to sign in</button>
+</form>
+<div data-signin-only>{{ auth.providers("Continue", selected_plan) }}
+{{ auth.legal() }}</div>
+</div>
+<footer class="auth-switch"><span>Don’t have an account?</span><a href="/signup{% if selected_plan %}?plan={{ selected_plan }}{% endif %}" data-plan-link="/signup">Sign up{{ auth.chevron() }}</a></footer>
+</section>
+<aside class="auth-showcase" aria-label="The Aedrova desktop app">
+<div class="auth-copy"><h2>Build together.</h2><p>Bring team conversations, projects, and AI into one workspace.</p></div>
+<figure class="auth-shot" aria-hidden="true"><img class="auth-shot-light" src="/static/app-light.webp" alt="" width="2200" height="1375" decoding="async"><img class="auth-shot-dark" src="/static/app-dark.webp" alt="" width="2200" height="1375" decoding="async"></figure>
+</aside>
+</div></div>{% endblock %}

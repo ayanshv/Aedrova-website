@@ -14,6 +14,12 @@ from aedrova_site.policy import PLAN_NAMES, PLAN_POLICY
 from aedrova_site.store import Denied, account_billing_key
 
 
+class IdentityRejected(Denied):
+    def __init__(self, *, unconfirmed=False):
+        super().__init__("Could not verify your workspace. Sign in again or retry shortly.")
+        self.unconfirmed = unconfirmed
+
+
 class Identity:
     def __init__(self, config, *, transport=None):
         self.config = config
@@ -44,6 +50,15 @@ class Identity:
             if response.status_code == 204:
                 return None
             return response.json()
+        except httpx.HTTPStatusError as exc:
+            try:
+                payload = exc.response.json()
+            except ValueError:
+                payload = None
+            code = exc.response.headers.get("x-sb-error-code")
+            if not code and isinstance(payload, dict):
+                code = payload.get("error_code")
+            raise IdentityRejected(unconfirmed=code == "email_not_confirmed") from exc
         except (httpx.HTTPError, ValueError) as exc:
             raise Denied(
                 "Could not verify your workspace. Sign in again or retry shortly."

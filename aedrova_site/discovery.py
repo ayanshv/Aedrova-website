@@ -116,6 +116,8 @@ PRIVATE_PATHS = (
     "/unsubscribe",
     "/auth/",
     "/account",
+    "/signin",
+    "/signup",
     "/welcome",
     "/onboarding",
     "/download/",

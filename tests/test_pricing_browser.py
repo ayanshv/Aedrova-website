@@ -20,18 +20,18 @@ def test_billing_toggle_prices_icons_and_responsive_layout(ui):  # noqa: F811
     annual.focus()
     page.keyboard.press("Enter")
     expect(annual).to_have_attribute("aria-current", "true")
-    expect(pro.locator(".price > [data-price-interval]:visible")).to_contain_text("$144")
-    expect(team.locator(".price > [data-price-interval]:visible")).to_contain_text("$288")
+    expect(pro.locator(".regular-amount:visible")).to_have_text("$12")
+    expect(team.locator(".regular-amount:visible")).to_have_text("$24")
     expect(pro.locator(".annual-equivalent")).to_have_text(
-        "Equivalent to $12/month per person, billed annually"
+        "$144 per person, billed annually"
     )
     expect(team.locator(".annual-equivalent")).to_have_text(
-        "Equivalent to $24/month per person, billed annually"
+        "$288 per person, billed annually"
     )
     expect(page.get_by_role("link", name="Let’s Talk ↗")).to_have_attribute("href", "/enterprise")
     expect(pro.locator(".price > [data-price-interval]:visible")).not_to_contain_text("$15")
-    expect(pro.locator("a.button")).to_have_attribute("href", "/account?plan=pro_annual")
-    expect(team.locator("a.button")).to_have_attribute("href", "/account?plan=power_annual")
+    expect(pro.locator("a.button")).to_have_attribute("href", "/signup?plan=pro_annual")
+    expect(team.locator("a.button")).to_have_attribute("href", "/signup?plan=power_annual")
     buttons = page.locator(".plans .button").evaluate_all(
         "els=>els.map(e=>e.getBoundingClientRect().top)"
     )

@@ -70,6 +70,8 @@ def test_public_crawl_rules_allow_discovery_not_private_routes(public_client):
         for path in [
             "/api/session",
             "/account",
+            "/signin",
+            "/signup",
             "/auth/callback?code=secret",
             "/dots/authorize/token",
             "/onboarding",
