@@ -576,6 +576,7 @@ def create_app(config=None):
             ),
             usage_policy=store.usage_policy,
             plan_policy=PLAN_POLICY,
+            paid_seat_weekly_budget="$2",
         )
 
     @app.get("/account")

@@ -11,7 +11,7 @@
       <span class="hero-line">Your team <span class="tool-slot" aria-hidden="true"><img class="first" src="/static/tools/slack.svg" alt="" width="80" height="80"></span> working</span>
       <span class="hero-line"><span class="tool-slot" aria-hidden="true"><img class="first" src="/static/tools/claude.svg" alt="" width="80" height="80"></span> as one <span class="tool-slot" aria-hidden="true"><img class="first" src="/static/tools/stripe.svg" alt="" width="80" height="80"></span></span>
     </h1>
-    <p class="hero-lede"><span>Your team’s shared context.</span> <span>Your Aedrova agent.</span> <span>One workspace to build together.</span></p>
+    <p class="hero-lede"><span>Your team’s shared context.</span> <span>Build with your favorite AI agent.</span> <span>One workspace to build together.</span></p>
     {% if waitlist_only %}<p class="hero-availability">Coming soon for Mac and Windows</p>{% endif %}
     <a class="button hero-cta" href="{{ "/waitlist" if waitlist_only else "/onboarding" }}">{{ "Join the waitlist" if waitlist_only else "Get started" }}</a>
     <div class="hero-meta">
@@ -142,6 +142,17 @@
       </div>
         <figcaption>Illustrated replies · Buds are software assistants and work within the access you give them</figcaption>
       </figure>
+  </section>
+
+  <section class="story-section around" id="model-choice" aria-labelledby="model-choice-heading">
+    <div class="story-head">
+      <h2 id="model-choice-heading">Build with your favorite agent.</h2>
+      <p>Choose GPT or Claude right where you type. Aedrova brings your project, team decisions and Bud findings to the build.</p>
+    </div>
+    <div class="bento">
+      <div class="tile span-6"><h3>Aedrova Auto</h3><p>Start a build without picking a model. Free uses Aedrova Auto.</p></div>
+      <div class="tile span-6"><h3>Pick your model on paid plans</h3><p>Choose the model you want for each build. Astra and Fable use more of your seat’s AI allowance per request.</p><a class="text-link" href="/plans">Compare plans <span aria-hidden="true">→</span></a></div>
+    </div>
   </section>
 
   <section class="story-section around" id="features" aria-labelledby="around-heading">
