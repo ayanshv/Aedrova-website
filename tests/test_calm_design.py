@@ -1252,6 +1252,6 @@ def test_model_choice_is_prominent_and_paid_allowance_is_per_seat(site):
     assert "Build with your favorite agent." in home
     assert "Pick your model on paid plans" in home
     assert "Astra and Fable use more" in plans
-    assert "About 2× the AI usage per seat" in plans
+    assert "Double Pro’s AI usage per seat" in plans
     assert "$2 in AI usage" not in plans
     assert "Aedrova Auto</li>" in plans

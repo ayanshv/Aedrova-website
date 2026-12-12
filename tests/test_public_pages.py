@@ -238,7 +238,7 @@ def test_support_and_policy_links_are_public_and_consistent(client):
 @pytest.mark.parametrize("billing", ["monthly", "annual"])
 def test_plans_show_usage_and_workspace_bud_limits(client, billing):
     html = client.get("/plans", params={"billing": billing}).text
-    assert "<strong>About 2× the AI usage per seat</strong>" in html
+    assert "<strong>Double Pro’s AI usage per seat</strong>" in html
     assert "$2 in AI usage" not in html
     assert "1 Bud per workspace" in html
     assert "Up to 5 Buds per workspace" in html

@@ -76,3 +76,27 @@ def test_seat_count_calculates_only_in_checkout_summary(ui):  # noqa: F811
     expect(page.locator("#order-seats")).to_have_value("3")
     expect(page.locator("#order-total")).to_have_text("$864 / year before tax")
     expect(page.locator("#checkout")).to_be_disabled()
+
+
+def test_enterprise_recommendation_highlights_at_ten_seats(ui):  # noqa: F811
+    page, _, _, _ = ui
+    page.goto("https://aedrova.test/plans")
+    page.get_by_role("button", name="Essential only", exact=True).click()
+    enterprise = page.locator("[data-enterprise-plan]")
+    recommendation = enterprise.get_by_text("Recommended for teams with 10+ seats")
+    add_seat = page.get_by_role("button", name="Add a seat")
+    remove_seat = page.get_by_role("button", name="Remove a seat")
+
+    expect(recommendation).to_be_visible()
+    for _ in range(8):
+        add_seat.click()
+    expect(page.locator("[data-seat-count]")).to_have_text("9 seats")
+    expect(enterprise).to_have_css("outline-style", "none")
+    add_seat.click()
+    expect(enterprise).to_have_css("outline-style", "solid")
+    expect(recommendation).to_have_css("font-weight", "700")
+    add_seat.click()
+    expect(enterprise).to_have_css("outline-style", "solid")
+    remove_seat.click()
+    remove_seat.click()
+    expect(enterprise).to_have_css("outline-style", "none")
