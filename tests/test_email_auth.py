@@ -218,7 +218,9 @@ def test_disabled_and_waitlist_only_paths(make_app):
     with TestClient(make_app(email_auth_enabled=False), base_url=ORIGIN) as client:
         for endpoint in ("sign-in", "sign-up", "recover", "resend"):
             assert submit(client, "/auth/email/" + endpoint).status_code == 404
-    with TestClient(make_app(waitlist_only=True), base_url=ORIGIN) as client:
+    with TestClient(
+        make_app(waitlist_only=True, email_auth_enabled=False), base_url=ORIGIN
+    ) as client:
         for path in ("/signin", "/signup", "/signup/check-email", "/auth/confirmed", "/auth/reset"):
             assert client.get(path, follow_redirects=False).headers["location"] == "/waitlist"
         assert (
@@ -226,6 +228,15 @@ def test_disabled_and_waitlist_only_paths(make_app):
             == "/waitlist"
         )
 
+
+
+def test_email_auth_remains_available_in_waitlist_mode(make_app):
+    with TestClient(make_app(waitlist_only=True), base_url=ORIGIN) as client:
+        for path in ("/signin", "/signup"):
+            assert client.get(path, follow_redirects=False).status_code == 200
+        assert client.post("/auth/email/sign-in", data={"email": EMAIL}).status_code == 403
+        assert client.get("/account", follow_redirects=False).headers["location"] == "/signin"
+        assert client.get("/welcome", follow_redirects=False).headers["location"] == "/waitlist"
 
 def test_csrf_rejects_missing_token_and_foreign_origin(make_app):
     with TestClient(make_app(), base_url=ORIGIN) as client:

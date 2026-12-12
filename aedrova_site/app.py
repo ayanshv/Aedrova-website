@@ -420,6 +420,7 @@ def create_app(config=None):
                 "checkout_enabled": config.checkout_enabled,
                 "personal_billing_enabled": config.personal_billing_enabled,
                 "waitlist_only": config.waitlist_only,
+                "email_auth_enabled": config.email_auth_enabled,
                 "apple_login_enabled": config.apple_login_enabled,
                 "plan_policy": PLAN_POLICY,
                 "public_prices": PUBLIC_PLAN_PRICES,
@@ -579,7 +580,7 @@ def create_app(config=None):
 
     @app.get("/account")
     def account(request: Request):
-        if config.waitlist_only:
+        if config.waitlist_only and not config.email_auth_enabled:
             return RedirectResponse("/waitlist", status_code=303)
         plan = email_auth.normalize_plan(request.query_params.get("plan", ""))
         error = {"error": "provider"} if request.query_params.get("login_error") else {}
@@ -595,7 +596,7 @@ def create_app(config=None):
         )
 
     def auth_page(request: Request, name: str, title: str):
-        if config.waitlist_only:
+        if config.waitlist_only and not config.email_auth_enabled:
             return RedirectResponse("/waitlist", status_code=303)
         error = email_auth.ERRORS.get(request.query_params.get("error", ""), "")
         notice = ""
@@ -728,7 +729,7 @@ def create_app(config=None):
         return provider_login(request, "apple")
 
     def provider_login(request: Request, provider: str):
-        if config.waitlist_only:
+        if config.waitlist_only and not config.email_auth_enabled:
             return RedirectResponse("/waitlist", status_code=303)
         store.rate_limit(
             "oauth:" + (request.client.host if request.client else "unknown"), limit=10

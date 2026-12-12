@@ -127,7 +127,7 @@ def csrf_cookie(config):
 
 def install(app, config, store, identity, page):
     def available():
-        if config.waitlist_only:
+        if config.waitlist_only and not config.email_auth_enabled:
             return redirect("/waitlist")
         if not config.email_auth_enabled:
             raise HTTPException(404, "Not found.")
