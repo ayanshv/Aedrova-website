@@ -349,7 +349,16 @@ class TaskStore:
         return self._get(db, values["id"])
 
     def create_for_question(
-        self, workspace, dot, assigned_by, request, *, title, billing_workspace, reply_to
+        self,
+        workspace,
+        dot,
+        assigned_by,
+        request,
+        *,
+        title,
+        billing_workspace,
+        reply_to,
+        retry_failed=True,
     ):
         """One chat task per question: returns (task, created).
 
@@ -373,7 +382,10 @@ class TaskStore:
             updated=now,
         )
         key = {"dot": dot, "user": assigned_by, "reply_to": reply_to}
-        reaskable = ", ".join(f"'{state}'" for state in REASKABLE)
+        eligible = ""
+        if retry_failed:
+            reaskable = ", ".join(f"'{state}'" for state in REASKABLE)
+            eligible = f" AND state NOT IN ({reaskable})"
         with self.store.tx() as db:
             if self.postgres:
                 db.execute(
@@ -384,8 +396,8 @@ class TaskStore:
                 db.execute(
                     text(
                         f"SELECT {TASK_COLUMNS} FROM bud_tasks WHERE dot=:dot AND "
-                        "assigned_by=:user AND reply_to=:reply_to AND state NOT IN "
-                        f"({reaskable}) ORDER BY created DESC, id LIMIT 1"
+                        f"assigned_by=:user AND reply_to=:reply_to{eligible} "
+                        "ORDER BY created DESC, id LIMIT 1"
                     ),
                     key,
                 )

@@ -175,6 +175,9 @@ def test_inference_rechecks_revocation_and_provider_binding(client):
 
 
 def test_waitlist_ai_pilot_only_funds_and_runs_in_the_configured_workspace(tmp_path):
+    from pathlib import Path
+
+    claude = json.loads((Path(__file__).parents[1] / "config/models.anthropic.json").read_text())
     pilot = "dfa20ae0-0352-42c3-8c4e-ab81291b4150"
     sibling = "9ab7ac73-a594-4bff-9ad6-977d7758ee93"
     config = Config(
@@ -182,8 +185,9 @@ def test_waitlist_ai_pilot_only_funds_and_runs_in_the_configured_workspace(tmp_p
         waitlist_only=True,
         gateway_enabled=True,
         ai_pilot_workspace=pilot,
-        models={"codex": MODELS["codex"]},
+        models={"codex": MODELS["codex"], **claude},
         openai_key="server-only-key",
+        anthropic_key="server-only-claude",
     )
     config.validate()
     app = create_app(config)
@@ -209,10 +213,12 @@ def test_waitlist_ai_pilot_only_funds_and_runs_in_the_configured_workspace(tmp_p
         identity.billing_context = root_pilot
         run = start(client, pilot, "pilot-allowed-attempt")
         assert run.status_code == 200
+        assert run.json()["model"] == "claude-haiku-5-5"
+        assert run.json()["provider"] == "claude_code"
         config.ai_pilot_workspace = sibling
         assert (
             client.post(
-                "/gateway/codex/v1/responses",
+                "/gateway/claude_code/v1/messages",
                 headers={"Authorization": "Bearer " + run.json()["token"]},
                 json={},
             ).status_code
@@ -265,35 +271,32 @@ def test_claude_cannot_request_unpriced_premium_modes(client, monkeypatch, optio
 def test_configured_sonnet_cache_usage_matches_verified_standard_rates():
     from pathlib import Path
 
-    for filename in ("models.beta.json", "models.anthropic.json"):
-        model = json.loads((Path(__file__).parents[1] / "config" / filename).read_text())[
-            "claude_code"
-        ]
-        assert (
-            cost(
-                {"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 1_000_000}, model
-            )
-            == 100_000
+    model = json.loads(
+        (Path(__file__).parents[1] / "config" / "models.anthropic.json").read_text()
+    )["claude_code"]
+    assert (
+        cost({"input_tokens": 0, "output_tokens": 0, "cache_read_input_tokens": 1_000_000}, model)
+        == 100_000
+    )
+    assert (
+        cost(
+            {"input_tokens": 0, "output_tokens": 0, "cache_creation_input_tokens": 1_000_000},
+            model,
         )
-        assert (
-            cost(
-                {"input_tokens": 0, "output_tokens": 0, "cache_creation_input_tokens": 1_000_000},
-                model,
-            )
-            == 2_500_000
+        == 2_500_000
+    )
+    assert (
+        cost(
+            {
+                "input_tokens": 0,
+                "output_tokens": 0,
+                "cache_creation_input_tokens": 1_000_000,
+                "cache_creation": {"ephemeral_1h_input_tokens": 1_000_000},
+            },
+            model,
         )
-        assert (
-            cost(
-                {
-                    "input_tokens": 0,
-                    "output_tokens": 0,
-                    "cache_creation_input_tokens": 1_000_000,
-                    "cache_creation": {"ephemeral_1h_input_tokens": 1_000_000},
-                },
-                model,
-            )
-            == 4_000_000
-        )
+        == 4_000_000
+    )
 
 
 def upstream(monkeypatch, data, *, status=200, fail=False):
@@ -501,7 +504,7 @@ def test_claude_stream_with_caching_charges_actual_usage(client, monkeypatch):
     assert response.content == data
     assert client.app.state.store.balance("space-a")["spent"] == 320
     assert requests[0][0] == "https://api.anthropic.com/v1/messages"
-    assert json.loads(requests[0][1]["content"])["service_tier"] == "standard"
+    assert json.loads(requests[0][1]["content"])["service_tier"] == "standard_only"
 
 
 def test_workspace_creation_transfers_nickname_through_existing_onboarding_rpc(client, monkeypatch):
@@ -570,14 +573,21 @@ def test_total_deadline_stops_trickling_provider_and_keeps_uncertain_accounting(
     assert balance["reserved"] == 0 and balance["spent"] > 0
 
 
-def test_closing_stream_mid_response_settles_once_without_replaying(client, monkeypatch):
+@pytest.mark.parametrize("complete", [False, True])
+def test_closing_stream_settles_available_usage(client, monkeypatch, complete):
     import asyncio
     from types import SimpleNamespace
 
     from aedrova_site.gateway import inference
 
     access = begin(client)
-    upstream(monkeypatch, b'data: {"type":"response.created"}\n\n')
+    frame = (
+        b'data: {"type":"response.completed","response":'
+        b'{"usage":{"input_tokens":100,"output_tokens":10}}}\n\n'
+        if complete
+        else b'data: {"type":"response.created"}\n\n'
+    )
+    upstream(monkeypatch, frame)
 
     async def body():
         return b'{"stream":true,"input":"test"}'
@@ -604,7 +614,8 @@ def test_closing_stream_mid_response_settles_once_without_replaying(client, monk
 
     asyncio.run(close_after_first_chunk())
     balance = client.app.state.store.balance("space-a")
-    assert balance["reserved"] == 0 and balance["spent"] > 0
+    assert balance["reserved"] == 0
+    assert balance["spent"] == 315 if complete else balance["spent"] > 315
 
 
 @pytest.mark.parametrize(
@@ -768,3 +779,121 @@ def test_hosted_web_search_is_capped_reserved_and_charged_per_search(client, mon
     assert forwarded["max_tool_calls"] == 5
     assert client.app.state.store.balance("space-a")["spent"] == 315 + 10_000
     assert client.app.state.store.balance("space-a")["reserved"] == 0
+
+
+@pytest.mark.parametrize(
+    "provider, selection, kind, expected",
+    [
+        ("codex", "auto", "general", "gpt-6.2-sol"),
+        ("codex", "auto", "research", "gpt-6.3-astra"),
+        ("codex", "gpt-6.2-astra", "research", "gpt-6.2-astra"),
+        ("claude_code", "claude-opus-5-5", "general", "claude-opus-5-5"),
+    ],
+)
+def test_composer_selection_pins_gateway_model(
+    client, monkeypatch, provider, selection, kind, expected
+):
+    from pathlib import Path
+
+    root = Path(__file__).parents[1]
+    monkeypatch.setenv("AEDROVA_MODELS_FILE", str(root / "config/models.beta.json"))
+    profiles = Config.load().models
+    monkeypatch.setattr(client.app.state.config, "models", profiles)
+    catalog = client.get("/api/ai/models/space-a").json()["items"]
+    assert {row["id"] for row in catalog} >= {expected, "gpt-6.2-sol", "claude-sonnet-5-5"}
+    access = client.post(
+        "/api/runs",
+        headers={"x-csrf-token": "csrf-a"},
+        json={
+            "workspace": "space-a",
+            "provider": provider,
+            "request_id": "model-picker-test-01",
+            "workflow": "build",
+            "model": selection,
+            "task_kind": kind,
+        },
+    )
+    assert access.status_code == 200, access.text
+    run = access.json()
+    assert run["model"] == expected
+    requests = upstream(
+        monkeypatch,
+        b'{"object":"response","status":"completed","usage":{"input_tokens":10,"output_tokens":10}}',
+    )
+    endpoint = f"/gateway/{provider}/v1/" + ("responses" if provider == "codex" else "messages")
+    body = (
+        {"model": "unapproved-override", "input": "test"}
+        if provider == "codex"
+        else {
+            "model": "unapproved-override",
+            "messages": [{"role": "user", "content": "test"}],
+        }
+    )
+    response = client.post(endpoint, json=body, headers={"Authorization": "Bearer " + run["token"]})
+    assert response.status_code == 200, response.text
+    forwarded = json.loads(requests[0][1]["content"])
+    assert forwarded["model"] == expected
+    if provider == "codex":
+        assert run["model_capabilities"]["build_reasoning_effort"] == "max"
+        assert forwarded["reasoning"] == {"effort": "max"}
+        assert forwarded["store"] is False
+    else:
+        assert forwarded["output_config"]["effort"] == "max"
+        assert forwarded["thinking"] == {"type": "adaptive"}
+
+
+def test_openai_cache_writes_are_included_in_input_tokens():
+    model = {
+        "input_rate": 2_000_000,
+        "output_rate": 10_000_000,
+        "cache_read_rate": 100_000,
+        "cache_write_rate": 2_500_000,
+        "cache_long_write_rate": 5_000_000,
+    }
+    assert (
+        cost(
+            {
+                "input_tokens": 100,
+                "output_tokens": 2,
+                "input_tokens_details": {"cached_tokens": 30, "cache_write_tokens": 40},
+            },
+            model,
+        )
+        == 183
+    )
+
+
+def test_free_catalog_and_run_ignore_client_provider_and_reject_model_override(client, monkeypatch):
+    from pathlib import Path
+
+    root = Path(__file__).parents[1]
+    monkeypatch.setenv("AEDROVA_MODELS_FILE", str(root / "config/models.beta.json"))
+    config = client.app.state.config
+    monkeypatch.setattr(config, "models", Config.load().models)
+    store = client.app.state.store
+    with store.tx() as db:
+        from sqlalchemy import text
+
+        db.execute(text("UPDATE billing SET plan='free', budget_owner='user-a'"))
+    assert client.get("/api/ai/models/space-a").json() == {"items": [], "auto_only": True}
+    body = {"workspace": "space-a", "provider": "codex", "request_id": "free-model-pick-01"}
+    csrf = {"x-csrf-token": "csrf-a"}
+    assert (
+        client.post("/api/runs", headers=csrf, json={**body, "model": "gpt-6.2-sol"}).status_code
+        == 403
+    )
+    active = client.post("/api/runs", headers=csrf, json={**body, "model": "auto"}).json()
+    assert active["provider"] == "claude_code" and active["model"] == "claude-haiku-5-5"
+    auth = {"Authorization": "Bearer " + active["token"]}
+    assert client.post("/gateway/codex/v1/responses", headers=auth, json={}).status_code == 403
+    requests = upstream(monkeypatch, b'{"usage":{"input_tokens":100,"output_tokens":20}}')
+    result = client.post(
+        "/gateway/claude_code/v1/messages",
+        headers=auth,
+        json={
+            "model": "claude-fable-5-2",
+            "messages": [{"role": "user", "content": "hi"}],
+        },
+    )
+    assert result.status_code == 200, result.text
+    assert json.loads(requests[0][1]["content"])["model"] == "claude-haiku-5-5"

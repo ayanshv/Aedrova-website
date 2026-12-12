@@ -232,3 +232,41 @@ def test_free_cannot_spend_purchased_pro_credits(ledger):
     assert ledger.balance("one")["available"] == 500_000
     with pytest.raises(Denied, match="Free AI allowance"):
         ledger.reserve(access(ledger, "one"), "over", 500_001)
+
+
+def test_each_paid_seat_has_its_own_rolling_two_dollar_budget_across_workspaces(ledger):
+    from aedrova_site.store import account_billing_key
+
+    ledger.personal_billing_enabled = True
+    now = int(time.time())
+    for user, tier in (("ada", "monthly"), ("lin", "annual")):
+        ledger.customer(account_billing_key(user), f"cus_{user}")
+        ledger.subscription(
+            f"evt_{user}",
+            f"cus_{user}",
+            f"sub_{user}",
+            tier,
+            "active",
+            now,
+            now + 86400 * 30,
+            PLAN_POLICY[tier],
+        )
+        assert ledger.member_balance("one", user)["weekly_budget"] == 2_000_000
+    # Use smaller slices and age them outside the five-hour window, still inside the week.
+    for index in range(3):
+        ada = access(ledger, "one" if index % 2 else "two", key=f"work-{index}", user="ada")
+        identifier, _ = ledger.reserve(ada, f"call-{index}", 700_000 if index < 2 else 600_000)
+        ledger.settle(identifier, 700_000 if index < 2 else 600_000)
+        with ledger.tx() as db:
+            db.execute(
+                text("UPDATE inference SET created=:old WHERE id=:id"),
+                {"old": now - 6 * 3600, "id": identifier},
+            )
+        ledger.end_run(ada["id"], "ada")
+    assert ledger.member_balance("one", "ada")["weekly_spent"] == 2_000_000
+    assert ledger.member_balance("two", "lin")["weekly_spent"] == 0
+    ada = access(ledger, "three", key="over-week", user="ada")
+    with pytest.raises(Denied, match="Weekly AI allowance"):
+        ledger.reserve(ada, "extra", 1)
+    lin = access(ledger, "one", key="independent", user="lin")
+    assert ledger.reserve(lin, "first", 700_000)[0]

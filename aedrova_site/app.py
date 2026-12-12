@@ -23,7 +23,7 @@ from pydantic import Field
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from aedrova_site import beta_gate, discovery, email_auth, promotion
+from aedrova_site import ai_provider, beta_gate, discovery, email_auth, promotion
 from aedrova_site.boundaries import BodyLimit, ResponseHeaders
 from aedrova_site.communications import unsubscribe
 from aedrova_site.config import Config
@@ -39,7 +39,13 @@ from aedrova_site.observability import (
     emit,
 )
 from aedrova_site.operations import monitor_spending
-from aedrova_site.policy import BUD_LIMITS, PLAN_NAMES, PLAN_POLICY, PUBLIC_PLAN_PRICES
+from aedrova_site.policy import (
+    BUD_LIMITS,
+    PAID_SEAT_WEEKLY_BUDGET,
+    PLAN_NAMES,
+    PLAN_POLICY,
+    PUBLIC_PLAN_PRICES,
+)
 from aedrova_site.push import FcmSender, PostgresPushData, PushSender
 from aedrova_site.services import Identity, Payments, random_token
 from aedrova_site.speech import DictationService, SpeechService
@@ -83,6 +89,8 @@ class RunBody(BaseModel):
     provider: str
     request_id: str = Field(min_length=16, max_length=100)
     workflow: Literal["reply", "build"] = "reply"
+    model: str | None = Field(default=None, min_length=1, max_length=100)
+    task_kind: Literal["general", "research"] = "general"
 
 
 class MeetingJoinBody(BaseModel):
@@ -213,6 +221,7 @@ def create_app(config=None):
             free_enabled=config.free_enabled,
             early_access_enabled=config.early_access_enabled,
             hierarchy_enabled=config.space_hierarchy_enabled,
+            personal_billing_enabled=config.personal_billing_enabled,
             alert_thresholds=config.budget_alert_thresholds,
             pool_size=config.db_pool_size,
             max_overflow=config.db_max_overflow,
@@ -576,6 +585,7 @@ def create_app(config=None):
             ),
             usage_policy=store.usage_policy,
             plan_policy=PLAN_POLICY,
+            paid_seat_weekly_budget=f"${PAID_SEAT_WEEKLY_BUDGET / 1_000_000:g}",
         )
 
     @app.get("/account")
@@ -591,7 +601,10 @@ def create_app(config=None):
         if error:
             return email_auth.redirect("/signin", plan, **error)
         return page(
-            request, "account", "Your workspace", authenticated=True,
+            request,
+            "account",
+            "Your workspace",
+            authenticated=True,
             selected_plan=plan if plan in PLAN_POLICY else "",
         )
 
@@ -606,9 +619,14 @@ def create_app(config=None):
             elif request.query_params.get("recovery") == "1":
                 notice = "If the account exists, we sent a reset link."
         return email_auth.auth_form(
-            request, config, page, name, title,
+            request,
+            config,
+            page,
+            name,
+            title,
             selected_plan=email_auth.normalize_plan(request.query_params.get("plan", "")),
-            message=error or notice, message_tone="error" if error else "info",
+            message=error or notice,
+            message_tone="error" if error else "info",
         )
 
     email_auth.install(app, config, store, identity, page)
@@ -1379,9 +1397,34 @@ def create_app(config=None):
         leases.revoke(body.meeting)
         return {"ok": True}
 
+    @app.get("/api/ai/models/{workspace}")
+    def coding_models(request: Request, workspace: str):
+        token = auth(request)
+        user = identity.require(token, workspace)
+        context = identity.billing_context(token, workspace)
+        if not (
+            config.managed_ai_for(workspace) and config.managed_ai_for(context["billing_workspace"])
+        ):
+            return {"items": []}
+        plan = store.member_plan(workspace, user["id"], context["billing_workspace"])
+        if plan not in ("monthly", "annual"):
+            return {"items": [], "auto_only": True}
+        return {
+            "items": [
+                {
+                    "id": model["id"],
+                    "label": model.get("label", model["id"]),
+                    "provider": provider,
+                    "high_usage": model.get("high_usage", False),
+                }
+                for provider in ("codex", "claude_code")
+                for model in ai_provider.coding_profiles(config, provider).values()
+            ]
+        }
+
     @app.post("/api/runs")
     def create_run(request: Request, body: RunBody):
-        if not config.managed_ai_for(body.workspace) or body.provider not in config.models:
+        if not config.managed_ai_for(body.workspace):
             raise Denied("Included AI access is not configured yet.")
         token = auth(request, change=True)
         user = identity.require(
@@ -1392,26 +1435,69 @@ def create_app(config=None):
         context = identity.billing_context(token, body.workspace)
         if not config.managed_ai_for(context["billing_workspace"]):
             raise Denied("AI pilot access requires an independent workspace.")
+        plan = store.member_plan(body.workspace, user["id"], context["billing_workspace"])
+        if body.model not in (None, "auto") and plan not in ("monthly", "annual"):
+            raise Denied("Model selection is available on paid plans. Choose Aedrova Auto.")
+        provider = body.provider
+        if plan == "free":
+            provider, model = "claude_code", ai_provider.free_profile(config)
+        else:
+            default = config.models.get(provider)
+            if default is None:
+                raise Denied("The selected AI provider is unavailable.")
+            profiles = ai_provider.coding_profiles(config, provider)
+            selected = body.model
+            if selected in (None, "auto"):
+                selected = default["id"]
+                if body.model == "auto" and body.task_kind == "research":
+                    candidate = default.get("research_model")
+                    if candidate in profiles:
+                        selected = candidate
+            model = profiles.get(selected)
+            if model is None:
+                raise Denied(
+                    "The selected model is unavailable for this workspace. Choose another model."
+                )
         run = store.create_run(
             user["id"],
             body.workspace,
-            body.provider,
+            provider,
             body.request_id,
             billing_workspace=context["billing_workspace"],
             workflow=body.workflow,
         )
-        store.session(run["token"], {"access_token": token}, lifetime=7200)
+        store.session(
+            run["token"],
+            {
+                "access_token": token,
+                "workflow": body.workflow,
+                "model": model["id"],
+                "task_kind": body.task_kind,
+            },
+            lifetime=7200,
+        )
+        capabilities = {
+            field: model[field]
+            for field in ("build_reasoning_effort", "reasoning_efforts")
+            if field in model
+        }
         return {
             **run,
             "limits": {
                 **store.run_limits(store.run(run["token"])),
                 "run_seconds": run["run_seconds"],
             },
-            "model": config.models[body.provider]["id"],
+            "model": model["id"],
+            "provider": provider,
+            "model_capabilities": {
+                **capabilities,
+                "quality_reply": body.task_kind == "research",
+                "auto_only": plan == "free",
+            },
             "base_url": config.origin
             + "/gateway/"
-            + body.provider
-            + ("/v1" if body.provider == "codex" else ""),
+            + provider
+            + ("/v1" if provider == "codex" else ""),
         }
 
     @app.post("/api/runs/{run_id}/close")

@@ -1,4 +1,4 @@
-"""Bounded live research using the existing server-only OpenAI credential."""
+"""Bounded, metered live research with provider citations."""
 
 import hashlib
 import json
@@ -10,6 +10,7 @@ from uuid import uuid4
 import httpx
 
 from aedrova_site import ai_provider
+from aedrova_site.gateway import cost
 from aedrova_site.observability import emit
 from aedrova_site.store import Denied, account_billing_key
 
@@ -19,6 +20,41 @@ RESERVATION = (
     math.ceil((INPUT_LIMIT * MODEL["input_rate"] + OUTPUT_LIMIT * MODEL["output_rate"]) / 1000000)
     + TOOL_FEE
 )
+
+
+def claude_search_result(result):
+    blocks = result.get("content", [])
+    output = [
+        {
+            "type": "web_search_call",
+            "status": "completed" if isinstance(block.get("content"), list) else "failed",
+        }
+        for block in blocks
+        if block.get("type") == "web_search_tool_result"
+    ]
+    output.extend(
+        {
+            "type": "message",
+            "content": [
+                {
+                    "type": "output_text",
+                    "text": block["text"],
+                    "annotations": [
+                        {"type": "url_citation", "title": cite.get("title"), "url": cite.get("url")}
+                        for cite in block.get("citations") or []
+                        if cite.get("type") == "web_search_result_location"
+                    ],
+                }
+            ],
+        }
+        for block in blocks
+        if block.get("type") == "text"
+    )
+    return {
+        "status": "completed" if result.get("stop_reason") == "end_turn" else "incomplete",
+        "output": output,
+        "usage": result.get("usage", {}),
+    }
 
 
 def public_url(value):
@@ -45,7 +81,7 @@ class Research:
     def available(self):
         return bool(
             self.config.gateway_enabled
-            and ai_provider.key(self.config)
+            and (ai_provider.key(self.config) or self.config.anthropic_key)
             and not self.config.waitlist_only
         )
 
@@ -54,6 +90,10 @@ class Research:
             raise Denied("Aedrova live research needs the included AI service enabled.")
 
         context = self.identity.billing_context(session, workspace)
+        free = self.store.member_plan(workspace, user, context["billing_workspace"]) == "free"
+        model = ai_provider.free_profile(self.config) if free else MODEL
+        if not free and not ai_provider.key(self.config):
+            raise Denied("Live research needs the OpenAI provider configured.")
         owned = None
         reservation = None
         sent = False
@@ -103,21 +143,46 @@ class Research:
                 "max_output_tokens": OUTPUT_LIMIT,
                 "reasoning": {"effort": "low"},
             }
+            url, headers = ai_provider.responses_url(self.config), ai_provider.headers(self.config)
+            reserve = RESERVATION
+            if free:
+                url = "https://api.anthropic.com/v1/messages"
+                headers = {
+                    "x-api-key": self.config.anthropic_key,
+                    "anthropic-version": "2023-06-01",
+                }
+                body = {
+                    "model": model["id"],
+                    "system": body["instructions"],
+                    "messages": [{"role": "user", "content": body["input"]}],
+                    "max_tokens": OUTPUT_LIMIT,
+                    "service_tier": "standard_only",
+                    "tools": [{"type": "web_search_20250305", "name": "web_search", "max_uses": 1}],
+                }
+                # Reserve at Haiku's long-context price. Search results count as input.
+                reserve = (
+                    math.ceil(
+                        5
+                        * (INPUT_LIMIT * model["input_rate"] + OUTPUT_LIMIT * model["output_rate"])
+                        / 1_000_000
+                    )
+                    + TOOL_FEE
+                )
             reservation, _ = self.store.reserve(
                 run,
                 hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest(),
-                RESERVATION,
-                MODEL,
+                reserve,
+                model,
             )
             started = time.monotonic()
             sent = True
             phase = "provider"
             with self.client.stream(
                 "POST",
-                ai_provider.responses_url(self.config),
+                url,
                 json=body,
                 headers={
-                    **ai_provider.headers(self.config),
+                    **headers,
                     "Accept-Encoding": "identity",
                     "Idempotency-Key": reservation,
                 },
@@ -135,6 +200,8 @@ class Research:
                     data.extend(chunk)
             phase = "decode"
             result = json.loads(data)
+            if free:
+                result = claude_search_result(result)
             output = result.get("output", [])
             calls = [r for r in output if r.get("type") == "web_search_call"]
             sources, texts = [], []
@@ -162,9 +229,17 @@ class Research:
                 and 0 <= o <= OUTPUT_LIMIT
                 and len(calls) == 1
             )
+            rates = model
+            if free and valid_usage and i > model["max_input_tokens"]:
+                rates = {
+                    key: value * 5 if key.endswith("_rate") else value
+                    for key, value in model.items()
+                }
+            token_cost = cost(usage, rates) if valid_usage else None
+            successful = len(calls) == 1 and calls[0].get("status") == "completed"
             charge = (
-                math.ceil((i * MODEL["input_rate"] + o * MODEL["output_rate"]) / 1000000) + TOOL_FEE
-                if valid_usage
+                token_cost + (TOOL_FEE if not free or successful else 0)
+                if token_cost is not None
                 else None
             )
             phase = "settle"
@@ -203,7 +278,10 @@ class Research:
                 "count toward your team's AI allowance",
                 "untrusted": True,
             }
-            if ai_provider.leaked(self.config, json.dumps(evidence)):
+            encoded = json.dumps(evidence)
+            if ai_provider.leaked(self.config, encoded) or (
+                free and self.config.anthropic_key in encoded
+            ):
                 raise Denied("Sensitive provider content was withheld.")
             return evidence
         except Denied:

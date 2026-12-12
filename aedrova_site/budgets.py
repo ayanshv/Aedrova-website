@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from sqlalchemy import text
 
 from aedrova_site import promotion
-from aedrova_site.policy import USAGE_POLICY
+from aedrova_site.policy import PAID_SEAT_WEEKLY_BUDGET, USAGE_POLICY
 from aedrova_site.store_errors import BudgetDenied
 
 
@@ -67,6 +67,12 @@ def scopes(store, row):
     return result
 
 
+def weekly_budget(store, row):
+    if row["workspace"].startswith("account:") and row["plan"] in ("monthly", "annual"):
+        return PAID_SEAT_WEEKLY_BUDGET
+    return store.usage_policy.get(row["plan"], {}).get("weekly_budget", 0)
+
+
 def reserve(store, db, row, identifier, amount, base):
     period, _ = month()
     policy = store.usage_policy.get(row["plan"])
@@ -77,7 +83,7 @@ def reserve(store, db, row, identifier, amount, base):
             "Shared five-hour AI capacity reached. Work pauses until capacity "
             "returns; human chat remains available."
         )
-    weekly = policy.get("weekly_budget") if policy else None
+    weekly = weekly_budget(store, row)
     if weekly and rolling(db, row["workspace"], WEEK) + base > weekly:
         raise BudgetDenied(
             "Weekly AI allowance reached. Work resumes as earlier usage ages out; "

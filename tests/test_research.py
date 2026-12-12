@@ -38,12 +38,14 @@ def answer():
     }
 
 
-def setup(system, handler=None):
+def setup(system, handler=None, *, free=False):
     oauth, dot, user, _ = system
     config, service = oauth.config, oauth.connections
     config.gateway_enabled, config.openai_key = True, "fixture-openai-private-key"
     service.store.free_enabled = True
     service.store.activate_free(user, dot["workspace_id"])
+    if not free:
+        service.store.member_plan = lambda *_: "monthly"
     service.dots.identity.billing_context.return_value = {"billing_workspace": dot["workspace_id"]}
     seen = []
 
@@ -153,3 +155,44 @@ def test_failures_never_invent_results_or_retry_and_account_for_uncertainty(syst
 )
 def test_unsafe_citations_rejected(url):
     assert not public_url(url)
+
+
+def test_free_web_research_uses_haiku_with_one_search(system):
+    from pathlib import Path
+
+    def handler(_request):
+        return httpx.Response(
+            200,
+            json={
+                "stop_reason": "end_turn",
+                "usage": {"input_tokens": 1000, "output_tokens": 100},
+                "content": [
+                    {"type": "web_search_tool_result", "content": [{"type": "web_search_result"}]},
+                    {
+                        "type": "text",
+                        "text": "Verified result.",
+                        "citations": [
+                            {
+                                "type": "web_search_result_location",
+                                "title": "Report",
+                                "url": "https://example.com/report",
+                            },
+                        ],
+                    },
+                ],
+            },
+        )
+
+    service, dot, _, tool, seen = setup(system, handler, free=True)
+    config = service.dots.config
+    config.models = json.loads(
+        (Path(__file__).parents[1] / "config/models.anthropic.json").read_text()
+    )
+    config.anthropic_key = "fixture-anthropic"
+    result = service.execute("session", dot["workspace_id"], dot["id"], tool)
+    assert result["records"]["sources"][0]["url"] == "https://example.com/report"
+    assert seen[0].url.host == "api.anthropic.com"
+    body = json.loads(seen[0].content)
+    assert body["model"] == "claude-haiku-5-5"
+    assert body["tools"][0]["max_uses"] == 1
+    assert service.store.balance(dot["workspace_id"])["spent"] == 10150

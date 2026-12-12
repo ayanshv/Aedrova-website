@@ -229,6 +229,13 @@ def install(app, config, store, identity, auth):
 
     @app.post("/api/buds/tasks")
     def assign(request: Request, body: TaskBody):
+        return assign_task(request, body)
+
+    @app.post("/api/buds/tasks/delegate")
+    def delegate(request: Request, body: TaskBody):
+        return assign_task(request, body, delegated=True)
+
+    def assign_task(request, body, *, delegated=False):
         token = signed_in(request, change=True)
         workspace, dot = str(body.workspace), str(body.dot)
         user = identity.require(token, workspace)["id"]
@@ -239,6 +246,14 @@ def install(app, config, store, identity, auth):
             raise Denied("Remove any credentials from the task before sending it.")
         service.authority.check(workspace, user, dot)
         context = identity.billing_context(token, workspace)
+        if delegated:
+            # Use the assigner's JWT so the same private conversation policy applies.
+            identity.request(
+                "/rest/v1/rpc/append_bud_message",
+                token,
+                method="POST",
+                data={"p_id": str(body.question), "p_bud": dot, "p_body": body.request},
+            )
         # One task per question: a retry returns the open (or answered) task, see
         # TaskStore.create_for_question.
         task, created = service.tasks.create_for_question(
@@ -249,6 +264,7 @@ def install(app, config, store, identity, auth):
             title=_title(body),
             billing_workspace=context["billing_workspace"],
             reply_to=str(body.question),
+            retry_failed=not delegated,
         )
         if not created:
             return {"task": _task_view(task, _Team(service.authority, workspace))}

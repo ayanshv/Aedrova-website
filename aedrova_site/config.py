@@ -147,7 +147,28 @@ class Config:
             ):
                 config_file = os.environ.get("AEDROVA_" + name.upper() + "_FILE")
                 if config_file:
-                    kwargs[name] = json.loads(Path(config_file).read_text())
+                    path = Path(config_file)
+                    values = json.loads(path.read_text())
+                    if name == "models" and "include" in values:
+                        filenames = values.pop("include")
+                        if isinstance(filenames, str):
+                            filenames = [filenames]
+                        if not isinstance(filenames, list) or not filenames:
+                            raise ValueError(
+                                "Model includes must name files in the same directory."
+                            )
+                        for filename in filenames:
+                            if not isinstance(filename, str) or Path(filename).name != filename:
+                                raise ValueError(
+                                    "Model includes must name files in the same directory."
+                                )
+                            included = json.loads(path.with_name(filename).read_text())
+                            if "include" in included or included.keys() & values.keys():
+                                raise ValueError(
+                                    "Model includes must define distinct provider profiles."
+                                )
+                            values.update(included)
+                    kwargs[name] = values
                     continue
             if raw is None:
                 continue
@@ -423,9 +444,76 @@ class Config:
                 raise ValueError("Plan limits must match the published beta policy.")
             if plan.get("currency", "usd") != "usd":
                 raise ValueError("This beta checkout currently supports USD plans.")
+        codex = self.models.get("codex", {})
+        if (
+            self.bud_tasks_enabled
+            and self.bud_model_provider == "azure"
+            and codex.get("build_reasoning_effort")
+        ):
+            model_id = codex["id"]
+            if self.azure_openai_deployment != self.azure_openai_deployments.get(
+                model_id, model_id
+            ):
+                raise ValueError(
+                    "The Azure Bud deployment must explicitly match the approved model profile."
+                )
         for provider, model in self.models.items():
             if provider not in {"codex", "claude_code"} or not model.get("id"):
                 raise ValueError("Configure an explicitly approved provider model.")
+            if "reasoning_efforts" in model or "build_reasoning_effort" in model:
+                efforts = model.get("reasoning_efforts")
+                effort = model.get("build_reasoning_effort")
+                if (
+                    provider != "codex"
+                    or not isinstance(efforts, list)
+                    or any(
+                        not isinstance(value, str)
+                        or value not in ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+                        for value in efforts
+                    )
+                    or effort not in efforts
+                ):
+                    raise ValueError("Configure a supported Responses reasoning effort for builds.")
+            if "claude_effort" in model and (
+                provider != "claude_code"
+                or model["claude_effort"] not in ("low", "medium", "high", "xhigh", "max")
+            ):
+                raise ValueError("Configure a supported Claude effort.")
+            for key in (
+                "max_input_tokens",
+                "max_output_tokens",
+                "cache_read_rate",
+                "cache_write_rate",
+                "cache_long_write_rate",
+            ):
+                if key in model and (type(model[key]) is not int or model[key] <= 0):
+                    raise ValueError("Model capacity and cache rates must be positive integers.")
+            choices = model.get("choices", [])
+            if not isinstance(choices, list):
+                raise ValueError("Configure selectable models as a list of profiles.")
+            seen = {model["id"]}
+            for choice in choices:
+                if (
+                    not isinstance(choice, dict)
+                    or not isinstance(choice.get("id"), str)
+                    or not choice["id"]
+                    or choice["id"] in seen
+                    or not isinstance(choice.get("label"), str)
+                    or any(
+                        type(choice.get(rate)) is not int or choice[rate] <= 0
+                        for rate in (
+                            "input_rate",
+                            "output_rate",
+                            "cache_read_rate",
+                            "cache_write_rate",
+                            "cache_long_write_rate",
+                        )
+                    )
+                ):
+                    raise ValueError("Selectable models need unique IDs, labels, and rates.")
+                seen.add(choice["id"])
+            if model.get("research_model", model["id"]) not in seen:
+                raise ValueError("Auto research must select a configured model.")
             for key in ("input_rate", "output_rate"):
                 if type(model.get(key)) is not int or model[key] <= 0:
                     raise ValueError("Configure micro-USD per million token rates for every model.")

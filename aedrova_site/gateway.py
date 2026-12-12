@@ -28,6 +28,32 @@ def cost(usage, model):
     if not isinstance(details, dict):
         return None
     cached = details.get("cached_tokens", 0)
+    if "cache_write_tokens" in details:
+        writes = details["cache_write_tokens"]
+        breakdown = details.get("cache_write_tokens_details", {})
+        if (
+            not isinstance(breakdown, dict)
+            or any(type(value) is not int or value < 0 for value in (cached, writes))
+            or cached + writes > inputs
+            or "cache_write_rate" not in model
+        ):
+            return None
+        long_writes = breakdown.get("ttl_12h_tokens", 0)
+        short_writes = breakdown.get("ttl_30m_tokens", writes)
+        if any(type(value) is not int or value < 0 for value in (long_writes, short_writes)):
+            return None
+        if short_writes + long_writes != writes:
+            return None
+        return math.ceil(
+            (
+                (inputs - cached - writes) * model["input_rate"]
+                + cached * model.get("cache_read_rate", model["input_rate"])
+                + short_writes * model["cache_write_rate"]
+                + long_writes * model["cache_long_write_rate"]
+                + outputs * model["output_rate"]
+            )
+            / 1_000_000
+        )
     writes = usage.get("cache_creation_input_tokens", 0)
     reads = usage.get("cache_read_input_tokens", 0)
     if (
@@ -142,10 +168,20 @@ async def authorize_run(request: Request, provider, config, store, identity):
     )
     if not config.managed_ai_for(context["billing_workspace"]):
         raise Denied("AI pilot access requires an independent workspace.")
+    plan = await asyncio.to_thread(
+        store.member_plan, run["workspace"], user["id"], context["billing_workspace"]
+    )
+    if plan == "free" and (
+        provider != "claude_code" or session.get("model") != ai_provider.free_profile(config)["id"]
+    ):
+        raise Denied("Your plan changed. Start a new request with Aedrova Auto.")
     if run.get("billing_workspace") == account_billing_key(user["id"]):
         run["workspace_billing_root"] = context["billing_workspace"]
     else:
         run["billing_workspace"] = context["billing_workspace"]
+    run["workflow"] = session.get("workflow")
+    run["task_kind"] = session.get("task_kind")
+    run["session_model"] = session.get("model")
     await asyncio.to_thread(store.rate_limit, "inference:" + run["id"], limit=120)
     return run
 
@@ -238,7 +274,10 @@ async def inference(request: Request, provider, config, store, identity, *, comp
         raise Denied("Multimedia model inputs are not enabled in this coding beta.")
     if len(body.get("tools", [])) > limits["tools"]:
         raise Denied("This request exceeds your plan’s tool-definition limit.")
-    model = config.models[provider]
+    selected = run.get("session_model") or config.models[provider]["id"]
+    model = ai_provider.coding_profiles(config, provider).get(selected)
+    if model is None:
+        raise Denied("The selected model is unavailable. Start a fresh request and choose a model.")
     searching = False
     if provider == "codex":
         key, output_key = ai_provider.key(config), "max_output_tokens"
@@ -268,6 +307,29 @@ async def inference(request: Request, provider, config, store, identity, *, comp
         body.pop("previous_response_id", None)
         body["background"] = False
         body["service_tier"] = "default"
+        efforts = model.get("reasoning_efforts")
+        if efforts and not compact:
+            body.pop("prompt_cache_retention", None)
+            body["prompt_cache_options"] = {"ttl": "30m"}
+            reasoning = body.get("reasoning", {})
+            if not isinstance(reasoning, dict):
+                raise Denied("Invalid Responses reasoning configuration.")
+            if set(reasoning) - {"effort", "summary"}:
+                raise Denied("This managed workflow supports fixed reasoning effort and summaries.")
+            effort = reasoning.get("effort")
+            if effort is not None and effort not in efforts:
+                raise Denied("The selected model does not support the requested reasoning effort.")
+            if run.get("workflow") == "build" or run.get("task_kind") == "research":
+                reasoning["effort"] = model["build_reasoning_effort"]
+            if reasoning:
+                body["reasoning"] = reasoning
+            if body.get("tools"):
+                include = body.get("include", [])
+                if not isinstance(include, list) or any(
+                    not isinstance(item, str) for item in include
+                ):
+                    raise Denied("Invalid Responses include configuration.")
+                body["include"] = list(dict.fromkeys([*include, "reasoning.encrypted_content"]))
         if compact:
             url += "/compact"
             body = {
@@ -297,11 +359,25 @@ async def inference(request: Request, provider, config, store, identity, *, comp
             raise Denied("This Claude beta capability has not been approved for managed access.")
         if beta:
             headers["anthropic-beta"] = beta
-        body["service_tier"] = "standard"
+        body["service_tier"] = "standard_only"
+        if model.get("claude_effort") and (
+            run.get("workflow") == "build" or run.get("task_kind") == "research"
+        ):
+            output_config = body.get("output_config") or {}
+            if not isinstance(output_config, dict):
+                raise Denied("Invalid Claude output configuration.")
+            body["thinking"] = {"type": "adaptive"}
+            body["output_config"] = {**output_config, "effort": model["claude_effort"]}
     if not key:
         raise Denied("This model's commercial billing is not configured yet.")
     try:
-        output = min(limits["output_tokens"], max(1, int(body.get(output_key, 4096))))
+        output_limit = min(limits["output_tokens"], model.get("max_output_tokens", 128000))
+        default_output = (
+            output_limit
+            if run.get("workflow") == "build" and model.get("build_reasoning_effort")
+            else 4096
+        )
+        output = min(output_limit, max(1, int(body.get(output_key, default_output))))
     except (ValueError, TypeError) as exc:
         raise Denied("Invalid output limit.") from exc
     body["model"] = ai_provider.model(config, model["id"]) if provider == "codex" else model["id"]
@@ -322,7 +398,12 @@ async def inference(request: Request, provider, config, store, identity, *, comp
 
     reserve = math.ceil(
         (
-            input_bound * model["input_rate"] * (2 if provider == "claude_code" else 1)
+            input_bound
+            * (
+                model["input_rate"] * 2
+                if provider == "claude_code"
+                else model.get("cache_write_rate", model["input_rate"])
+            )
             + output * model["output_rate"]
         )
         / 1_000_000
@@ -338,6 +419,12 @@ async def inference(request: Request, provider, config, store, identity, *, comp
     if cached is not None:
         return Response(cached, media_type=media)
 
+    def actual_cost(usage, complete, result):
+        amount = cost(usage, model) if complete else None
+        if amount is not None and searching:
+            amount += searches(result, streaming) * WEB_SEARCH_MICROUSD
+        return amount
+
     async def generate():
         result = bytearray()
         settled = False
@@ -346,18 +433,27 @@ async def inference(request: Request, provider, config, store, identity, *, comp
             async with (
                 asyncio.timeout(config.provider_deadline_seconds),
                 httpx.AsyncClient(
-                    timeout=httpx.Timeout(180, connect=15), follow_redirects=False
+                    timeout=httpx.Timeout(config.provider_deadline_seconds, connect=15),
+                    follow_redirects=False,
+                    transport=httpx.AsyncHTTPTransport(retries=1),
                 ) as client,
             ):
                 async with client.stream("POST", url, headers=headers, content=encoded) as upstream:
                     if upstream.status_code != 200:
                         await asyncio.to_thread(store.settle, identifier, 0)
                         settled = True
+                        emit(
+                            "ai_provider_rejected",
+                            provider=provider,
+                            model=model["id"],
+                            status=upstream.status_code,
+                        )
                         failure = {
                             "error": {
                                 "message": (
-                                    "The model provider rejected this request. Check managed "
-                                    "provider billing and model access."
+                                    f"The provider rejected {model['id']} "
+                                    f"(HTTP {upstream.status_code}). "
+                                    "Check model access, configuration, and billing."
                                 ),
                                 "type": "provider_error",
                             }
@@ -390,13 +486,7 @@ async def inference(request: Request, provider, config, store, identity, *, comp
             await asyncio.to_thread(
                 store.settle,
                 identifier,
-                (
-                    (cost(usage, model) or 0) + searches(result, streaming) * WEB_SEARCH_MICROUSD
-                    if searching and cost(usage, model) is not None
-                    else cost(usage, model)
-                )
-                if complete
-                else None,
+                actual_cost(usage, complete, result),
                 bytes(result) if complete else None,
                 usage,
             )
@@ -404,6 +494,7 @@ async def inference(request: Request, provider, config, store, identity, *, comp
             emit(
                 "ai_settled",
                 provider=provider,
+                model=model["id"],
                 complete=complete,
                 input_tokens=usage.get("input_tokens")
                 if type(usage.get("input_tokens")) is int
@@ -416,7 +507,7 @@ async def inference(request: Request, provider, config, store, identity, *, comp
             if not streaming:
                 yield bytes(result)
         except (httpx.HTTPError, ValueError, RecursionError, Denied, TimeoutError, SQLAlchemyError):
-            emit("ai_interrupted", provider=provider)
+            emit("ai_interrupted", provider=provider, model=model["id"])
             if streaming:
                 yield (
                     b'event: error\ndata: {"error":{"message":"Managed model '
@@ -427,10 +518,26 @@ async def inference(request: Request, provider, config, store, identity, *, comp
                 yield b'{"error":{"message":"Managed model connection interrupted."}}'
         finally:
             if not settled:
+                usage, complete = {}, False
+                if streaming and len(result) <= 16 * 1024 * 1024:
+                    try:
+                        usage, complete = usage_from_events(bytes(result), provider)
+                    except (ValueError, RecursionError):
+                        pass
+                # Codex can close as soon as it reads the terminal event. If it arrived,
+                # settle using the final usage even when the stream generator is cancelled.
                 try:
-                    await asyncio.shield(asyncio.to_thread(store.settle, identifier, None))
+                    await asyncio.shield(
+                        asyncio.to_thread(
+                            store.settle,
+                            identifier,
+                            actual_cost(usage, complete, result),
+                            bytes(result) if complete else None,
+                            usage if isinstance(usage, dict) else {},
+                        )
+                    )
                 except SQLAlchemyError:
-                    emit("ai_settlement_deferred", provider=provider)
+                    emit("ai_settlement_deferred", provider=provider, model=model["id"])
 
     return StreamingResponse(
         generate(),

@@ -1,5 +1,7 @@
 """Approved retail catalogs and bounded internal provider-cost usage policies."""
 
+PAID_SEAT_WEEKLY_BUDGET = 2_000_000
+
 LEGACY_PLAN_POLICY = {
     "monthly": {
         "amount_cents": 1000,

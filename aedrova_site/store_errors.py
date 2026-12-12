@@ -5,6 +5,10 @@ class Denied(ValueError):
     pass
 
 
+class RunBusy(Denied):
+    """A concurrent run or inference is holding capacity temporarily."""
+
+
 class BudgetExhausted(Denied):
     """The workspace's AI budget or allowance for the period is used up."""
 
