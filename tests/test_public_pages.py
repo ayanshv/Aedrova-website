@@ -242,3 +242,17 @@ def test_plans_show_approved_workspace_bud_limits(client, billing):
     assert "Up to 5 Buds per workspace" in html
     assert "Up to 15 Buds per workspace" in html
     assert "Custom Bud capacity for your workspace" in html
+
+
+@pytest.mark.parametrize(
+    ("query", "interval"),
+    [("", "annual"), ("?billing=annual", "annual"), ("?billing=monthly", "monthly")],
+)
+def test_plans_renders_selected_interval_without_javascript(client, query, interval):
+    page = Document(client.get("/plans" + query).text)
+    selected = [
+        attrs["data-billing-choice"]
+        for _, attrs in page.nodes
+        if "data-billing-choice" in attrs and attrs.get("aria-current") == "true"
+    ]
+    assert selected == [interval]

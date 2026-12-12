@@ -572,7 +572,7 @@ def create_app(config=None):
             "Your team, plus Agents",
             allowances=allowances,
             billing_interval=(
-                "annual" if request.query_params.get("billing") == "annual" else "monthly"
+                "monthly" if request.query_params.get("billing") == "monthly" else "annual"
             ),
             usage_policy=store.usage_policy,
             plan_policy=PLAN_POLICY,
