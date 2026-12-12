@@ -82,7 +82,7 @@ PLAN_NAMES = {
     "power_monthly": "Teams",
     "power_annual": "Teams",
 }
-BUD_LIMITS = {"free": 1, "pro": 5, "team": 15}
+BUD_LIMITS = {"free": 1, "pro": 3, "team": 5}
 
 PLAN_TIERS = {
     "pro_monthly": "monthly",

@@ -241,8 +241,8 @@ def test_plans_show_usage_and_workspace_bud_limits(client, billing):
     assert "<strong>Double Pro’s AI usage per seat</strong>" in html
     assert "$2 in AI usage" not in html
     assert "1 Bud per workspace" in html
+    assert "Up to 3 Buds per workspace" in html
     assert "Up to 5 Buds per workspace" in html
-    assert "Up to 15 Buds per workspace" in html
     assert "Custom Bud capacity for your workspace" in html
 
 
