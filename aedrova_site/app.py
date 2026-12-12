@@ -8,7 +8,7 @@ import re
 import secrets
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from typing import Literal, cast
+from typing import Literal
 from urllib.parse import parse_qs, urlencode
 from uuid import UUID
 
@@ -559,24 +559,20 @@ def create_app(config=None):
 
     @app.get("/plans")
     def plans(request: Request):
-        allowances = {
-            name: (
-                f"${cast(int, approved['allowance_microusd']) / 1_000_000:g} "
-                "included AI usage per billing period"
-            )
-            for name, approved in PLAN_POLICY.items()
-        }
+        pro = store.usage_policy["monthly"]
+        teams = store.usage_policy["annual"]
+        teams_double_usage = all(
+            pro[limit] > 0 and teams[limit] == 2 * pro[limit]
+            for limit in ("budget", "weekly_budget", "five_hour_budget", "requests")
+        )
         return page(
             request,
             "plans",
             "Your team, plus Agents",
-            allowances=allowances,
             billing_interval=(
                 "monthly" if request.query_params.get("billing") == "monthly" else "annual"
             ),
-            usage_policy=store.usage_policy,
-            plan_policy=PLAN_POLICY,
-            paid_seat_weekly_budget="$2",
+            teams_double_usage=teams_double_usage,
         )
 
     @app.get("/account")
