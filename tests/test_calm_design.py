@@ -1244,3 +1244,13 @@ def test_bud_color_change_rises_in_order_and_respects_reduced_motion(browser, si
         assert errors == []
     finally:
         page.close()
+
+
+def test_model_choice_is_prominent_and_paid_allowance_is_per_seat(site):
+    home = html(site)
+    plans = html(site, "/plans")
+    assert "Build with your favorite agent." in home
+    assert "Pick your model on paid plans" in home
+    assert "Astra and Fable use more" in plans
+    assert "$2 in AI usage per paid seat per rolling week" in plans
+    assert "Aedrova Auto</li>" in plans
