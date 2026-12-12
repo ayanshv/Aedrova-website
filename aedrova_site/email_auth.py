@@ -117,6 +117,8 @@ def auth_form(request, config, page, name, title, **context):
         email_auth_enabled=config.email_auth_enabled,
         **context,
     )
+    # A no-referrer policy can serialize the Origin of a native form POST as null.
+    response.headers["Referrer-Policy"] = "same-origin"
     set_cookie(response, config, csrf_cookie(config), csrf)
     return response
 
