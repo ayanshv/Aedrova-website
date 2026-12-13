@@ -52,6 +52,7 @@ def build_deps(config):
         free_enabled=config.free_enabled,
         early_access_enabled=config.early_access_enabled,
         hierarchy_enabled=config.space_hierarchy_enabled,
+        personal_billing_enabled=config.personal_billing_enabled,
         alert_thresholds=config.budget_alert_thresholds,
         pool_size=config.db_pool_size,
         max_overflow=config.db_max_overflow,

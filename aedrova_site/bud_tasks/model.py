@@ -15,6 +15,8 @@ from concurrent.futures import TimeoutError as FutureTimeout
 
 import httpx
 
+from aedrova_site import ai_provider, openrouter
+from aedrova_site.bud_tasks import anthropic
 from aedrova_site.gateway import cost
 from aedrova_site.observability import emit
 from aedrova_site.store import Denied
@@ -125,15 +127,53 @@ class BudModel:
         Raises ``TaskLimit`` when the task's cap is reached. The ledger's typed refusals
         (``BudgetExhausted``, ``ShortOfBudget``) pass through unchanged. None of them sends
         anything."""
-        if "codex" not in self.config.models:
-            raise Denied("Bud AI is not configured yet. No model request was made.")
-        model = self.config.models["codex"]
-        url, headers, model_id = self._target()
+        plan = self.store.member_plan(
+            task["workspace"], task["assigned_by"], task.get("billing_workspace") or None
+        )
+        routed = self.config.openrouter_enabled
+        claude = plan == "free" and not routed
+        if routed:
+            tier = "Fast" if task.get("origin") == "monitor" else "Balanced"
+            model = openrouter.select(self.config, self.store, task["workspace"], plan, tier=tier)
+            url, headers, model_id = (
+                openrouter.URL,
+                openrouter.headers(self.config),
+                model["router_id"],
+            )
+        elif claude:
+            model = ai_provider.free_profile(self.config)
+            model_id = model["id"]
+            url = "https://api.anthropic.com/v1/messages"
+            headers = {
+                "x-api-key": self.config.anthropic_key,
+                "anthropic-version": "2023-06-01",
+                "Content-Type": "application/json",
+            }
+        else:
+            if "codex" not in self.config.models:
+                raise Denied("Bud AI is not configured yet. No model request was made.")
+            model = self.config.models["codex"]
+            url, headers, model_id = self._target()
+        if routed:
+            emit(
+                "bud_ai_route",
+                provider="openrouter",
+                model=model_id,
+                fallback_from=model.get("fallback_from"),
+            )
         run, previous = self._run(task)
         runs = [*previous, run["id"]]
         self.store.rate_limit("inference:" + run["id"], limit=120)
         limits = self.store.run_limits(run)
         ceiling = MONITOR_OUTPUT_TOKENS if task.get("origin") == "monitor" else MAX_OUTPUT_TOKENS
+        quality_effort = (
+            model.get("build_reasoning_effort")
+            if (routed or self.config.bud_model_provider == "openai")
+            and task.get("origin") != "monitor"
+            else None
+        )
+        if quality_effort:
+            ceiling = min(16_384, model.get("max_output_tokens", 16_384))
         output = max(1, min(ceiling, int(limits["output_tokens"])))
         body = {
             "model": model_id,
@@ -147,31 +187,62 @@ class BudModel:
             "include": ["reasoning.encrypted_content"],
         }
 
+        if self.config.bud_model_provider == "openai" and model.get("cache_write_rate"):
+            body["prompt_cache_options"] = {"ttl": "30m"}
+        input_rate = model.get("cache_write_rate", model["input_rate"])
+        if quality_effort:
+            body["reasoning"] = {"effort": quality_effort}
+
+        output_key = "max_output_tokens"
+        if claude:
+            output_key = "max_tokens"
+            input_rate = model["cache_long_write_rate"]
+            body = {
+                "model": model_id,
+                "system": instructions,
+                "max_tokens": output,
+                "messages": anthropic.messages(input_items),
+                "service_tier": "standard_only",
+                "tools": [
+                    {
+                        "name": tool["name"],
+                        "description": tool["description"],
+                        "input_schema": tool["parameters"],
+                    }
+                    for tool in functions
+                ],
+            }
+
+        if routed:
+            body = openrouter.payload(model, body, quality_effort)
+
         def priced():
             encoded = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
             input_bound = len(encoded) + 8192
             amount = math.ceil(
-                (
-                    input_bound * model["input_rate"]
-                    + body["max_output_tokens"] * model["output_rate"]
-                )
-                / 1_000_000
+                (input_bound * input_rate + body[output_key] * model["output_rate"]) / 1_000_000
             )
             return encoded, input_bound, amount
 
         encoded, input_bound, amount = priced()
+        if routed:
+            model = openrouter.bounded_rates(model, input_bound)
+            input_rate = model["cache_write_rate"]
+            encoded, input_bound, amount = priced()
+            if input_bound + output > model["max_input_tokens"]:
+                raise Denied("This conversation exceeds the model context window.")
         if input_bound > min(model.get("max_input_tokens", 200_000), limits["input_tokens"]):
             raise Denied(
                 "This task's conversation is too long for the model. Start a smaller task."
             )
         limit = self.limit(task)
         spent = self.store.run_spend(runs)
-        if spent + amount > limit and task.get("origin") == "monitor":
-            # A daily update near its cap writes a shorter answer instead of none.
-            room = (limit - spent) * 1_000_000 - input_bound * model["input_rate"]
+        if spent + amount > limit and (routed or quality_effort or task.get("origin") == "monitor"):
+            # Fit the available budget before reserving the call.
+            room = (limit - spent) * 1_000_000 - input_bound * input_rate
             fits = room // model["output_rate"] if room > 0 else 0
             if fits >= MIN_REPORT_OUTPUT_TOKENS:
-                body["max_output_tokens"] = min(output, int(fits))
+                body[output_key] = min(output, int(fits))
                 encoded, input_bound, amount = priced()
         if spent + amount > limit:
             raise TaskLimit(TASK_LIMIT)
@@ -189,15 +260,15 @@ class BudModel:
             except (ValueError, TypeError, RecursionError) as error:
                 raise Denied(UNAVAILABLE) from error
         else:
-            result = self._call(identifier, url, headers, encoded, model)
+            result = self._call(identifier, url, headers, encoded, model, claude=claude)
         result["spend"] = {"spent": self.store.run_spend(runs), "limit": limit}
         return result
 
     def _fetch(self, url, headers, encoded):
         with httpx.Client(
-            timeout=httpx.Timeout(180, connect=15),
+            timeout=httpx.Timeout(self.config.provider_deadline_seconds, connect=15),
             follow_redirects=False,
-            transport=self.transport,
+            transport=self.transport or httpx.HTTPTransport(retries=1),
         ) as client:
             with client.stream("POST", url, headers=headers, content=encoded) as response:
                 if response.status_code != 200:
@@ -209,8 +280,12 @@ class BudModel:
                         raise ValueError("Provider response too large.")
                 return 200, bytes(raw)
 
-    def _call(self, identifier, url, headers, encoded, model):
-        provider = self.config.bud_model_provider
+    def _call(self, identifier, url, headers, encoded, model, *, claude=False):
+        provider = (
+            "openrouter"
+            if model.get("router_id")
+            else ("anthropic" if claude else self.config.bud_model_provider)
+        )
         started = time.monotonic()
         settled = False
         try:
@@ -230,10 +305,16 @@ class BudModel:
             if status != 200:
                 self._fail(identifier, 0, provider, status=status)
                 settled = True
+                if model.get("router_id"):
+                    openrouter.unavailable(self.store, model, status)
                 raise Denied(UNAVAILABLE)
             payload = json.loads(raw)
             if not isinstance(payload, dict):
                 raise ValueError("Invalid provider response.")
+            openrouter.check_identity(payload, model)
+            if claude:
+                payload = anthropic.normalise(payload)
+                raw = json.dumps(payload).encode()
             usage = payload.get("usage") or {}
             if not isinstance(usage, dict):
                 raise ValueError("Invalid provider usage.")
@@ -249,6 +330,7 @@ class BudModel:
             emit(
                 "bud_ai_settled",
                 provider=provider,
+                model=model["id"],
                 complete=complete,
                 input_tokens=usage.get("input_tokens")
                 if type(usage.get("input_tokens")) is int
@@ -265,6 +347,7 @@ class BudModel:
             raise
         except (
             FutureTimeout,
+            KeyError,
             httpx.HTTPError,
             ValueError,
             TypeError,

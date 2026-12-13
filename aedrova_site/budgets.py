@@ -96,6 +96,10 @@ def window_blocked(db, workspace, seconds, budget, base):
     return inflight(db, workspace, seconds) > 0 and used + base > budget
 
 
+def weekly_budget(store, row):
+    return store.usage_policy.get(row["plan"], {}).get("weekly_budget", 0)
+
+
 def reserve(store, db, row, identifier, amount, base):
     period, _ = month()
     policy = store.usage_policy.get(row["plan"])
@@ -106,7 +110,7 @@ def reserve(store, db, row, identifier, amount, base):
             "Shared five-hour AI capacity reached. Work pauses until capacity "
             "returns; human chat remains available."
         )
-    weekly = policy.get("weekly_budget") if policy else None
+    weekly = weekly_budget(store, row)
     if weekly and window_blocked(db, row["workspace"], WEEK, weekly, base):
         raise BudgetDenied(
             "Weekly AI allowance reached. Work resumes as earlier usage ages out; "

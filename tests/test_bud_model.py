@@ -63,13 +63,15 @@ RESPONSE = {
 
 
 @pytest.fixture
-def ledger(tmp_path):
+def ledger(tmp_path, monkeypatch):
     store = Store(
         f"sqlite:///{tmp_path / 'model.sqlite'}",
         Fernet.generate_key().decode(),
         free_enabled=True,
     )
     store.activate_free("owner", "space")
+    # Test the paid provider adapter against small ledger limits. Free routing has its own tests.
+    monkeypatch.setattr(store, "member_plan", lambda *_: "monthly")
     yield store
     store.engine.dispose()
 
@@ -561,3 +563,72 @@ def test_reserve_refusals_keep_their_type(ledger, monkeypatch, error, kind):
     with pytest.raises(Denied) as caught:
         model.respond(monitor_task(), "You are a Bud.", [{"role": "user", "content": "Hi"}], [])
     assert type(caught.value) is kind
+
+
+def test_all_six_buds_use_the_configured_quality_profile(ledger):
+    from pathlib import Path
+
+    models = json.loads((Path(__file__).parents[1] / "config/models.openai.json").read_text())
+    recorder = Recorder()
+    model = BudModel(config(models=models), ledger, transport=httpx.MockTransport(recorder))
+    for role in ("Builder", "Designer", "Marketer", "Finance", "Researcher", "Product"):
+        assignment = {**task("task-" + role), "dot": "bud-" + role}
+        result = model.respond(
+            assignment,
+            "You are the " + role + " Bud.",
+            [{"role": "user", "content": "Report a finding."}],
+            FUNCTIONS,
+        )
+        assert result["output_items"]
+        model.close(assignment)
+    assert len(recorder.requests) == 6
+    for request in recorder.requests:
+        body = json.loads(request.content)
+        assert body["model"] == "gpt-6.2-sol"
+        assert body["reasoning"] == {"effort": "max"}
+        assert body["include"] == ["reasoning.encrypted_content"]
+
+
+def test_free_bud_uses_haiku_and_carries_tool_results_forward(ledger, monkeypatch):
+    from pathlib import Path
+
+    monkeypatch.setattr(ledger, "member_plan", lambda *_: "free")
+    models = json.loads((Path(__file__).parents[1] / "config/models.anthropic.json").read_text())
+    recorder = Recorder(
+        body={
+            "stop_reason": "tool_use",
+            "usage": {"input_tokens": 100, "output_tokens": 20},
+            "content": [
+                {"type": "thinking", "thinking": "Check the result.", "signature": "signed"},
+                {
+                    "type": "tool_use",
+                    "id": "toolu_1",
+                    "name": "record_finding",
+                    "input": {"summary": "Confirmed"},
+                },
+            ],
+        }
+    )
+    model = BudModel(
+        config(models=models, anthropic_key="fixture-anthropic"),
+        ledger,
+        transport=httpx.MockTransport(recorder),
+    )
+    items = [{"role": "user", "content": "Look at the report."}]
+    first = model.respond(task(), "Finance Bud.", items, FUNCTIONS)
+    model.respond(
+        task(),
+        "Finance Bud.",
+        [
+            *items,
+            *first["output_items"],
+            {"type": "function_call_output", "call_id": "toolu_1", "output": "Saved."},
+        ],
+        FUNCTIONS,
+    )
+    for request in recorder.requests:
+        assert request.url.host == "api.anthropic.com"
+        assert json.loads(request.content)["model"] == "claude-haiku-5-5"
+    second = json.loads(recorder.requests[1].content)
+    assert second["messages"][-2]["content"][0]["signature"] == "signed"
+    assert second["messages"][-1]["content"][0]["tool_use_id"] == "toolu_1"
