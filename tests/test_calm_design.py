@@ -1261,6 +1261,10 @@ def test_model_choice_is_prominent_and_paid_allowance_is_per_seat(site):
     product = html(site, "/product")
     assert 'id="model-choice"' in product and "Claude Haiku 5.5" in product
     assert "Gemini 4 Carbon" in product and "Qwen4 Max" in product
+    comparison = html(site, "/alternatives/slack-and-teams")
+    assert "21 models from 10 providers" in comparison
+    assert "Aedrova Auto picks a model" in comparison
+    assert "/alternatives/slack-and-teams#model-choice" in html(site, "/faq")
     assert "Astra and Fable" not in home
     assert "Astra and Fable" not in plans
     assert "Double Pro’s AI usage per seat" in plans
