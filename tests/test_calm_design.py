@@ -1264,6 +1264,9 @@ def test_model_choice_is_prominent_and_paid_allowance_is_per_seat(site):
     comparison = html(site, "/alternatives/slack-and-teams")
     assert "21 models from 10 providers" in comparison
     assert "Aedrova Auto picks a model" in comparison
+    assert "4 models</strong> from Anthropic" in comparison
+    assert "3 each</strong> from OpenAI" in comparison
+    assert "up to 21 models" in comparison
     assert "/alternatives/slack-and-teams#model-choice" in html(site, "/faq")
     assert "Astra and Fable" not in home
     assert "Astra and Fable" not in plans
