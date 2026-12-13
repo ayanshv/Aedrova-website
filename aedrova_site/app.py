@@ -8,7 +8,7 @@ import re
 import secrets
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from typing import Literal, cast
+from typing import Literal
 from urllib.parse import parse_qs, urlencode
 from uuid import UUID
 
@@ -41,7 +41,6 @@ from aedrova_site.observability import (
 from aedrova_site.operations import monitor_spending
 from aedrova_site.policy import (
     BUD_LIMITS,
-    PAID_SEAT_WEEKLY_BUDGET,
     PLAN_NAMES,
     PLAN_POLICY,
     PUBLIC_PLAN_PRICES,
@@ -430,6 +429,12 @@ def create_app(config=None):
                 "personal_billing_enabled": config.personal_billing_enabled,
                 "waitlist_only": config.waitlist_only,
                 "email_auth_enabled": config.email_auth_enabled,
+                "show_sign_in_link": (
+                    not config.production
+                    or config.deployment_environment == "staging"
+                    or config.public_sign_in_enabled
+                )
+                and (not config.waitlist_only or config.email_auth_enabled),
                 "apple_login_enabled": config.apple_login_enabled,
                 "plan_policy": PLAN_POLICY,
                 "public_prices": PUBLIC_PLAN_PRICES,
@@ -568,24 +573,20 @@ def create_app(config=None):
 
     @app.get("/plans")
     def plans(request: Request):
-        allowances = {
-            name: (
-                f"${cast(int, approved['allowance_microusd']) / 1_000_000:g} "
-                "included AI usage per billing period"
-            )
-            for name, approved in PLAN_POLICY.items()
-        }
+        pro = store.usage_policy["monthly"]
+        teams = store.usage_policy["annual"]
+        teams_double_usage = all(
+            pro[limit] > 0 and teams[limit] == 2 * pro[limit]
+            for limit in ("budget", "weekly_budget", "five_hour_budget", "requests")
+        )
         return page(
             request,
             "plans",
             "Your team, plus Agents",
-            allowances=allowances,
             billing_interval=(
-                "annual" if request.query_params.get("billing") == "annual" else "monthly"
+                "monthly" if request.query_params.get("billing") == "monthly" else "annual"
             ),
-            usage_policy=store.usage_policy,
-            plan_policy=PLAN_POLICY,
-            paid_seat_weekly_budget=f"${PAID_SEAT_WEEKLY_BUDGET / 1_000_000:g}",
+            teams_double_usage=teams_double_usage,
         )
 
     @app.get("/account")

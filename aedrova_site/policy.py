@@ -1,7 +1,5 @@
 """Approved retail catalogs and bounded internal provider-cost usage policies."""
 
-PAID_SEAT_WEEKLY_BUDGET = 2_000_000
-
 LEGACY_PLAN_POLICY = {
     "monthly": {
         "amount_cents": 1000,
@@ -84,7 +82,7 @@ PLAN_NAMES = {
     "power_monthly": "Teams",
     "power_annual": "Teams",
 }
-BUD_LIMITS = {"free": 1, "pro": 5, "team": 15}
+BUD_LIMITS = {"free": 1, "pro": 3, "team": 5}
 
 PLAN_TIERS = {
     "pro_monthly": "monthly",

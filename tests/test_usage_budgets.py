@@ -234,7 +234,7 @@ def test_free_cannot_spend_purchased_pro_credits(ledger):
         ledger.reserve(access(ledger, "one"), "over", 500_001)
 
 
-def test_each_paid_seat_has_its_own_rolling_two_dollar_budget_across_workspaces(ledger):
+def test_each_paid_seat_has_its_own_rolling_plan_budget_across_workspaces(ledger):
     from aedrova_site.store import account_billing_key
 
     ledger.personal_billing_enabled = True
@@ -251,7 +251,7 @@ def test_each_paid_seat_has_its_own_rolling_two_dollar_budget_across_workspaces(
             now + 86400 * 30,
             PLAN_POLICY[tier],
         )
-        assert ledger.member_balance("one", user)["weekly_budget"] == 2_000_000
+        assert ledger.member_balance("one", user)["weekly_budget"] == (2_000_000 if tier == "monthly" else 4_000_000)
     # Use smaller slices and age them outside the five-hour window, still inside the week.
     for index in range(3):
         ada = access(ledger, "one" if index % 2 else "two", key=f"work-{index}", user="ada")

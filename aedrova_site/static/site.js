@@ -611,6 +611,8 @@ if (pricing) {
   const choices = document.querySelectorAll('[data-billing-choice]');
   const picker = document.querySelector('[data-seat-picker]');
   const seatCount = picker.querySelector('[data-seat-count]');
+  const enterprise = pricing.querySelector('[data-enterprise-plan]');
+  const recommendedSeats = Number(enterprise.dataset.recommendedSeats);
   const removeSeat = picker.querySelector('[data-seat-step="-1"]');
   const addSeat = picker.querySelector('[data-seat-step="1"]');
   let seats = 1;
@@ -630,6 +632,7 @@ if (pricing) {
     seatCount.textContent = seats === 1 ? '1 seat' : `${seats} seats`;
     removeSeat.disabled = seats === 1;
     addSeat.disabled = seats === maxSeats;
+    enterprise.classList.toggle('enterprise-highlight', seats >= recommendedSeats);
     updatePlanLinks();
   }));
   pricing.querySelectorAll('[data-subscription-tier]').forEach(link => {

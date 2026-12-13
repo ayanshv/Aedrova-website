@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 from sqlalchemy import text
 
 from aedrova_site import promotion
-from aedrova_site.policy import PAID_SEAT_WEEKLY_BUDGET, USAGE_POLICY
+from aedrova_site.policy import USAGE_POLICY
 from aedrova_site.store_errors import BudgetDenied
 
 
@@ -68,8 +68,6 @@ def scopes(store, row):
 
 
 def weekly_budget(store, row):
-    if row["workspace"].startswith("account:") and row["plan"] in ("monthly", "annual"):
-        return PAID_SEAT_WEEKLY_BUDGET
     return store.usage_policy.get(row["plan"], {}).get("weekly_budget", 0)
 
 

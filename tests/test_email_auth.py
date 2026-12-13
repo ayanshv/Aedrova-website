@@ -238,6 +238,13 @@ def test_email_auth_remains_available_in_waitlist_mode(make_app):
         assert client.get("/account", follow_redirects=False).headers["location"] == "/signin"
         assert client.get("/welcome", follow_redirects=False).headers["location"] == "/waitlist"
 
+def test_auth_form_keeps_same_origin_for_browser_submissions(make_app):
+    with TestClient(make_app(), base_url=ORIGIN) as client:
+        for path in ("/signin", "/signup"):
+            assert client.get(path).headers["referrer-policy"] == "same-origin"
+        assert client.get("/plans").headers["referrer-policy"] == "no-referrer"
+
+
 def test_csrf_rejects_missing_token_and_foreign_origin(make_app):
     with TestClient(make_app(), base_url=ORIGIN) as client:
         assert client.post("/auth/email/sign-in", data={"email": EMAIL}).status_code == 403

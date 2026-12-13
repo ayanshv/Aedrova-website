@@ -33,6 +33,7 @@ class Config:
     deployment_environment: str = "unspecified"
     waitlist_only: bool = False
     email_auth_enabled: bool = False
+    public_sign_in_enabled: bool = False
     apple_login_enabled: bool = False
     supabase_database: bool = False
     db_pool_size: int = 5
