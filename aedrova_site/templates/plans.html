@@ -1,5 +1,5 @@
 {% extends "base.html" %}{% block main %}
-<div class="page-header reveal"><h1>Room to build</h1><p>Build with your favorite AI agent. Every paid seat gets its own AI allowance.</p></div>
+<div class="page-header reveal"><h1>Room to build</h1><p>Use Aedrova Auto or <a href="/product#model-choice">explore model choice</a> for your team. Every paid seat gets its own AI allowance.</p></div>
 <div class="pricing-controls">
 <nav class="billing-switch" aria-label="Billing interval">{% for billing, label in [('monthly','Monthly'),('annual','Annual')] %}<a href="/plans?billing={{ billing }}" data-billing-choice="{{ billing }}" aria-current="{{ 'true' if billing_interval == billing else 'false' }}">{{ label }}</a>{% endfor %}</nav>
 <div class="seat-picker" data-seat-picker role="group" aria-label="Choose seats" hidden>

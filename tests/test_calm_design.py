@@ -831,12 +831,12 @@ def test_the_window_stays_and_follows_the_step_being_read(browser, site, motion)
     page, errors = open_page(browser, site, "/", 1280, reduced_motion=motion)
     try:
         page.wait_for_timeout(300)
-        for index in (0, 1, 2, 0):  # down, and back up
+        for index in (0, 1, 2, 3, 0):  # down, and back up
             page.locator(f'[data-step="{index}"]').evaluate(
                 "el => el.scrollIntoView({block: 'center', behavior: 'instant'})"
             )
             page.wait_for_timeout(1200)
-            assert page.evaluate(SHOWN) == [at == index for at in range(3)]
+            assert page.evaluate(SHOWN) == [at == index for at in range(4)]
             top = page.evaluate(
                 "document.querySelector('.chapter-screens').getBoundingClientRect().top"
             )
@@ -850,9 +850,9 @@ def test_a_phone_shows_each_picture_under_its_own_words(browser, site):
     page, errors = open_page(browser, site, "/", 390)
     try:
         page.wait_for_timeout(300)
-        assert page.evaluate(SHOWN) == [True, True, True]
+        assert page.evaluate(SHOWN) == [True] * 4
         tops = page.evaluate(
-            """[0, 1, 2].flatMap(i => ['step', 'screen'].map(kind => document
+            """[0, 1, 2, 3].flatMap(i => ['step', 'screen'].map(kind => document
                 .querySelector(`[data-${kind}="${i}"]`).getBoundingClientRect().top))"""
         )
         assert tops == sorted(tops)
@@ -901,7 +901,7 @@ def test_the_pinned_window_always_fits_under_the_header(browser, site, size):
     try:
         page.set_viewport_size({"width": size[0], "height": size[1]})
         page.wait_for_timeout(300)
-        for index in (0, 1, 2):
+        for index in (0, 1, 2, 3):
             # Level with where the window pins: its box sits 76px below the top.
             page.locator(f'[data-step="{index}"]').evaluate(
                 """el => scrollTo({behavior: 'instant',
@@ -959,7 +959,7 @@ def test_the_comparison_can_be_dragged_and_keyed(browser, site, width):
     try:
         slider = page.get_by_role("slider", name="Compare your project with Aedrova’s copy")
         split = "() => document.querySelector('[data-compare]').style.getPropertyValue('--split')"
-        page.locator(".step[data-step='2']").evaluate(
+        page.locator(".step[data-step='3']").evaluate(
             "el => el.scrollIntoView({block: 'center', behavior: 'instant'})"
         )
         slider.scroll_into_view_if_needed()
@@ -1249,10 +1249,48 @@ def test_bud_color_change_rises_in_order_and_respects_reduced_motion(browser, si
 def test_model_choice_is_prominent_and_paid_allowance_is_per_seat(site):
     home = html(site)
     plans = html(site, "/plans")
-    assert "Build with your favorite agent." in home
-    assert "Pick your model</h3>" in home
+    assert "Switch models. Keep the project context." in home
+    assert (
+        home.index("Nobody explains it twice")
+        < home.index('id="model-choice"')
+        < home.index('id="build-evidence"')
+    )
+    assert "Your team’s shared context." in home and "Your choice of AI model." in home
+    assert "21 models from 10 providers" in home
+    assert "OpenAI, Anthropic, Google, xAI and DeepSeek" in home
+    product = html(site, "/product")
+    assert 'id="model-choice"' in product and "Claude Haiku 5.5" in product
+    assert "Gemini 4 Carbon" in product and "Qwen4 Max" in product
+    comparison = html(site, "/alternatives/slack-and-teams")
+    assert "21 models from 10 providers" in comparison
+    assert "Aedrova Auto picks a model" in comparison
+    assert "4 models</strong> from Anthropic" in comparison
+    assert "3 each</strong> from OpenAI" in comparison
+    assert "up to 21 models" in comparison
+    assert "/alternatives/slack-and-teams#model-choice" in html(site, "/faq")
     assert "Astra and Fable" not in home
     assert "Astra and Fable" not in plans
     assert "Double Pro’s AI usage per seat" in plans
     assert "$2 in AI usage" not in plans
     assert "Aedrova Auto</li>" in plans
+
+
+@pytest.mark.parametrize("width", [320, 390, 1280])
+def test_model_demo_keeps_the_request_and_changes_the_model(browser, site, width):
+    page, errors = open_page(browser, site, "/", width, reduced_motion="reduce")
+    try:
+        page.locator("#model-choice").evaluate(
+            "el=>el.scrollIntoView({block:'center',behavior:'instant'})"
+        )
+        demo = page.locator(".model-demo")
+        demo.locator("p").filter(has_text="invite step").wait_for(state="visible", timeout=4000)
+        prompt = demo.locator("p").inner_text()
+        assert "invite step" in prompt
+        for name in ("GPT-6.2 Sol", "Claude Opus 5.5", "Gemini 4 Carbon", "Aedrova Auto"):
+            demo.locator("label").filter(has_text=name).click(timeout=4000)
+            assert demo.locator("output").inner_text() == name
+            assert demo.locator("p").inner_text() == prompt
+        assert demo.evaluate("el=>el.scrollWidth<=el.clientWidth")
+        assert not errors
+    finally:
+        page.close()
