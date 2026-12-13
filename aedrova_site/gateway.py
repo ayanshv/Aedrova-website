@@ -1,6 +1,7 @@
 """Provider protocol proxy with atomic reservations and conservative uncertain accounting."""
 
 import asyncio
+import base64
 import hashlib
 import json
 import math
@@ -265,6 +266,31 @@ async def inference(request: Request, provider, config, store, identity, *, comp
     ):
         raise Denied("Invalid tool definitions.")
 
+    route = run.get("route") or {}
+
+    def screenshot(item):
+        if not route.get("screenshots") or run.get("workflow") != "build":
+            return False
+        if set(item) - {"type", "image_url", "detail"} or item.get("detail", "auto") not in (
+            "auto",
+            "high",
+            "low",
+        ):
+            return False
+        data = item.get("image_url")
+        prefix = "data:image/png;base64,"
+        if not isinstance(data, str) or not data.startswith(prefix) or len(data) > 2_000_000:
+            return False
+        try:
+            raw = base64.b64decode(data[len(prefix) :], validate=True)
+        except ValueError:
+            return False
+        return (
+            raw.startswith(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR")
+            and raw.endswith(b"IEND\xaeB`\x82")
+            and all(0 < int.from_bytes(raw[i : i + 4], "big") <= 4096 for i in (16, 20))
+        )
+
     def remote_content(value):
         stack = [(value, 0)]
         visited = 0
@@ -275,6 +301,8 @@ async def inference(request: Request, provider, config, store, identity, *, comp
                 raise Denied("Model request exceeds its nesting or item limit.")
             if isinstance(value, dict):
                 kind = value.get("type")
+                if kind == "input_image" and screenshot(value):
+                    continue
                 if isinstance(kind, str) and kind in {
                     "input_image",
                     "input_file",

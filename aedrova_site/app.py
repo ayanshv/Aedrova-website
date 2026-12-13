@@ -96,7 +96,9 @@ class RunBody(BaseModel):
     request_id: str = Field(min_length=16, max_length=100)
     workflow: Literal["reply", "build"] = "reply"
     model: str | None = Field(default=None, min_length=1, max_length=100)
-    task_kind: Literal["general", "research"] = "general"
+    task_kind: Literal["general", "research", "engineering", "debug", "repository", "visual"] = (
+        "general"
+    )
 
 
 class MeetingJoinBody(BaseModel):
@@ -688,7 +690,9 @@ def create_app(config=None):
         if config.waitlist_only and not config.beta_password:
             return RedirectResponse("/waitlist", status_code=303)
         return page(
-            request, "download", "Download Aedrova for Mac and Windows",
+            request,
+            "download",
+            "Download Aedrova for Mac and Windows",
             release_ready=config.release_ready or config.beta_download_ready,
             beta_windows=config.beta_download_ready,
         )
@@ -1486,7 +1490,10 @@ def create_app(config=None):
         if plan not in ("monthly", "annual"):
             return {"items": [], "auto_only": True}
         if config.openrouter_enabled:
-            return {"items": list(openrouter.profiles(config, store, workspace).values())}
+            return {
+                "catalog_version": 1,
+                "items": list(openrouter.profiles(config, store, workspace).values()),
+            }
         return {
             "items": [
                 {
@@ -1526,7 +1533,9 @@ def create_app(config=None):
                 if body.workflow == "build" or body.task_kind == "research"
                 else "Balanced"
             )
-            model = openrouter.select(config, store, body.workspace, plan, body.model, tier)
+            model = openrouter.select(
+                config, store, body.workspace, plan, body.model, tier, task_kind=body.task_kind
+            )
             emit(
                 "ai_route",
                 model=model["id"],
@@ -1603,6 +1612,8 @@ def create_app(config=None):
                     if config.openrouter_enabled
                     else {}
                 ),
+                "screenshots": bool(model.get("screenshots")),
+                "task_kind": body.task_kind,
                 "router": config.openrouter_enabled,
                 "quality_reply": body.task_kind == "research",
                 "auto_only": plan == "free",

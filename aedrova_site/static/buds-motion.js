@@ -1,5 +1,6 @@
 
 (() => {
+  if (!document.querySelector('.site-bud,.connected-bud,[data-bud-picker]')) return;
   const looks = ['builder','designer','marketing','finance','research','product'];
   const paletteColors = ["", "#F06472", "#55CCA3", "#AD76E3", "#35383D"];
   const motion = matchMedia('(prefers-reduced-motion: reduce)');
@@ -155,7 +156,13 @@
   };
 
   atlas.onload = ready;
-  atlas.src = '/static/buds-variants.png?v=20261209-transparent-blink-v2';
+  atlas.decoding = 'async';
+  atlas.fetchPriority = 'low';
+  atlas.onerror = () => {
+    atlas.onerror = null;
+    atlas.src = '/static/buds-variants.png?v=20261209-transparent-blink-v2';
+  };
+  atlas.src = '/static/buds-variants.webp?v=1';
   document.addEventListener('visibilitychange', schedule);
   motion.addEventListener('change', schedule);
 })();

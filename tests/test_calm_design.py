@@ -1298,3 +1298,30 @@ def test_model_demo_keeps_the_request_and_changes_the_model(browser, site, width
         assert not errors
     finally:
         page.close()
+
+
+@pytest.mark.parametrize("path", ["/waitlist", "/support", "/"])
+def test_only_bud_pages_load_the_animation_assets(browser, site, path):
+    page, errors = open_page(browser, site, path, 390, reduced_motion="reduce")
+    try:
+        if path == "/":
+            page.locator(".site-bud canvas").first.wait_for(state="attached")
+        images = page.evaluate("""performance.getEntriesByType('resource')
+            .filter(r=>/buds-(variants|atlas)\\./.test(r.name)).map(r=>[r.name,r.decodedBodySize])""")
+        if path == "/":
+            assert any("variants.webp" in name for name, _ in images)
+            assert sum(size for _, size in images) < 3_000_000
+        else:
+            assert not images
+        assert not errors
+    finally:
+        page.close()
+
+
+def test_catalog_preview_matches_reviewed_inventory(site):
+    from aedrova_site.openrouter import MODELS
+
+    count = len(MODELS)
+    providers = len({row["vendor"] for row in MODELS.values()})
+    for path in ("/", "/product", "/alternatives/slack-and-teams"):
+        assert f"{count} models from {providers} providers" in html(site, path)

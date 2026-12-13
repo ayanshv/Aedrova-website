@@ -57,6 +57,7 @@ class Config:
     fcm_service_account: str = field(default="", repr=False)
     openrouter_enabled: bool = False
     openrouter_key: str = field(default="", repr=False)
+    openrouter_extensions: dict = field(default_factory=dict)
     openrouter_approved: dict = field(default_factory=dict)
     openai_key: str = field(default="", repr=False)
     anthropic_key: str = field(default="", repr=False)
@@ -200,6 +201,7 @@ class Config:
             elif item.type is int:
                 kwargs[name] = int(raw)
             elif name in {
+                "openrouter_extensions",
                 "openrouter_approved",
                 "plans",
                 "models",

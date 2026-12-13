@@ -37,6 +37,20 @@ class TaskLimit(Denied):
     """This task's own spending cap is reached; nothing was sent."""
 
 
+def workload(task):
+    """Use the same quality policy for specialists, including delegated work."""
+    if task.get("origin") == "monitor":
+        return "Fast", "general"
+    text = str(task.get("request") or "").casefold()
+    if not text or text.strip(" .!?") in {"hi", "hello", "thanks", "status"}:
+        return "Balanced", "general"
+    if any(word in text for word in ("repository", "refactor", "migration", "codebase")):
+        return "Flagship", "repository"
+    if any(word in text for word in ("debug", "implement", "code", "test", "fix ")):
+        return "Flagship", "engineering"
+    return "Flagship", "research"
+
+
 class BudModel:
     def __init__(self, config, store, *, transport=None):
         self.config, self.store, self.transport = config, store, transport
@@ -133,8 +147,10 @@ class BudModel:
         routed = self.config.openrouter_enabled
         claude = plan == "free" and not routed
         if routed:
-            tier = "Fast" if task.get("origin") == "monitor" else "Balanced"
-            model = openrouter.select(self.config, self.store, task["workspace"], plan, tier=tier)
+            tier, kind = workload(task)
+            model = openrouter.select(
+                self.config, self.store, task["workspace"], plan, tier=tier, task_kind=kind
+            )
             url, headers, model_id = (
                 openrouter.URL,
                 openrouter.headers(self.config),

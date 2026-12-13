@@ -27,6 +27,17 @@ def validate(config):
         raise ValueError("OpenRouter requires a server key and an approved catalog.")
     if not isinstance(config.openrouter_approved, dict):
         raise ValueError("Expected an OpenRouter model-to-efforts map.")
+    if not isinstance(config.openrouter_extensions, dict):
+        raise ValueError("Invalid route extensions")
+    for key, features in config.openrouter_extensions.items():
+        if (
+            key not in config.openrouter_approved
+            or not isinstance(features, list)
+            or any(f not in ("screenshots", "encrypted_reasoning") for f in features)
+            or ("screenshots" in features and "image" not in MODELS.get(key, {}).get("inputs", []))
+            or ("encrypted_reasoning" in features and not config.openrouter_approved[key])
+        ):
+            raise ValueError("Unqualified route extension")
     for key, efforts in config.openrouter_approved.items():
         row = MODELS.get(key)
         if (
@@ -51,7 +62,12 @@ def canonical(workspace):
 
 def revision(config, store, workspace):
     router_inventory.refresh(MODELS)
-    values = [config.openrouter_approved, restrictions(store, workspace), MODELS]
+    values = [
+        config.openrouter_extensions,
+        config.openrouter_approved,
+        restrictions(store, workspace),
+        MODELS,
+    ]
     return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()[:16]
 
 
@@ -99,6 +115,10 @@ def profiles(config, store, workspace):
             **row,
             "id": short,
             "router_id": key,
+            "screenshots": "screenshots" in config.openrouter_extensions.get(key, [])
+            and "image" in row["inputs"],
+            "encrypted_reasoning": "encrypted_reasoning"
+            in config.openrouter_extensions.get(key, []),
             "provider": "codex",
             "reasoning_efforts": efforts,
             **({"build_reasoning_effort": efforts[-1]} if efforts else {}),
@@ -120,7 +140,7 @@ def unavailable(store, model, status):
         )
 
 
-def select(config, store, workspace, plan, choice=None, tier="Balanced"):
+def select(config, store, workspace, plan, choice=None, tier="Balanced", *, task_kind="general"):
     rows = profiles(config, store, workspace)
     if plan not in ("monthly", "annual"):
         if plan != "free" or choice not in (None, "auto"):
@@ -137,9 +157,29 @@ def select(config, store, workspace, plan, choice=None, tier="Balanced"):
                 {"now": int(time.time())},
             )
         )
+
+    def rank(row):
+        # Compare qualified features within a quality tier. Preserve catalog order on ties.
+        if task_kind == "visual":
+            return (row["screenshots"],)
+        if task_kind in {"research", "repository"}:
+            return (row["max_input_tokens"], row["max_output_tokens"])
+        if task_kind in {"debug", "engineering"}:
+            return (
+                bool(row["reasoning_efforts"]),
+                row["encrypted_reasoning"],
+                row["max_output_tokens"],
+            )
+        return ()
+
+    ordered = sorted(rows.values(), key=rank, reverse=True)
+    if task_kind == "visual" and any(
+        row["screenshots"] and row["router_id"] not in blocked for row in ordered
+    ):
+        ordered = [row for row in ordered if row["screenshots"]]
     skipped = []
     for group in dict.fromkeys([tier, "Flagship", "Balanced", "Fast"]):
-        for row in rows.values():
+        for row in ordered:
             if row["tier"] != group:
                 continue
             if row["router_id"] in blocked:
@@ -147,6 +187,8 @@ def select(config, store, workspace, plan, choice=None, tier="Balanced"):
                 continue
             if skipped:
                 return {**row, "fallback_from": skipped[0]}
+            if plan != "free" and group != tier:
+                return {**row, "fallback_from": tier + " tier"}
             return row
     raise Denied("No approved model available for this workspace and plan.")
 
@@ -183,6 +225,8 @@ def payload(model, body, effort=None):
     }
     if body.get("parallel_tool_calls") and "parallel_tool_calls" in model["parameters"]:
         out["parallel_tool_calls"] = True
+    if model.get("encrypted_reasoning") and effort:
+        out["include"] = ["reasoning.encrypted_content"]
     if effort:
         if effort not in model["reasoning_efforts"]:
             raise Denied("Unsupported reasoning effort.")

@@ -260,3 +260,63 @@ def test_all_approved_models_get_distinct_portable_profiles(app):
         payload = router.payload(row, {"input": "test", "tools": FUNCTIONS})
         assert payload["model"] == row["router_id"]
         assert "reasoning" not in payload
+
+
+def test_route_extensions_are_scoped_and_manual_choice_wins(app, monkeypatch):
+    cfg = app.app.state.config
+    cfg.openrouter_extensions = {SOL: ["screenshots", "encrypted_reasoning"]}
+    router.validate(cfg)
+    store = app.app.state.store
+    assert (
+        router.select(
+            cfg, store, "space-a", "monthly", "or-" + ASTRA.replace("/", "."), task_kind="visual"
+        )["router_id"]
+        == ASTRA
+    )
+    selected = run(app, model="auto", workflow="build", task_kind="visual")
+    assert selected["model"] == "or-" + SOL.replace("/", ".")
+    assert selected["model_capabilities"]["screenshots"]
+    headers = {"Authorization": "Bearer " + selected["token"]}
+    calls = upstream(monkeypatch, b"", status=503)
+    for value in ["https://example.com/test.png", "data:image/png;base64,invalid"]:
+        image = {"type": "input_image", "image_url": value}
+        assert app.post(PATH, headers=headers, json={"input": [image]}).status_code == 403
+    assert not calls
+    png = (
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAA"
+        "AC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRZkAAAAASUVORK5CYII="
+    )
+    image = {"type": "input_image", "image_url": "data:image/png;base64," + png}
+    response = app.post(
+        PATH, headers=headers, json={"input": [{"role": "user", "content": [image]}]}
+    )
+    assert calls, response.text
+    sent = json.loads(calls[0][1]["content"])
+    assert sent["include"] == ["reasoning.encrypted_content"]
+    assert sent["input"][0]["content"][0] == image
+
+
+def test_auto_reports_unavailable_tier(app):
+    cfg = app.app.state.config
+    cfg.openrouter_approved = {SOL: ["high"]}
+    chosen = router.select(cfg, app.app.state.store, "space-a", "monthly", tier="Flagship")
+    assert chosen["fallback_from"] == "Flagship tier"
+
+
+@pytest.mark.parametrize(
+    "role", ["Builder", "Designer", "Finance", "Marketer", "Product", "Researcher"]
+)
+def test_complex_bud_work_uses_flagship(ledger, monkeypatch, role):  # noqa: F811
+    monkeypatch.setattr(ledger, "member_plan", lambda *_: "monthly")
+    cfg = Config(
+        openrouter_enabled=True, openrouter_key="secret-testing", openrouter_approved=APPROVED
+    )
+    recorder = Recorder(body={**RESPONSE, "usage": {**RESPONSE["usage"], "cost": 0.000081}})
+    model = BudModel(cfg, ledger, transport=httpx.MockTransport(recorder))
+    model.respond(
+        dict(task(), role=role, request="Review conflicting launch requirements"),
+        "Use tools.",
+        [],
+        FUNCTIONS,
+    )
+    assert json.loads(recorder.requests[0].content)["model"] == ASTRA
