@@ -72,6 +72,23 @@ def test_public_navigation_keeps_destinations_and_anchors(client, path):
             assert target.fragment in ids, target.geturl()
 
 
+@pytest.mark.parametrize(
+    ("environment", "enabled", "links"),
+    [("production", False, 0), ("production", True, 2), ("staging", False, 2)],
+)
+def test_production_sign_in_navigation_is_optional(client, environment, enabled, links):
+    config = client.app.state.config
+    config.production = True
+    config.deployment_environment = environment
+    config.waitlist_only = True
+    config.email_auth_enabled = True
+    config.public_sign_in_enabled = enabled
+
+    page = Document(client.get("/").text)
+    assert sum(tag == "a" and attrs.get("href") == "/signin" for tag, attrs in page.nodes) == links
+    assert client.get("/signin").status_code == 200
+
+
 def test_external_media_cannot_expand_script_or_connection_policy(client):
     policy = client.get("/").headers["content-security-policy"]
     assert "media-src 'self';" in policy
@@ -91,7 +108,7 @@ def test_plan_links_keep_approved_prices_and_billing_choice(client):
     assert "/plans?billing=annual" in targets
     assert "/waitlist" in targets
     assert not any(
-        target and target.startswith("/account?plan=") and target != "/account?plan=free"
+        target and target.startswith("/signup?plan=") and target != "/signup?plan=free"
         for target in targets
     )
     assert "/enterprise" in targets
@@ -236,9 +253,25 @@ def test_support_and_policy_links_are_public_and_consistent(client):
 
 
 @pytest.mark.parametrize("billing", ["monthly", "annual"])
-def test_plans_show_approved_workspace_bud_limits(client, billing):
+def test_plans_show_usage_and_workspace_bud_limits(client, billing):
     html = client.get("/plans", params={"billing": billing}).text
+    assert "<strong>Double Pro’s AI usage per seat</strong>" in html
+    assert "$2 in AI usage" not in html
     assert "1 Bud per workspace" in html
+    assert "Up to 3 Buds per workspace" in html
     assert "Up to 5 Buds per workspace" in html
-    assert "Up to 15 Buds per workspace" in html
     assert "Custom Bud capacity for your workspace" in html
+
+
+@pytest.mark.parametrize(
+    ("query", "interval"),
+    [("", "annual"), ("?billing=annual", "annual"), ("?billing=monthly", "monthly")],
+)
+def test_plans_renders_selected_interval_without_javascript(client, query, interval):
+    page = Document(client.get("/plans" + query).text)
+    selected = [
+        attrs["data-billing-choice"]
+        for _, attrs in page.nodes
+        if "data-billing-choice" in attrs and attrs.get("aria-current") == "true"
+    ]
+    assert selected == [interval]

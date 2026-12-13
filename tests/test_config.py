@@ -143,3 +143,41 @@ def test_a_short_push_webhook_secret_is_refused():
 
     with pytest.raises(ValueError, match="push webhook secret"):
         Config(push_webhook_secret="short").validate()
+
+
+def test_production_may_use_the_auth_custom_domain_for_its_own_project():
+    Config(
+        supabase_url="https://auth.aedrova.com",
+        supabase_database=True,
+        database=SUPABASE_URL,
+        db_pool_size=2,
+        db_max_overflow=1,
+    ).validate()
+
+
+def test_the_auth_custom_domain_cannot_front_another_projects_database():
+    other = SUPABASE_URL.replace("cpelagtufyocepnqcqqd", "abcdefghijklmnopqrst")
+    with pytest.raises(ValueError, match="Supabase"):
+        Config(
+            supabase_url="https://auth.aedrova.com",
+            supabase_database=True,
+            database=other,
+            db_pool_size=2,
+            db_max_overflow=1,
+        ).validate()
+
+
+def test_other_custom_domains_are_still_refused():
+    with pytest.raises(ValueError, match="hosted Supabase"):
+        Config(
+            supabase_url="https://auth.example.com",
+            supabase_database=True,
+            database=SUPABASE_URL,
+            db_pool_size=2,
+            db_max_overflow=1,
+        ).validate()
+
+
+def test_staging_cannot_use_the_production_auth_custom_domain():
+    with pytest.raises(ValueError, match="production Supabase"):
+        staging_config(supabase_url="https://auth.aedrova.com").validate()

@@ -15,6 +15,15 @@ from sqlalchemy.engine import make_url
 from aedrova_site import ai_provider
 from aedrova_site.policy import PLAN_POLICY, PLAN_TIERS, SUBSCRIPTION_POLICY
 
+# The production project answers on its own address and on its custom domain. Staging must
+# use neither, and the custom domain is only accepted for this project's database.
+PRODUCTION_SUPABASE_REF = "cpelagtufyocepnqcqqd"
+PRODUCTION_SUPABASE_CUSTOM_HOST = "auth.aedrova.com"
+PRODUCTION_SUPABASE_HOSTS = {
+    PRODUCTION_SUPABASE_REF + ".supabase.co",
+    PRODUCTION_SUPABASE_CUSTOM_HOST,
+}
+
 
 @dataclass
 class Config:
@@ -23,6 +32,8 @@ class Config:
     production: bool = False
     deployment_environment: str = "unspecified"
     waitlist_only: bool = False
+    email_auth_enabled: bool = False
+    public_sign_in_enabled: bool = False
     apple_login_enabled: bool = False
     supabase_database: bool = False
     db_pool_size: int = 5
@@ -30,7 +41,7 @@ class Config:
     db_pool_timeout: int = 5
     gateway_max_concurrency: int = 8
     provider_deadline_seconds: int = 240
-    supabase_url: str = "https://cpelagtufyocepnqcqqd.supabase.co"
+    supabase_url: str = "https://" + PRODUCTION_SUPABASE_CUSTOM_HOST
     supabase_key: str = "sb_publishable_k0ShwloMENXCGppXHEG5NA_-DAmfDgR"
     encryption_key: str = field(default="", repr=False)
     stripe_key: str = field(default="", repr=False)
@@ -230,7 +241,7 @@ class Config:
         if self.deployment_environment == "staging":
             if not self.production or not self.supabase_database:
                 raise ValueError("Staging requires HTTPS and a separate Supabase database.")
-            if urlparse(self.supabase_url).hostname == "cpelagtufyocepnqcqqd.supabase.co":
+            if urlparse(self.supabase_url).hostname in PRODUCTION_SUPABASE_HOSTS:
                 raise ValueError("Staging must not use the production Supabase project.")
             if parsed.hostname in {
                 "aedrova.com",
@@ -255,9 +266,12 @@ class Config:
                     "Configure a valid private Supabase database connection."
                 ) from None
             project_host = urlparse(self.supabase_url).hostname or ""
-            if not re.fullmatch(r"[a-z0-9]{20}\.supabase\.co", project_host):
+            if project_host == PRODUCTION_SUPABASE_CUSTOM_HOST:
+                project_ref = PRODUCTION_SUPABASE_REF
+            elif re.fullmatch(r"[a-z0-9]{20}\.supabase\.co", project_host):
+                project_ref = project_host.split(".")[0]
+            else:
                 raise ValueError("Use a valid hosted Supabase project URL.")
-            project_ref = project_host.split(".")[0]
             if (
                 database.drivername != "postgresql+psycopg"
                 or database.username != "aedrova_website." + project_ref

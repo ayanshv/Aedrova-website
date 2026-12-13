@@ -13,7 +13,8 @@
 <header class="bud-connection-header"><a class="wordmark" href="/" aria-label="Aedrova home"><img src="/static/brand.png" alt="" width="28" height="28">{% include "brand-wordmark.svg" %}</a><button class="theme-toggle" aria-label="Change color theme">◐</button></header>
 <main class="bud-connection-main">
 <section class="bud-connection-card" aria-labelledby="connection-title">
-<div class="connected-bud look-{{ look }}" role="img" aria-label="{{ bud_name }} Bud"></div>
+<p class="eyebrow">YOUR BUD’S TOOLKIT</p>
+<div class="connected-bud look-{{ look }}" data-bud-color="{{ bud_color }}" role="img" aria-label="{{ bud_name }} Bud"></div>
 <div class="connection-check" aria-label="{{ 'Account authorized' if selecting else 'Connection verified' }}">✓</div>
 <h1 id="connection-title">{{ provider }} is {{ 'authorized' if selecting else 'connected' }}</h1>
 {% if selecting %}

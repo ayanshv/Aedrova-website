@@ -8,7 +8,7 @@ import re
 import secrets
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
-from typing import Literal, cast
+from typing import Literal
 from urllib.parse import parse_qs, urlencode
 from uuid import UUID
 
@@ -23,7 +23,7 @@ from pydantic import Field
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from aedrova_site import beta_gate, discovery, promotion
+from aedrova_site import beta_gate, discovery, email_auth, promotion
 from aedrova_site.boundaries import BodyLimit, ResponseHeaders
 from aedrova_site.communications import unsubscribe
 from aedrova_site.config import Config
@@ -389,7 +389,7 @@ def create_app(config=None):
             request.headers.get("x-csrf-token", ""), session["csrf"]
         ):
             raise Denied("Refresh this page before making changes.")
-        return session["access_token"]
+        return email_auth.refresh_access(identity, store, session_token, session)
 
     from aedrova_site.dots import install as install_dots
 
@@ -421,6 +421,13 @@ def create_app(config=None):
                 "checkout_enabled": config.checkout_enabled,
                 "personal_billing_enabled": config.personal_billing_enabled,
                 "waitlist_only": config.waitlist_only,
+                "email_auth_enabled": config.email_auth_enabled,
+                "show_sign_in_link": (
+                    not config.production
+                    or config.deployment_environment == "staging"
+                    or config.public_sign_in_enabled
+                )
+                and (not config.waitlist_only or config.email_auth_enabled),
                 "apple_login_enabled": config.apple_login_enabled,
                 "plan_policy": PLAN_POLICY,
                 "public_prices": PUBLIC_PLAN_PRICES,
@@ -559,45 +566,64 @@ def create_app(config=None):
 
     @app.get("/plans")
     def plans(request: Request):
-        allowances = {
-            name: (
-                f"${cast(int, approved['allowance_microusd']) / 1_000_000:g} "
-                "included AI usage per billing period"
-            )
-            for name, approved in PLAN_POLICY.items()
-        }
+        pro = store.usage_policy["monthly"]
+        teams = store.usage_policy["annual"]
+        teams_double_usage = all(
+            pro[limit] > 0 and teams[limit] == 2 * pro[limit]
+            for limit in ("budget", "weekly_budget", "five_hour_budget", "requests")
+        )
         return page(
             request,
             "plans",
             "Your team, plus Agents",
-            allowances=allowances,
             billing_interval=(
-                "annual" if request.query_params.get("billing") == "annual" else "monthly"
+                "monthly" if request.query_params.get("billing") == "monthly" else "annual"
             ),
-            usage_policy=store.usage_policy,
-            plan_policy=PLAN_POLICY,
+            teams_double_usage=teams_double_usage,
         )
 
     @app.get("/account")
     def account(request: Request):
-        if config.waitlist_only:
+        if config.waitlist_only and not config.email_auth_enabled:
             return RedirectResponse("/waitlist", status_code=303)
+        plan = email_auth.normalize_plan(request.query_params.get("plan", ""))
+        error = {"error": "provider"} if request.query_params.get("login_error") else {}
         try:
             store.session(request.cookies.get("aedrova_session", ""))
-            authenticated = True
         except Denied:
-            authenticated = False
-        plan = request.query_params.get("plan", "")
-        plan = {"monthly": "pro_monthly", "annual": "power_annual"}.get(plan, plan)
+            return email_auth.redirect("/signin", plan, **error)
+        if error:
+            return email_auth.redirect("/signin", plan, **error)
         return page(
-            request,
-            "account",
-            "Your workspace",
-            authenticated=authenticated,
+            request, "account", "Your workspace", authenticated=True,
             selected_plan=plan if plan in PLAN_POLICY else "",
-            plan_policy=PLAN_POLICY,
-            usage_policy=store.usage_policy,
         )
+
+    def auth_page(request: Request, name: str, title: str):
+        if config.waitlist_only and not config.email_auth_enabled:
+            return RedirectResponse("/waitlist", status_code=303)
+        error = email_auth.ERRORS.get(request.query_params.get("error", ""), "")
+        notice = ""
+        if name == "signin":
+            if request.query_params.get("reset") == "1":
+                notice = "Password updated. Sign in with your new password."
+            elif request.query_params.get("recovery") == "1":
+                notice = "If the account exists, we sent a reset link."
+        return email_auth.auth_form(
+            request, config, page, name, title,
+            selected_plan=email_auth.normalize_plan(request.query_params.get("plan", "")),
+            message=error or notice, message_tone="error" if error else "info",
+        )
+
+    email_auth.install(app, config, store, identity, page)
+
+    @app.get("/signin")
+    def signin(request: Request):
+        return auth_page(request, "signin", "Sign in")
+
+    @app.get("/signup")
+    def signup(request: Request):
+        return auth_page(request, "signup", "Create your account")
 
     @app.get("/welcome")
     def welcome(request: Request):
@@ -707,7 +733,7 @@ def create_app(config=None):
         return provider_login(request, "apple")
 
     def provider_login(request: Request, provider: str):
-        if config.waitlist_only:
+        if config.waitlist_only and not config.email_auth_enabled:
             return RedirectResponse("/waitlist", status_code=303)
         store.rate_limit(
             "oauth:" + (request.client.host if request.client else "unknown"), limit=10
@@ -777,32 +803,14 @@ def create_app(config=None):
                 method="POST",
                 data={"auth_code": code, "code_verifier": session["verifier"]},
             )
-            user = identity.user(result["access_token"])
+            return_path = email_auth.destination("/account", session.get("plan", ""))
+            if session.get("dot"):
+                return_path = "/dots/authorize/" + session["dot"]
+            if session.get("bud"):
+                return_path = "/buds/authorize/" + session["bud"]
+            response = email_auth.session_response(store, identity, config, result, return_path)
         except (Denied, KeyError):
-            response = RedirectResponse("/account?login_error=1", status_code=303)
-            response.delete_cookie("aedrova_oauth", path="/auth")
-            return response
-        token = random_token()
-        store.session(
-            token,
-            {"access_token": result["access_token"], "user": user["id"], "csrf": random_token()},
-        )
-        return_path = "/account"
-        if session.get("plan"):
-            return_path += "?" + urlencode({"plan": session["plan"]})
-        if session.get("dot"):
-            return_path = "/dots/authorize/" + session["dot"]
-        if session.get("bud"):
-            return_path = "/buds/authorize/" + session["bud"]
-        response = RedirectResponse(return_path, status_code=303)
-        response.set_cookie(
-            "aedrova_session",
-            token,
-            httponly=True,
-            secure=config.production or config.origin.startswith("https://"),
-            samesite="lax",
-            max_age=3600,
-        )
+            response = email_auth.redirect("/account", session.get("plan", ""), login_error="1")
         response.delete_cookie("aedrova_oauth", path="/auth")
         return response
 

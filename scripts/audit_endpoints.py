@@ -28,6 +28,8 @@ PUBLIC = {
     "/plans",
     "/api/early-access",
     "/account",
+    "/signin",
+    "/signup",
     "/welcome",
     "/download",
     "/enterprise",
@@ -48,6 +50,15 @@ PUBLIC = {
     "/api/release",
 }
 SIGNED = {"/stripe/webhook", "/dots/github/events", "/internal/push"}
+EMAIL_AUTH = {
+    "/auth/email/sign-in",
+    "/auth/email/sign-up",
+    "/auth/email/recover",
+    "/auth/email/resend",
+    "/auth/confirmed",
+    "/auth/reset",
+    "/signup/check-email",
+}
 OAUTH = {
     "/auth/google",
     "/auth/apple",
@@ -64,6 +75,8 @@ def classification(path):
         return "public-read-or-release-gated"
     if path in SIGNED:
         return "signed-provider-webhook"
+    if path in EMAIL_AUTH:
+        return "email-auth-feature-gated-with-form-or-email-proof"
     if path in OAUTH:
         return "oauth-state-pkce-browser-proof"
     if path in {"/api/waitlist", "/api/inquiries", "/api/unsubscribe", "/beta/unlock"}:

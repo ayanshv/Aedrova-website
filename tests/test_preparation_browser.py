@@ -152,7 +152,7 @@ def test_individual_checkout_opens_before_creating_a_workspace(ui, client):  # n
     page.goto("https://aedrova.test/account")
     expect(page.locator("#personal-billing-status")).to_contain_text("your own Aedrova account")
     page.locator("#billing-plan").select_option("power_annual")
-    expect(page.locator("#order-price")).to_contain_text("$288/year per person")
+    expect(page.locator("#order-price")).to_contain_text("$288/year per seat")
     page.locator("#confirm-team-checkout").check()
     page.locator("#checkout").click()
     expect(page.locator("#preparation")).to_be_visible()
