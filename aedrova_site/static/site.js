@@ -137,6 +137,12 @@ if(demo){
 }
 // Home chapters: on a wide screen one window stays in place and shows whichever step is
 // being read. Narrow screens and no JavaScript keep each picture under its own words.
+const demoPicker=$('.model-demo');
+if(demoPicker){
+  const preview=()=>{demoPicker.querySelector('output').textContent=demoPicker.querySelector('input:checked').value;};
+  demoPicker.addEventListener('change',preview);
+  addEventListener('pageshow',preview);
+}
 const chapters=$('[data-chapters]');
 if(chapters){
   const steps=[...chapters.querySelectorAll('[data-step]')],screens=[...chapters.querySelectorAll('[data-screen]')];
