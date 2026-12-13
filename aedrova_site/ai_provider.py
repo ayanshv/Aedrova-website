@@ -62,7 +62,7 @@ def valid_azure_endpoint(endpoint):
 def leaked(config, text):
     """True when the provider key appears in text that would reach a person."""
     secret = key(config)
-    return bool(secret) and secret in text
+    return any(value and value in text for value in (secret,config.openrouter_key))
 
 
 def coding_profiles(config, provider):

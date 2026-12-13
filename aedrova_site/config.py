@@ -55,6 +55,9 @@ class Config:
     apns_team_id: str = ""
     apns_topic: str = "com.aedrova.desktop"
     fcm_service_account: str = field(default="", repr=False)
+    openrouter_enabled: bool = False
+    openrouter_key: str = field(default="", repr=False)
+    openrouter_approved: dict = field(default_factory=dict)
     openai_key: str = field(default="", repr=False)
     anthropic_key: str = field(default="", repr=False)
     dots_enabled: bool = False
@@ -177,7 +180,13 @@ class Config:
                 kwargs[name] = raw.lower() == "true"
             elif item.type is int:
                 kwargs[name] = int(raw)
-            elif name in {"plans", "models", "usage_limits", "azure_openai_deployments"}:
+            elif name in {
+                "openrouter_approved",
+                "plans",
+                "models",
+                "usage_limits",
+                "azure_openai_deployments",
+            }:
                 kwargs[name] = json.loads(raw)
             else:
                 kwargs[name] = raw
@@ -366,7 +375,10 @@ class Config:
             or urlparse(self.origin).scheme != "http"
         ):
             raise ValueError("Development AI is restricted to private loopback SQLite testing.")
-        if self.gateway_enabled:
+        from aedrova_site import openrouter
+
+        openrouter.validate(self)
+        if self.gateway_enabled and not self.openrouter_enabled:
             if not self.models:
                 raise ValueError("Managed AI requires approved models and rates.")
             for provider in self.models:
@@ -412,7 +424,7 @@ class Config:
             )
         if type(self.bud_task_max_steps) is not int or not 1 <= self.bud_task_max_steps <= 200:
             raise ValueError("Configure a bounded Bud task step limit between 1 and 200.")
-        if self.bud_tasks_enabled:
+        if self.bud_tasks_enabled and not self.openrouter_enabled:
             if "codex" not in self.models:
                 raise ValueError("Bud tasks require approved codex model rates.")
             if self.bud_model_provider == "openai" and not self.openai_key:

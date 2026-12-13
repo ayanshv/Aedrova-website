@@ -196,3 +196,16 @@ def test_free_web_research_uses_haiku_with_one_search(system):
     assert body["model"] == "claude-haiku-5-5"
     assert body["tools"][0]["max_uses"] == 1
     assert service.store.balance(dot["workspace_id"])["spent"] == 10150
+
+
+def test_routed_search_has_bounded_tool_and_citations(system):
+    service, dot, user, tool, seen = setup(system)
+    config = service.research.config
+    config.openrouter_enabled = True
+    config.openrouter_key = "router-fixture"
+    config.openrouter_approved = {"anthropic/claude-haiku-5.5": []}
+    config.openai_key = ""
+    result = service.execute("session", dot["workspace_id"], dot["id"], tool)
+    assert result["records"]["sources"][0]["url"] == "https://example.com/report"
+    assert seen[0].url == "https://openrouter.ai/api/v1/responses"
+    assert json.loads(seen[0].content)["tools"][0]["parameters"]["max_total_results"] == 3

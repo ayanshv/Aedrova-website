@@ -11,12 +11,14 @@ from fastapi import Request
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.responses import Response, StreamingResponse
 
-from aedrova_site import ai_provider
+from aedrova_site import ai_provider, openrouter
 from aedrova_site.observability import emit
 from aedrova_site.store import Denied, account_billing_key
 
 
 def cost(usage, model):
+    if model.get("router_id"):
+        return openrouter.charge(usage)
     if not isinstance(usage, dict):
         return None
     inputs = usage.get("input_tokens")
@@ -143,7 +145,9 @@ def usage_from_events(data, provider):
 
 
 async def authorize_run(request: Request, provider, config, store, identity):
-    if not config.gateway_enabled or provider not in config.models:
+    if not config.gateway_enabled or provider not in (
+        {"codex"} if config.openrouter_enabled else config.models
+    ):
         raise Denied("Managed AI is not configured yet. No provider usage was started.")
     token = request.headers.get("authorization", "").removeprefix("Bearer ") or request.headers.get(
         "x-api-key", ""
@@ -171,7 +175,20 @@ async def authorize_run(request: Request, provider, config, store, identity):
     plan = await asyncio.to_thread(
         store.member_plan, run["workspace"], user["id"], context["billing_workspace"]
     )
-    if plan == "free" and (
+    if bool(session.get("router")) != config.openrouter_enabled:
+        raise Denied("Model configuration changed. Start a fresh run.")
+    if config.openrouter_enabled:
+        rows = await asyncio.to_thread(openrouter.profiles, config, store, run["workspace"])
+        route = rows.get(session.get("model"))
+        if (
+            not route
+            or plan not in ("monthly", "annual", "free")
+            or (plan == "free" and route["router_id"] != openrouter.HAIKU)
+        ):
+            raise Denied("This model is no longer allowed. Start a fresh run.")
+        run["route"] = route
+        run["effort"] = session.get("effort")
+    elif plan == "free" and (
         provider != "claude_code" or session.get("model") != ai_provider.free_profile(config)["id"]
     ):
         raise Denied("Your plan changed. Start a new request with Aedrova Auto.")
@@ -275,11 +292,18 @@ async def inference(request: Request, provider, config, store, identity, *, comp
     if len(body.get("tools", [])) > limits["tools"]:
         raise Denied("This request exceeds your plan’s tool-definition limit.")
     selected = run.get("session_model") or config.models[provider]["id"]
-    model = ai_provider.coding_profiles(config, provider).get(selected)
+    model = run.get("route") or ai_provider.coding_profiles(config, provider).get(selected)
     if model is None:
         raise Denied("The selected model is unavailable. Start a fresh request and choose a model.")
     searching = False
-    if provider == "codex":
+    if run.get("route"):
+        if compact:
+            raise Denied("Server compaction is unavailable on stateless OpenRouter runs.")
+        key, output_key = config.openrouter_key, "max_output_tokens"
+        url, headers = openrouter.URL, openrouter.headers(config)
+        effort = run.get("effort") or model.get("build_reasoning_effort")
+        body = openrouter.payload(model, body, effort)
+    elif provider == "codex":
         key, output_key = ai_provider.key(config), "max_output_tokens"
         url = ai_provider.responses_url(config)
         headers = ai_provider.headers(config)
@@ -380,7 +404,10 @@ async def inference(request: Request, provider, config, store, identity, *, comp
         output = min(output_limit, max(1, int(body.get(output_key, default_output))))
     except (ValueError, TypeError) as exc:
         raise Denied("Invalid output limit.") from exc
-    body["model"] = ai_provider.model(config, model["id"]) if provider == "codex" else model["id"]
+    if not run.get("route"):
+        body["model"] = (
+            ai_provider.model(config, model["id"]) if provider == "codex" else model["id"]
+        )
     if compact:
         output = 128000
     else:
@@ -388,7 +415,10 @@ async def inference(request: Request, provider, config, store, identity, *, comp
     encoded = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
     input_bound = len(encoded) + 8192
     context_limit = min(model.get("max_input_tokens", 200_000), limits["input_tokens"])
-    if input_bound > context_limit:
+    if run.get("route"):
+        context_limit = min(context_limit, model["max_input_tokens"] - output)
+        model = openrouter.bounded_rates(model, input_bound)
+    elif input_bound > context_limit:
         input_bound = await counted_input(body, provider, headers, config)
     if input_bound > context_limit:
         raise Denied(
@@ -448,10 +478,14 @@ async def inference(request: Request, provider, config, store, identity, *, comp
                             model=model["id"],
                             status=upstream.status_code,
                         )
+                        if run.get("route"):
+                            await asyncio.to_thread(
+                                openrouter.unavailable, store, model, upstream.status_code
+                            )
                         failure = {
                             "error": {
                                 "message": (
-                                    f"The provider rejected {model['id']} "
+                                    f"The provider rejected {model.get('label', model['id'])} "
                                     f"(HTTP {upstream.status_code}). "
                                     "Check model access, configuration, and billing."
                                 ),
@@ -463,7 +497,7 @@ async def inference(request: Request, provider, config, store, identity, *, comp
                         else:
                             yield json.dumps(failure).encode()
                         return
-                    async for chunk in upstream.aiter_bytes():
+                    async for chunk in openrouter.checked_chunks(upstream, model, streaming):
                         result.extend(chunk)
                         if len(result) > 16 * 1024 * 1024:
                             raise Denied("Provider response exceeded the 16 MiB limit.")
@@ -477,6 +511,7 @@ async def inference(request: Request, provider, config, store, identity, *, comp
                 response = json.loads(result)
                 if not isinstance(response, dict):
                     raise ValueError("Invalid provider response.")
+                openrouter.check_identity(response, model)
                 usage = response.get("usage", {})
                 complete = not response.get("error") and (
                     provider != "codex"

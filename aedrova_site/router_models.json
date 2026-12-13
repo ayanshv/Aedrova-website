@@ -1,0 +1,1026 @@
+{
+  "openai/gpt-6.3-astra": {
+    "label": "GPT-6.3 Astra",
+    "vendor": "OpenAI",
+    "tier": "Flagship",
+    "wave": 1,
+    "description": "Complex builds and debugging",
+    "available": true,
+    "pricing": {
+      "prompt": "0.000008",
+      "completion": "0.00004",
+      "web_search": "0.01",
+      "input_cache_read": "0.0000004",
+      "input_cache_write": "0.00001",
+      "overrides": [
+        {
+          "min_prompt_tokens": 272000,
+          "prompt": "0.000016",
+          "completion": "0.00006",
+          "input_cache_read": "0.0000008",
+          "input_cache_write": "0.00002"
+        }
+      ]
+    },
+    "input_rate": 16000000,
+    "output_rate": 60000000,
+    "cache_write_rate": 20000000,
+    "max_input_tokens": 1050000,
+    "max_output_tokens": 128000,
+    "inputs": [
+      "file",
+      "image",
+      "text",
+      "audio"
+    ],
+    "parameters": [
+      "include_reasoning",
+      "max_tokens",
+      "reasoning",
+      "reasoning_effort",
+      "response_format",
+      "seed",
+      "structured_outputs",
+      "tool_choice",
+      "tools",
+      "verbosity"
+    ],
+    "high_usage": true
+  },
+  "openai/gpt-6.2-sol": {
+    "label": "GPT-6.2 Sol",
+    "vendor": "OpenAI",
+    "tier": "Balanced",
+    "wave": 1,
+    "description": "Everyday feature development",
+    "available": true,
+    "pricing": {
+      "prompt": "0.000002",
+      "completion": "0.00001",
+      "web_search": "0.01",
+      "input_cache_read": "0.0000001",
+      "input_cache_write": "0.0000025",
+      "overrides": [
+        {
+          "min_prompt_tokens": 272000,
+          "prompt": "0.000004",
+          "completion": "0.000015",
+          "input_cache_read": "0.0000002",
+          "input_cache_write": "0.000005"
+        }
+      ]
+    },
+    "input_rate": 4000000,
+    "output_rate": 15000000,
+    "cache_write_rate": 5000000,
+    "max_input_tokens": 1050000,
+    "max_output_tokens": 128000,
+    "inputs": [
+      "file",
+      "image",
+      "text"
+    ],
+    "parameters": [
+      "include_reasoning",
+      "max_completion_tokens",
+      "max_tokens",
+      "reasoning",
+      "reasoning_effort",
+      "response_format",
+      "seed",
+      "structured_outputs",
+      "tool_choice",
+      "tools",
+      "verbosity"
+    ],
+    "high_usage": false
+  },
+  "openai/gpt-6-luna": {
+    "label": "GPT-6 Luna",
+    "vendor": "OpenAI",
+    "tier": "Fast",
+    "wave": 1,
+    "description": "Small edits and background tasks",
+    "available": true,
+    "pricing": {
+      "prompt": "0.0000001",
+      "completion": "0.0000005",
+      "web_search": "0.01",
+      "input_cache_read": "0.00000001",
+      "input_cache_write": "0.000000125",
+      "overrides": [
+        {
+          "min_prompt_tokens": 272000,
+          "prompt": "0.0000002",
+          "completion": "0.00000075",
+          "input_cache_read": "0.00000002",
+          "input_cache_write": "0.00000025"
+        }
+      ]
+    },
+    "input_rate": 200000,
+    "output_rate": 750000,
+    "cache_write_rate": 250000,
+    "max_input_tokens": 1050000,
+    "max_output_tokens": 128000,
+    "inputs": [
+      "file",
+      "image",
+      "text"
+    ],
+    "parameters": [
+      "include_reasoning",
+      "max_completion_tokens",
+      "max_tokens",
+      "reasoning",
+      "reasoning_effort",
+      "response_format",
+      "seed",
+      "structured_outputs",
+      "tool_choice",
+      "tools",
+      "verbosity"
+    ],
+    "high_usage": false
+  },
+  "anthropic/claude-fable-5.2": {
+    "label": "Claude Fable 5.2",
+    "vendor": "Anthropic",
+    "tier": "Flagship",
+    "wave": 1,
+    "description": "Complex builds and debugging",
+    "available": true,
+    "pricing": {
+      "prompt": "0.000008",
+      "completion": "0.00004",
+      "web_search": "0.01",
+      "input_cache_read": "0.0000002",
+      "input_cache_write": "0.00001",
+      "input_cache_write_1h": "0.000016"
+    },
+    "input_rate": 8000000,
+    "output_rate": 40000000,
+    "cache_write_rate": 16000000,
+    "max_input_tokens": 1000000,
+    "max_output_tokens": 128000,
+    "inputs": [
+      "text",
+      "image",
+      "file"
+    ],
+    "parameters": [
+      "include_reasoning",
+      "max_completion_tokens",
+      "max_tokens",
+      "reasoning",
+      "reasoning_effort",
+      "response_format",
+      "stop",
+      "structured_outputs",
+      "tool_choice",
+      "tools",
+      "verbosity"
+    ],
+    "high_usage": true
+  },
+  "anthropic/claude-opus-5.5": {
+    "label": "Claude Opus 5.5",
+    "vendor": "Anthropic",
+    "tier": "Flagship",
+    "wave": 1,
+    "description": "Complex builds and debugging",
+    "available": true,
+    "pricing": {
+      "prompt": "0.000004",
+      "completion": "0.00002",
+      "web_search": "0.01",
+      "input_cache_read": "0.0000002",
+      "input_cache_write": "0.000005",
+      "input_cache_write_1h": "0.000008"
+    },
+    "input_rate": 4000000,
+    "output_rate": 20000000,
+    "cache_write_rate": 8000000,
+    "max_input_tokens": 1000000,
+    "max_output_tokens": 128000,
+    "inputs": [
+      "text",
+      "image",
+      "file"
+    ],
+    "parameters": [
+      "include_reasoning",
+      "max_completion_tokens",
+      "max_tokens",
+      "reasoning",
+      "reasoning_effort",
+      "response_format",
+      "stop",
+      "structured_outputs",
+      "tool_choice",
+      "tools",
+      "verbosity"
+    ],
+    "high_usage": false
+  },
+  "anthropic/claude-sonnet-5.5": {
+    "label": "Claude Sonnet 5.5",
+    "vendor": "Anthropic",
+    "tier": "Balanced",
+    "wave": 1,
+    "description": "Everyday feature development",
+    "available": true,
+    "pricing": {
+      "prompt": "0.000002",
+      "completion": "0.00001",
+      "web_search": "0.01",
+      "input_cache_read": "0.0000001",
+      "input_cache_write": "0.0000025",
+      "input_cache_write_1h": "0.000004"
+    },
+    "input_rate": 2000000,
+    "output_rate": 10000000,
+    "cache_write_rate": 4000000,
+    "max_input_tokens": 1000000,
+    "max_output_tokens": 128000,
+    "inputs": [
+      "text",
+      "image",
+      "file"
+    ],
+    "parameters": [
+      "include_reasoning",
+      "max_completion_tokens",
+      "max_tokens",
+      "reasoning",
+      "reasoning_effort",
+      "response_format",
+      "stop",
+      "structured_outputs",
+      "tool_choice",
+      "tools",
+      "verbosity"
+    ],
+    "high_usage": false
+  },
+  "anthropic/claude-haiku-5.5": {
+    "label": "Claude Haiku 5.5",
+    "vendor": "Anthropic",
+    "tier": "Fast",
+    "wave": 1,
+    "description": "Small edits and background tasks",
+    "available": true,
+    "pricing": {
+      "prompt": "0.0000001",
+      "completion": "0.0000005",
+      "web_search": "0.01",
+      "input_cache_read": "0.00000001",
+      "input_cache_write": "0.000000125",
+      "input_cache_write_1h": "0.0000002",
+      "overrides": [
+        {
+          "min_prompt_tokens": 100000,
+          "prompt": "0.0000005",
+          "completion": "0.0000025",
+          "input_cache_read": "0.00000005",
+          "input_cache_write": "0.000000625",
+          "input_cache_write_1h": "0.000001"
+        }
+      ]
+    },
+    "input_rate": 500000,
+    "output_rate": 2500000,
+    "cache_write_rate": 1000000,
+    "max_input_tokens": 1000000,
+    "max_output_tokens": 128000,
+    "inputs": [
+      "text",
+      "image",
+      "file"
+    ],
+    "parameters": [
+      "include_reasoning",
+      "max_completion_tokens",
+      "max_tokens",
+      "reasoning",
+      "reasoning_effort",
+      "response_format",
+      "stop",
+      "structured_outputs",
+      "tool_choice",
+      "tools",
+      "verbosity"
+    ],
+    "high_usage": false
+  },
+  "google/gemini-4-carbon": {
+    "label": "Gemini 4 Carbon",
+    "vendor": "Google",
+    "tier": "Flagship",
+    "wave": 1,
+    "description": "Complex builds and debugging",
+    "available": true,
+    "pricing": {
+      "prompt": "0.000004",
+      "completion": "0.00002",
+      "image": "0.000004",
+      "audio": "0.000004",
+      "input_audio_cache": "0.0000002",
+      "web_search": "0.014",
+      "internal_reasoning": "0.00002",
+      "input_cache_read": "0.0000002",
+      "input_cache_write": "0.000000375"
+    },
+    "input_rate": 4000000,
+    "output_rate": 20000000,
+    "cache_write_rate": 4000000,
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 943718,
+    "inputs": [
+      "audio",
+      "file",
+      "image",
+      "text",
+      "video"
+    ],
+    "parameters": [
+      "include_reasoning",
+      "max_tokens",
+      "reasoning",
+      "reasoning_effort",
+      "response_format",
+      "seed",
+      "stop",
+      "structured_outputs",
+      "temperature",
+      "tool_choice",
+      "tools",
+      "top_p"
+    ],
+    "high_usage": false
+  },
+  "google/gemini-4-neon": {
+    "label": "Gemini 4 Neon",
+    "vendor": "Google",
+    "tier": "Balanced",
+    "wave": 1,
+    "description": "Everyday feature development",
+    "available": true,
+    "pricing": {
+      "prompt": "0.000003",
+      "completion": "0.000015",
+      "image": "0.000003",
+      "audio": "0.000003",
+      "input_audio_cache": "0.00000015",
+      "web_search": "0.014",
+      "internal_reasoning": "0.000015",
+      "input_cache_read": "0.00000015",
+      "input_cache_write": "0.0000000833333333333333"
+    },
+    "input_rate": 3000000,
+    "output_rate": 15000000,
+    "cache_write_rate": 3000000,
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 943718,
+    "inputs": [
+      "audio",
+      "file",
+      "image",
+      "text",
+      "video"
+    ],
+    "parameters": [
+      "include_reasoning",
+      "max_tokens",
+      "reasoning",
+      "reasoning_effort",
+      "response_format",
+      "seed",
+      "stop",
+      "structured_outputs",
+      "temperature",
+      "tool_choice",
+      "tools",
+      "top_p"
+    ],
+    "high_usage": false
+  },
+  "google/gemini-4-hydrogen": {
+    "label": "Gemini 4 Hydrogen",
+    "vendor": "Google",
+    "tier": "Fast",
+    "wave": 1,
+    "description": "Small edits and background tasks",
+    "available": true,
+    "pricing": {
+      "prompt": "0.0000015",
+      "completion": "0.0000075",
+      "image": "0.0000015",
+      "audio": "0.0000015",
+      "input_audio_cache": "0.000000075",
+      "web_search": "0.014",
+      "internal_reasoning": "0.0000075",
+      "input_cache_read": "0.000000075",
+      "input_cache_write": "0.0000000833333333333333"
+    },
+    "input_rate": 1500000,
+    "output_rate": 7500000,
+    "cache_write_rate": 1500000,
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 943718,
+    "inputs": [
+      "audio",
+      "file",
+      "image",
+      "text",
+      "video"
+    ],
+    "parameters": [
+      "include_reasoning",
+      "max_tokens",
+      "reasoning",
+      "reasoning_effort",
+      "response_format",
+      "seed",
+      "stop",
+      "structured_outputs",
+      "temperature",
+      "tool_choice",
+      "tools",
+      "top_p"
+    ],
+    "high_usage": false
+  },
+  "x-ai/grok-4.7": {
+    "label": "Grok 4.7",
+    "vendor": "xAI",
+    "tier": "Flagship",
+    "wave": 1,
+    "description": "Complex builds and debugging",
+    "available": true,
+    "pricing": {
+      "prompt": "0.000002",
+      "completion": "0.000006",
+      "web_search": "0.005",
+      "input_cache_read": "0.0000005",
+      "overrides": [
+        {
+          "min_prompt_tokens": 200000,
+          "prompt": "0.000004",
+          "completion": "0.000012",
+          "input_cache_read": "0.000001"
+        }
+      ]
+    },
+    "input_rate": 4000000,
+    "output_rate": 12000000,
+    "cache_write_rate": 4000000,
+    "max_input_tokens": 500000,
+    "max_output_tokens": 450000,
+    "inputs": [
+      "text",
+      "image",
+      "file"
+    ],
+    "parameters": [
+      "include_reasoning",
+      "logprobs",
+      "max_tokens",
+      "reasoning",
+      "reasoning_effort",
+      "response_format",
+      "seed",
+      "stop",
+      "structured_outputs",
+      "temperature",
+      "tool_choice",
+      "tools",
+      "top_k",
+      "top_logprobs",
+      "top_p"
+    ],
+    "high_usage": false
+  },
+  "deepseek/deepseek-v4-pro-0813": {
+    "label": "DeepSeek V4 Pro 0813",
+    "vendor": "DeepSeek",
+    "tier": "Flagship",
+    "wave": 1,
+    "description": "Complex builds and debugging",
+    "available": true,
+    "pricing": {
+      "prompt": "0.00000055",
+      "completion": "0.000002",
+      "input_cache_read": "0.0000003"
+    },
+    "input_rate": 550000,
+    "output_rate": 2000000,
+    "cache_write_rate": 550000,
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 393216,
+    "inputs": [
+      "text"
+    ],
+    "parameters": [
+      "frequency_penalty",
+      "include_reasoning",
+      "logit_bias",
+      "logprobs",
+      "max_tokens",
+      "min_p",
+      "presence_penalty",
+      "reasoning",
+      "reasoning_effort",
+      "repetition_penalty",
+      "response_format",
+      "seed",
+      "stop",
+      "structured_outputs",
+      "temperature",
+      "tool_choice",
+      "tools",
+      "top_k",
+      "top_logprobs",
+      "top_p"
+    ],
+    "high_usage": false
+  },
+  "deepseek/deepseek-v4.1-flash-1017": {
+    "label": "DeepSeek V4.1 Flash 1017",
+    "vendor": "DeepSeek",
+    "tier": "Fast",
+    "wave": 1,
+    "description": "Small edits and background tasks",
+    "available": true,
+    "pricing": {
+      "prompt": "0.00000015",
+      "completion": "0.0000006",
+      "input_cache_read": "0.000000003",
+      "overrides": [
+        {
+          "utc_days": [
+            "saturday",
+            "sunday"
+          ],
+          "prompt": "0.00000015",
+          "completion": "0.0000006",
+          "input_cache_read": "0.000000003"
+        },
+        {
+          "utc_days": [
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday"
+          ],
+          "utc_start": 0,
+          "utc_end": 100,
+          "prompt": "0.00000015",
+          "completion": "0.0000006",
+          "input_cache_read": "0.000000003"
+        },
+        {
+          "utc_days": [
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday"
+          ],
+          "utc_start": 100,
+          "utc_end": 400,
+          "prompt": "0.0000003",
+          "completion": "0.0000012",
+          "input_cache_read": "0.000000006"
+        },
+        {
+          "utc_days": [
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday"
+          ],
+          "utc_start": 400,
+          "utc_end": 600,
+          "prompt": "0.00000015",
+          "completion": "0.0000006",
+          "input_cache_read": "0.000000003"
+        },
+        {
+          "utc_days": [
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday"
+          ],
+          "utc_start": 600,
+          "utc_end": 1000,
+          "prompt": "0.0000003",
+          "completion": "0.0000012",
+          "input_cache_read": "0.000000006"
+        },
+        {
+          "utc_days": [
+            "monday",
+            "tuesday",
+            "wednesday",
+            "thursday",
+            "friday"
+          ],
+          "utc_start": 1000,
+          "utc_end": 0,
+          "prompt": "0.00000015",
+          "completion": "0.0000006",
+          "input_cache_read": "0.000000003"
+        }
+      ]
+    },
+    "input_rate": 300000,
+    "output_rate": 1200000,
+    "cache_write_rate": 300000,
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 393216,
+    "inputs": [
+      "text",
+      "image"
+    ],
+    "parameters": [
+      "frequency_penalty",
+      "include_reasoning",
+      "logit_bias",
+      "logprobs",
+      "max_completion_tokens",
+      "max_tokens",
+      "min_p",
+      "parallel_tool_calls",
+      "presence_penalty",
+      "reasoning",
+      "reasoning_effort",
+      "repetition_penalty",
+      "response_format",
+      "seed",
+      "stop",
+      "strict_tool_schemas",
+      "structured_outputs",
+      "temperature",
+      "tool_choice",
+      "tools",
+      "top_k",
+      "top_logprobs",
+      "top_p"
+    ],
+    "high_usage": false
+  },
+  "qwen/qwen4-max": {
+    "label": "Qwen4 Max",
+    "vendor": "Qwen",
+    "tier": "Flagship",
+    "wave": 1,
+    "description": "Complex builds and debugging",
+    "available": true,
+    "pricing": {
+      "prompt": "0.000001425",
+      "completion": "0.000004275",
+      "input_cache_read": "0.00000007125",
+      "input_cache_write": "0.00000178125"
+    },
+    "input_rate": 1425000,
+    "output_rate": 4275000,
+    "cache_write_rate": 1781250,
+    "max_input_tokens": 1000000,
+    "max_output_tokens": 131072,
+    "inputs": [
+      "text",
+      "image",
+      "video"
+    ],
+    "parameters": [
+      "frequency_penalty",
+      "include_reasoning",
+      "logprobs",
+      "max_tokens",
+      "presence_penalty",
+      "reasoning",
+      "reasoning_effort",
+      "response_format",
+      "seed",
+      "stop",
+      "structured_outputs",
+      "temperature",
+      "tool_choice",
+      "tools",
+      "top_k",
+      "top_logprobs",
+      "top_p"
+    ],
+    "high_usage": false
+  },
+  "qwen/qwen3.7-plus": {
+    "label": "Qwen3.7 Plus",
+    "vendor": "Qwen",
+    "tier": "Balanced",
+    "wave": 1,
+    "description": "Everyday feature development",
+    "available": true,
+    "pricing": {
+      "prompt": "0.0000002208",
+      "completion": "0.0000008808",
+      "input_cache_read": "0.0000000448",
+      "input_cache_write": "0.0000002752",
+      "overrides": [
+        {
+          "min_prompt_tokens": 256000,
+          "prompt": "0.0000006608",
+          "completion": "0.0000026408",
+          "input_cache_read": "0.0000001328",
+          "input_cache_write": "0.0000008256"
+        }
+      ]
+    },
+    "input_rate": 660800,
+    "output_rate": 2640800,
+    "cache_write_rate": 825600,
+    "max_input_tokens": 1000000,
+    "max_output_tokens": 131072,
+    "inputs": [
+      "text",
+      "image"
+    ],
+    "parameters": [
+      "frequency_penalty",
+      "include_reasoning",
+      "logprobs",
+      "max_tokens",
+      "presence_penalty",
+      "reasoning",
+      "response_format",
+      "seed",
+      "stop",
+      "structured_outputs",
+      "temperature",
+      "tool_choice",
+      "tools",
+      "top_k",
+      "top_logprobs",
+      "top_p"
+    ],
+    "high_usage": false
+  },
+  "qwen/qwen3.8-flash": {
+    "label": "Qwen3.8 Flash",
+    "vendor": "Qwen",
+    "tier": "Fast",
+    "wave": 1,
+    "description": "Small edits and background tasks",
+    "available": true,
+    "pricing": {
+      "prompt": "0.00000015",
+      "completion": "0.00000047",
+      "input_cache_read": "0.000000016",
+      "input_cache_write": "0.0000002"
+    },
+    "input_rate": 150000,
+    "output_rate": 470000,
+    "cache_write_rate": 200000,
+    "max_input_tokens": 1000000,
+    "max_output_tokens": 131072,
+    "inputs": [
+      "text",
+      "image",
+      "video"
+    ],
+    "parameters": [
+      "frequency_penalty",
+      "include_reasoning",
+      "logprobs",
+      "max_tokens",
+      "min_p",
+      "presence_penalty",
+      "reasoning",
+      "repetition_penalty",
+      "response_format",
+      "seed",
+      "stop",
+      "structured_outputs",
+      "temperature",
+      "tool_choice",
+      "tools",
+      "top_k",
+      "top_logprobs",
+      "top_p"
+    ],
+    "high_usage": false
+  },
+  "z-ai/glm-5.4": {
+    "label": "GLM 5.4",
+    "vendor": "Z.ai",
+    "tier": "Flagship",
+    "wave": 2,
+    "description": "Complex builds and debugging",
+    "available": true,
+    "pricing": {
+      "prompt": "0.0000014",
+      "completion": "0.0000044",
+      "input_cache_read": "0.00000026"
+    },
+    "input_rate": 1400000,
+    "output_rate": 4400000,
+    "cache_write_rate": 1400000,
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 943718,
+    "inputs": [
+      "text",
+      "image",
+      "video"
+    ],
+    "parameters": [
+      "frequency_penalty",
+      "include_reasoning",
+      "logit_bias",
+      "logprobs",
+      "max_tokens",
+      "min_p",
+      "presence_penalty",
+      "reasoning",
+      "reasoning_effort",
+      "repetition_penalty",
+      "response_format",
+      "seed",
+      "stop",
+      "strict_tool_schemas",
+      "structured_outputs",
+      "temperature",
+      "tool_choice",
+      "tools",
+      "top_k",
+      "top_logprobs",
+      "top_p"
+    ],
+    "high_usage": false
+  },
+  "moonshotai/kimi-k3.1-pro": {
+    "label": "Kimi K3.1 Pro",
+    "vendor": "Moonshot AI",
+    "tier": "Flagship",
+    "wave": 2,
+    "description": "Complex builds and debugging",
+    "available": true,
+    "pricing": {
+      "prompt": "0.000000253",
+      "completion": "0.0000081",
+      "input_cache_read": "0.00000018"
+    },
+    "input_rate": 253000,
+    "output_rate": 8100000,
+    "cache_write_rate": 253000,
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 693000,
+    "inputs": [
+      "text",
+      "image",
+      "video"
+    ],
+    "parameters": [
+      "frequency_penalty",
+      "include_reasoning",
+      "logit_bias",
+      "logprobs",
+      "max_tokens",
+      "min_p",
+      "parallel_tool_calls",
+      "presence_penalty",
+      "reasoning",
+      "reasoning_effort",
+      "repetition_penalty",
+      "response_format",
+      "seed",
+      "stop",
+      "structured_outputs",
+      "temperature",
+      "tool_choice",
+      "tools",
+      "top_k",
+      "top_logprobs",
+      "top_p"
+    ],
+    "high_usage": false
+  },
+  "mistralai/mistral-large-4-0": {
+    "label": "Mistral Large 4",
+    "vendor": "Mistral",
+    "tier": "Flagship",
+    "wave": 2,
+    "description": "Complex builds and debugging",
+    "available": true,
+    "pricing": {
+      "prompt": "0.0000007",
+      "completion": "0.0000021",
+      "input_cache_read": "0.00000007"
+    },
+    "input_rate": 700000,
+    "output_rate": 2100000,
+    "cache_write_rate": 700000,
+    "max_input_tokens": 1048576,
+    "max_output_tokens": 262144,
+    "inputs": [
+      "text",
+      "image"
+    ],
+    "parameters": [
+      "frequency_penalty",
+      "include_reasoning",
+      "logprobs",
+      "max_tokens",
+      "presence_penalty",
+      "reasoning",
+      "reasoning_effort",
+      "response_format",
+      "seed",
+      "stop",
+      "structured_outputs",
+      "temperature",
+      "tool_choice",
+      "tools",
+      "top_logprobs",
+      "top_p"
+    ],
+    "high_usage": false
+  },
+  "mistralai/mistral-small-2603": {
+    "label": "Mistral Small 4",
+    "vendor": "Mistral",
+    "tier": "Fast",
+    "wave": 2,
+    "description": "Small edits and background tasks",
+    "available": true,
+    "pricing": {
+      "prompt": "0.00000015",
+      "completion": "0.0000006",
+      "input_cache_read": "0.000000015"
+    },
+    "input_rate": 150000,
+    "output_rate": 600000,
+    "cache_write_rate": 150000,
+    "max_input_tokens": 262144,
+    "max_output_tokens": 209715,
+    "inputs": [
+      "text",
+      "image"
+    ],
+    "parameters": [
+      "frequency_penalty",
+      "include_reasoning",
+      "max_tokens",
+      "presence_penalty",
+      "reasoning",
+      "reasoning_effort",
+      "response_format",
+      "seed",
+      "stop",
+      "structured_outputs",
+      "temperature",
+      "tool_choice",
+      "tools",
+      "top_p"
+    ],
+    "high_usage": false
+  },
+  "minimax/minimax-m2.5": {
+    "label": "MiniMax M2.5",
+    "vendor": "MiniMax",
+    "tier": "Balanced",
+    "wave": 2,
+    "description": "Everyday feature development",
+    "available": true,
+    "pricing": {
+      "prompt": "0.0000003",
+      "completion": "0.0000012",
+      "input_cache_read": "0.00000006"
+    },
+    "input_rate": 300000,
+    "output_rate": 1200000,
+    "cache_write_rate": 300000,
+    "max_input_tokens": 65536,
+    "max_output_tokens": 58982,
+    "inputs": [
+      "text"
+    ],
+    "parameters": [
+      "include_reasoning",
+      "logprobs",
+      "max_tokens",
+      "reasoning",
+      "response_format",
+      "structured_outputs",
+      "temperature",
+      "tool_choice",
+      "tools",
+      "top_logprobs",
+      "top_p"
+    ],
+    "high_usage": false
+  }
+}

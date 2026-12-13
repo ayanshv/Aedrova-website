@@ -1,0 +1,266 @@
+"""Reviewed model inventory, workspace policy and stateless Responses transport."""
+
+import hashlib
+import json
+import re
+import time
+from decimal import ROUND_CEILING, Decimal, InvalidOperation
+from pathlib import Path
+from uuid import UUID
+
+from sqlalchemy import text
+
+from aedrova_site import router_inventory
+from aedrova_site.store_errors import Denied
+
+URL = "https://openrouter.ai/api/v1/responses"
+INVENTORY = Path(__file__).with_name("router_models.json")
+HAIKU = "anthropic/claude-haiku-5.5"
+EFFORTS = ("low", "medium", "high", "xhigh")
+MODELS = json.loads(INVENTORY.read_text()) if INVENTORY.exists() else {}
+
+
+def validate(config):
+    if not config.openrouter_enabled:
+        return
+    if not config.openrouter_key.strip() or not config.openrouter_approved:
+        raise ValueError("OpenRouter requires a server key and an approved catalog.")
+    if not isinstance(config.openrouter_approved, dict):
+        raise ValueError("Expected an OpenRouter model-to-efforts map.")
+    for key, efforts in config.openrouter_approved.items():
+        row = MODELS.get(key)
+        if (
+            not row
+            or not row["available"]
+            or not {"tools", "structured_outputs"} <= set(row["parameters"])
+            or not isinstance(efforts, list)
+            or any(e not in EFFORTS for e in efforts)
+            or (efforts and "reasoning" not in row["parameters"])
+        ):
+            raise ValueError(f"Invalid OpenRouter approval for {key}")
+    if config.free_enabled and HAIKU not in config.openrouter_approved:
+        raise ValueError("Free access requires approved Haiku 5.5.")
+
+
+def canonical(workspace):
+    try:
+        return str(UUID(str(workspace)))
+    except ValueError:
+        return workspace
+
+
+def revision(config, store, workspace):
+    router_inventory.refresh(MODELS)
+    values = [config.openrouter_approved, restrictions(store, workspace), MODELS]
+    return hashlib.sha256(json.dumps(values, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def restrictions(store, workspace):
+    workspace = canonical(workspace)
+    with store.tx() as db:
+        value = db.scalar(
+            text("SELECT policy FROM model_policy WHERE workspace=:w"), {"w": workspace}
+        )
+    return json.loads(value) if value else {"providers": [], "models": []}
+
+
+def restrict(store, workspace, policy):
+    workspace = canonical(workspace)
+    if (
+        not set(policy["providers"]) <= {m["vendor"] for m in MODELS.values()}
+        or not set(policy["models"]) <= MODELS.keys()
+    ):
+        raise Denied("Unknown provider or model.")
+    with store.tx() as db:
+        db.execute(
+            text(
+                "INSERT INTO model_policy(workspace,policy) VALUES(:w,:p) "
+                "ON CONFLICT(workspace) DO UPDATE SET policy=excluded.policy"
+            ),
+            {"w": workspace, "p": json.dumps(policy)},
+        )
+
+
+def profiles(config, store, workspace):
+    router_inventory.refresh(MODELS)
+    policy = restrictions(store, workspace)
+    result = {}
+    for key, row in MODELS.items():
+        if (
+            key not in config.openrouter_approved
+            or not row["available"]
+            or key in policy["models"]
+            or row["vendor"] in policy["providers"]
+        ):
+            continue
+        efforts = [e for e in EFFORTS if e in config.openrouter_approved[key]]
+        short = "or-" + key.replace("/", ".")
+        result[short] = {
+            **row,
+            "id": short,
+            "router_id": key,
+            "provider": "codex",
+            "reasoning_efforts": efforts,
+            **({"build_reasoning_effort": efforts[-1]} if efforts else {}),
+        }
+    return result
+
+
+def unavailable(store, model, status):
+    """Only upstream availability errors affect subsequent Auto selections."""
+    if status not in (429, 502, 503, 504):
+        return
+    with store.tx() as db:
+        db.execute(
+            text(
+                "INSERT INTO model_outage(model,until_time) VALUES(:m,:t) "
+                "ON CONFLICT(model) DO UPDATE SET until_time=excluded.until_time"
+            ),
+            {"m": model["router_id"], "t": int(time.time()) + 60},
+        )
+
+
+def select(config, store, workspace, plan, choice=None, tier="Balanced"):
+    rows = profiles(config, store, workspace)
+    if plan not in ("monthly", "annual"):
+        if plan != "free" or choice not in (None, "auto"):
+            raise Denied("Manual model selection requires a paid seat.")
+        rows = {k: v for k, v in rows.items() if v["router_id"] == HAIKU}
+    if choice not in (None, "auto"):
+        if choice in rows:
+            return rows[choice]
+        raise Denied("Selected model unavailable. Choose another model or Aedrova Auto.")
+    with store.tx() as db:
+        blocked = set(
+            db.scalars(
+                text("SELECT model FROM model_outage WHERE until_time>:now"),
+                {"now": int(time.time())},
+            )
+        )
+    skipped = []
+    for group in dict.fromkeys([tier, "Flagship", "Balanced", "Fast"]):
+        for row in rows.values():
+            if row["tier"] != group:
+                continue
+            if row["router_id"] in blocked:
+                skipped.append(row["label"])
+                continue
+            if skipped:
+                return {**row, "fallback_from": skipped[0]}
+            return row
+    raise Denied("No approved model available for this workspace and plan.")
+
+
+def headers(config):
+    return {"Authorization": "Bearer " + config.openrouter_key, "Content-Type": "application/json"}
+
+
+def payload(model, body, effort=None):
+    # Construct the wire envelope from scratch. Never forward client routing, plugins or keys.
+    if body.get("previous_response_id") or body.get("background"):
+        raise Denied("OpenRouter requires inline stateless requests.")
+    if any(
+        tool.get("type") != "function"
+        or not isinstance(tool.get("name"), str)
+        or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", tool["name"])
+        for tool in body.get("tools", [])
+    ):
+        raise Denied("Only local function tools are qualified on this route.")
+    if not isinstance(body.get("input"), (list, str)):
+        raise Denied("Expected inline Responses input.")
+    out = {
+        k: body[k]
+        for k in (
+            "input",
+            "instructions",
+            "tools",
+            "tool_choice",
+            "stream",
+            "text",
+            "max_output_tokens",
+        )
+        if k in body
+    }
+    if body.get("parallel_tool_calls") and "parallel_tool_calls" in model["parameters"]:
+        out["parallel_tool_calls"] = True
+    if effort:
+        if effort not in model["reasoning_efforts"]:
+            raise Denied("Unsupported reasoning effort.")
+        out["reasoning"] = {"effort": effort}
+    out.update(
+        model=model["router_id"],
+        store=False,
+        provider={"require_parameters": True, "zdr": True, "data_collection": "deny"},
+    )
+    return out
+
+
+def charge(usage):
+    """Convert the provider's total USD into ledger microdollars, rounding up once."""
+    try:
+        amount = Decimal(str(usage.get("cost")))
+        if amount.is_finite() and 0 <= amount <= 1000:
+            return int((amount * 1_000_000).to_integral_value(rounding=ROUND_CEILING))
+    except (InvalidOperation, AttributeError):
+        pass
+    return None
+
+
+def bounded_rates(model, bound):
+    """Use only pricing tiers reachable within this request's conservative input bound."""
+
+    pricing = model["pricing"]
+    tiers = [
+        pricing,
+        *[t for t in pricing.get("overrides", []) if t.get("min_prompt_tokens", 0) <= bound],
+    ]
+
+    def maximum(*names):
+        return max(
+            int((Decimal(t.get(name) or "0") * 10**12).to_integral_value(rounding=ROUND_CEILING))
+            for name in names
+            for t in tiers
+        )
+
+    return {
+        **model,
+        "input_rate": maximum("prompt"),
+        "output_rate": maximum("completion"),
+        "cache_write_rate": maximum("prompt", "input_cache_write", "input_cache_write_1h"),
+    }
+
+
+def check_identity(result, model):
+    """Some events omit the model. Never accept a reported change of route."""
+    if model.get("router_id") and "model" in result and result["model"] != model["router_id"]:
+        raise Denied("Upstream model identity changed. Start a fresh request.")
+
+
+async def checked_chunks(upstream, model, streaming):
+    """Check identity before forwarding an SSE event, including across HTTP chunks."""
+    if not streaming or not model.get("router_id"):
+        async for chunk in upstream.aiter_bytes():
+            yield chunk
+        return
+    pending = bytearray()
+    seen = 0
+    async for chunk in upstream.aiter_bytes():
+        seen += len(chunk)
+        if seen > 16 * 1024 * 1024:
+            raise Denied("Provider response exceeded the 16 MiB limit.")
+        pending.extend(chunk)
+        if b"\n" not in chunk:
+            continue
+        lines = pending.split(b"\n")
+        pending = lines.pop()
+        for line in lines:
+            if line.startswith(b"data:") and line[5:].strip() not in (b"", b"[DONE]"):
+                event = json.loads(line[5:])
+                if not isinstance(event, dict):
+                    raise Denied("Invalid upstream event.")
+                check_identity(event, model)
+                if isinstance(event.get("response"), dict):
+                    check_identity(event["response"], model)
+            yield bytes(line) + b"\n"
+    if pending.strip() and pending.strip() != b"data: [DONE]":
+        raise Denied("Incomplete provider event.")

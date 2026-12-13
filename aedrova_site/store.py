@@ -21,6 +21,8 @@ from aedrova_site.store_errors import (  # noqa: F401 - Denied is re-exported he
 )
 
 SCHEMA = [
+    "CREATE TABLE IF NOT EXISTS model_outage (model TEXT PRIMARY KEY, until_time BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS model_policy (workspace TEXT PRIMARY KEY, policy TEXT NOT NULL)",
     (
         "CREATE TABLE IF NOT EXISTS credit_reversals (payment "
         "TEXT PRIMARY KEY, numerator BIGINT NOT NULL, "

@@ -9,7 +9,7 @@ from uuid import uuid4
 
 import httpx
 
-from aedrova_site import ai_provider
+from aedrova_site import ai_provider, openrouter
 from aedrova_site.gateway import cost
 from aedrova_site.observability import emit
 from aedrova_site.store import Denied, account_billing_key
@@ -81,7 +81,11 @@ class Research:
     def available(self):
         return bool(
             self.config.gateway_enabled
-            and (ai_provider.key(self.config) or self.config.anthropic_key)
+            and (
+                self.config.openrouter_enabled
+                or ai_provider.key(self.config)
+                or self.config.anthropic_key
+            )
             and not self.config.waitlist_only
         )
 
@@ -90,9 +94,13 @@ class Research:
             raise Denied("Aedrova live research needs the included AI service enabled.")
 
         context = self.identity.billing_context(session, workspace)
-        free = self.store.member_plan(workspace, user, context["billing_workspace"]) == "free"
+        plan = self.store.member_plan(workspace, user, context["billing_workspace"])
+        routed = self.config.openrouter_enabled
+        free = plan == "free" and not routed
         model = ai_provider.free_profile(self.config) if free else MODEL
-        if not free and not ai_provider.key(self.config):
+        if routed:
+            model = openrouter.select(self.config, self.store, workspace, plan, tier="Balanced")
+        elif not free and not ai_provider.key(self.config):
             raise Denied("Live research needs the OpenAI provider configured.")
         owned = None
         reservation = None
@@ -145,7 +153,34 @@ class Research:
             }
             url, headers = ai_provider.responses_url(self.config), ai_provider.headers(self.config)
             reserve = RESERVATION
-            if free:
+            if routed:
+                url, headers = openrouter.URL, openrouter.headers(self.config)
+                body = openrouter.payload(
+                    model, {k: v for k, v in body.items() if k not in ("tools", "tool_choice")}
+                )
+                body["tools"] = [
+                    {
+                        "type": "openrouter:web_search",
+                        "parameters": {
+                            "engine": "exa",
+                            "max_results": 3,
+                            "max_total_results": 3,
+                            "max_characters": 3000,
+                        },
+                    }
+                ]
+                body["max_tool_calls"] = 1
+                reserve = (
+                    math.ceil(
+                        (
+                            INPUT_LIMIT * model["cache_write_rate"]
+                            + OUTPUT_LIMIT * model["output_rate"]
+                        )
+                        / 1_000_000
+                    )
+                    + TOOL_FEE
+                )
+            elif free:
                 url = "https://api.anthropic.com/v1/messages"
                 headers = {
                     "x-api-key": self.config.anthropic_key,
@@ -200,6 +235,7 @@ class Research:
                     data.extend(chunk)
             phase = "decode"
             result = json.loads(data)
+            openrouter.check_identity(result, model)
             if free:
                 result = claude_search_result(result)
             output = result.get("output", [])
@@ -242,6 +278,9 @@ class Research:
                 if token_cost is not None
                 else None
             )
+            if routed:
+                # Includes server-tool charges, even if the result has no usable citations.
+                charge = openrouter.charge(usage)
             phase = "settle"
             self.store.settle(reservation, charge)
             reservation = None

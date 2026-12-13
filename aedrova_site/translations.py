@@ -15,7 +15,7 @@ import httpx
 from fastapi import Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from aedrova_site import ai_provider
+from aedrova_site import ai_provider, openrouter
 from aedrova_site.bud_tasks import anthropic
 from aedrova_site.gateway import cost as model_cost
 from aedrova_site.research import MODEL
@@ -139,17 +139,22 @@ class Translations:
             raise Denied("Translate a smaller batch.")
 
         context = self.identity.billing_context(session, workspace)
-        free = self.store.member_plan(workspace, user, context["billing_workspace"]) == "free"
+        plan = self.store.member_plan(workspace, user, context["billing_workspace"])
+        routed = self.config.openrouter_enabled
+        free = plan == "free" and not routed
         if (
             not self.config.gateway_enabled
-            or (not free and not ai_provider.key(self.config))
+            or (not routed and not free and not ai_provider.key(self.config))
             or self.config.waitlist_only
         ):
             raise Denied(
                 "Translation requires the included AI service. Originals remain available."
             )
         model = ai_provider.free_profile(self.config) if free else MODEL
-        if free:
+        if routed:
+            model = openrouter.select(self.config, self.store, workspace, plan, tier="Fast")
+            url, headers = openrouter.URL, openrouter.headers(self.config)
+        elif free:
             url = "https://api.anthropic.com/v1/messages"
             headers = {
                 "x-api-key": self.config.anthropic_key,
@@ -219,10 +224,17 @@ class Translations:
                     },
                     "service_tier": "standard_only",
                 }
+            if routed:
+                body = openrouter.payload(model, body)
             input_limit = len(json.dumps(body).encode()) + 2048
             amount = math.ceil(
                 (
-                    input_limit * (model["cache_long_write_rate"] if free else model["input_rate"])
+                    input_limit
+                    * (
+                        model["cache_long_write_rate"]
+                        if free
+                        else model.get("cache_write_rate", model["input_rate"])
+                    )
                     + output_limit * model["output_rate"]
                 )
                 / 1000000
@@ -258,6 +270,7 @@ class Translations:
                         raise ValueError("Translation exceeded response bounds")
                     chunks.extend(chunk)
             data = json.loads(chunks)
+            openrouter.check_identity(data, model)
             if free:
                 data = anthropic.normalise(data)
             usage = data.get("usage", {})

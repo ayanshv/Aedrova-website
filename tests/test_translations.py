@@ -249,3 +249,15 @@ def test_free_translation_uses_haiku(system):  # noqa: F811
     assert service.translate("token", workspace, user, "hi", ["Hello"])["texts"] == ["नमस्ते"]
     assert seen[0].url.host == "api.anthropic.com"
     assert json.loads(seen[0].content)["model"] == "claude-haiku-5-5"
+
+
+def test_routed_translation_uses_only_router(system):  # noqa: F811
+    service, workspace, user, seen = translator(system)
+    service.config.openrouter_enabled = True
+    service.config.openrouter_key = "router-fixture"
+    service.config.openrouter_approved = {"anthropic/claude-haiku-5.5": []}
+    service.config.openai_key = ""
+    assert service.translate("session", workspace, user, "hi", ["Hello"])["texts"] == ["नमस्ते"]
+    assert seen[0].url == "https://openrouter.ai/api/v1/responses"
+    assert json.loads(seen[0].content)["text"]["format"]["strict"]
+    service.close()

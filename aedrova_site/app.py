@@ -23,7 +23,7 @@ from pydantic import Field
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from aedrova_site import ai_provider, beta_gate, discovery, email_auth, promotion
+from aedrova_site import ai_provider, beta_gate, discovery, email_auth, openrouter, promotion
 from aedrova_site.boundaries import BodyLimit, ResponseHeaders
 from aedrova_site.communications import unsubscribe
 from aedrova_site.config import Config
@@ -83,7 +83,13 @@ class SubscriptionCheckoutBody(CheckoutBody):
     workspace: str = Field(default="", max_length=100)
 
 
+class ModelPolicy(BaseModel):
+    providers: list[str] = Field(max_length=100)
+    models: list[str] = Field(max_length=500)
+
+
 class RunBody(BaseModel):
+    effort: str | None = Field(default=None, max_length=12)
     workspace: str = Field(min_length=1, max_length=100)
     provider: str
     request_id: str = Field(min_length=16, max_length=100)
@@ -918,9 +924,19 @@ def create_app(config=None):
             return {
                 **capacity,
                 **context,
+                **(
+                    {
+                        "router": True,
+                        "model_revision": openrouter.revision(config, store, workspace),
+                    }
+                    if config.openrouter_enabled
+                    else {}
+                ),
                 "coding_providers": [
                     {"provider": provider, "model": model["id"]}
-                    for provider, model in config.models.items()
+                    for provider, model in (
+                        {"codex": {"id": "auto"}} if config.openrouter_enabled else config.models
+                    ).items()
                     if config.managed_ai_for(workspace)
                     and config.managed_ai_for(context["billing_workspace"])
                 ],
@@ -1398,6 +1414,26 @@ def create_app(config=None):
         leases.revoke(body.meeting)
         return {"ok": True}
 
+    @app.get("/api/ai/restrictions/{workspace}")
+    def read_restrictions(request: Request, workspace: str):
+        identity.require(auth(request), workspace, billing=True)
+        return {
+            **openrouter.restrictions(store, workspace),
+            "catalog": [
+                {"vendor": m["vendor"], "label": m["label"], "router_id": key}
+                for key, m in openrouter.MODELS.items()
+                if key in config.openrouter_approved
+            ],
+        }
+
+    @app.put("/api/ai/restrictions/{workspace}")
+    def update_restrictions(request: Request, workspace: str, body: ModelPolicy):
+        identity.require(auth(request, change=True), workspace, billing=True)
+        if not config.openrouter_enabled:
+            raise Denied("Model restrictions require OpenRouter.")
+        openrouter.restrict(store, workspace, body.model_dump())
+        return openrouter.restrictions(store, workspace)
+
     @app.get("/api/ai/models/{workspace}")
     def coding_models(request: Request, workspace: str):
         token = auth(request)
@@ -1410,6 +1446,8 @@ def create_app(config=None):
         plan = store.member_plan(workspace, user["id"], context["billing_workspace"])
         if plan not in ("monthly", "annual"):
             return {"items": [], "auto_only": True}
+        if config.openrouter_enabled:
+            return {"items": list(openrouter.profiles(config, store, workspace).values())}
         return {
             "items": [
                 {
@@ -1440,7 +1478,25 @@ def create_app(config=None):
         if body.model not in (None, "auto") and plan not in ("monthly", "annual"):
             raise Denied("Model selection is available on paid plans. Choose Aedrova Auto.")
         provider = body.provider
-        if plan == "free":
+        if config.openrouter_enabled:
+            if provider != "codex" and body.model not in (None, "auto"):
+                raise Denied("Select a model from the current catalog.")
+            provider = "codex"
+            tier = (
+                "Flagship"
+                if body.workflow == "build" or body.task_kind == "research"
+                else "Balanced"
+            )
+            model = openrouter.select(config, store, body.workspace, plan, body.model, tier)
+            emit(
+                "ai_route",
+                model=model["id"],
+                provider="openrouter",
+                fallback_from=model.get("fallback_from"),
+                automatic=body.model in (None, "auto"),
+                tier=model["tier"],
+            )
+        elif plan == "free":
             provider, model = "claude_code", ai_provider.free_profile(config)
         else:
             default = config.models.get(provider)
@@ -1459,6 +1515,14 @@ def create_app(config=None):
                 raise Denied(
                     "The selected model is unavailable for this workspace. Choose another model."
                 )
+        if body.effort is not None:
+            if (
+                not config.openrouter_enabled
+                or body.model in (None, "auto")
+                or body.effort not in model.get("reasoning_efforts", ())
+            ):
+                raise Denied("This model does not support the requested reasoning level.")
+            model = {**model, "build_reasoning_effort": body.effort}
         run = store.create_run(
             user["id"],
             body.workspace,
@@ -1474,6 +1538,8 @@ def create_app(config=None):
                 "workflow": body.workflow,
                 "model": model["id"],
                 "task_kind": body.task_kind,
+                "effort": body.effort,
+                "router": config.openrouter_enabled,
             },
             lifetime=7200,
         )
@@ -1492,6 +1558,13 @@ def create_app(config=None):
             "provider": provider,
             "model_capabilities": {
                 **capabilities,
+                **({"fallback_from": model["fallback_from"]} if model.get("fallback_from") else {}),
+                **(
+                    {"label": model["label"], "vendor": model["vendor"]}
+                    if config.openrouter_enabled
+                    else {}
+                ),
+                "router": config.openrouter_enabled,
                 "quality_reply": body.task_kind == "research",
                 "auto_only": plan == "free",
             },
