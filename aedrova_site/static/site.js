@@ -139,7 +139,11 @@ if(demo){
 // being read. Narrow screens and no JavaScript keep each picture under its own words.
 const demoPicker=$('.model-demo');
 if(demoPicker){
-  const preview=()=>{demoPicker.querySelector('output').textContent=demoPicker.querySelector('input:checked').value;};
+  const preview=()=>{
+    const input=demoPicker.querySelector('input:checked');
+    demoPicker.querySelector('output').textContent=input.value;
+    demoPicker.querySelector('.model-message img').src=input.closest('label').querySelector('img').getAttribute('src');
+  };
   demoPicker.addEventListener('change',preview);
   addEventListener('pageshow',preview);
 }

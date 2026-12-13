@@ -603,7 +603,9 @@ def test_the_headline_carries_real_tool_icons_and_says_what_is_planned(site):
     page = html(site)
 
     names = re.search(r'<h1 id="hero-heading" data-tools="([a-z,]+)"', page)[1].split(",")
-    assert len(names) == len(set(names)) == 16
+    assert len(names) == len(set(names)) == 26
+    marks = "openai anthropic gemini grok qwen zai deepseek moonshot mistral minimax"
+    assert set(marks.split()) <= set(names)
     for name in names:
         tile = site.get(f"/static/tools/{name}.svg")
         assert tile.status_code == 200 and "<script" not in tile.text, name
@@ -1284,6 +1286,8 @@ def test_model_demo_keeps_the_request_and_changes_the_model(browser, site, width
         )
         demo = page.locator(".model-demo")
         demo.locator("p").filter(has_text="invite step").wait_for(state="visible", timeout=4000)
+        assert "18 more" in demo.locator(".more-models").inner_text()
+        assert demo.locator(".model-message img").get_attribute("src") == "/static/brand.png"
         prompt = demo.locator("p").inner_text()
         assert "invite step" in prompt
         for name in ("GPT-6.2 Sol", "Claude Opus 5.5", "Gemini 4 Carbon", "Aedrova Auto"):

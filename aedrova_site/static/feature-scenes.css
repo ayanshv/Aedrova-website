@@ -707,7 +707,9 @@
 .model-demo label:hover, .model-demo label:has(:checked) { background:var(--panel-2); }
 .model-demo label:has(:focus-visible) { outline:2px solid var(--text); }
 .model-demo input { order:4; margin:0; width:16px; height:16px; flex:none; accent-color:#246bfd; }
-.model-demo i { width:20px; text-align:center; font-style:normal; }
+.model-demo .more-models { display:block; max-width:480px; margin:4px auto 0; padding:3px 10px; font-size:14px; color:var(--ink-2); }
+.model-demo .more-models:hover { text-decoration:underline; }
+.model-message img { margin-right:-6px; }
 .model-demo small { margin-left:auto; color:var(--ink-2); font-size:14px; }
 .model-demo strong { font-weight:550; font-size:16px; }
 .model-message { max-width:480px; margin:18px auto 0; padding:16px; border:1px solid var(--rule); border-radius:16px; }

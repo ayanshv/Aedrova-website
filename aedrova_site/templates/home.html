@@ -7,7 +7,7 @@
     <video class="film-video" poster="/static/overhead-pedestrians.jpg" muted loop playsinline preload="none" data-src="/static/overhead-pedestrians.mp4"></video>
   </div>
   <div class="hero-copy">
-    <h1 id="hero-heading" data-tools="slack,claude,stripe,github,instagram,notion,googlecalendar,supabase,posthog,figma,tiktok,googledrive,codex,googleanalytics,vercel,buffer">
+    <h1 id="hero-heading" data-tools="slack,claude,stripe,openai,github,gemini,instagram,deepseek,notion,anthropic,googlecalendar,grok,supabase,qwen,posthog,zai,figma,moonshot,tiktok,mistral,googledrive,minimax,codex,googleanalytics,vercel,buffer">
       <span class="hero-line">Your team <span class="tool-slot" aria-hidden="true"><img class="first" src="/static/tools/slack.svg" alt="" width="80" height="80"></span> working</span>
       <span class="hero-line"><span class="tool-slot" aria-hidden="true"><img class="first" src="/static/tools/claude.svg" alt="" width="80" height="80"></span> as one <span class="tool-slot" aria-hidden="true"><img class="first" src="/static/tools/stripe.svg" alt="" width="80" height="80"></span></span>
     </h1>
@@ -46,7 +46,7 @@
         <div class="step" data-step="1" id="model-choice">
           <h3>Switch models. Keep the project context.</h3>
           <p>Preview 21 models from 10 providers, including OpenAI, Anthropic, Google, xAI and DeepSeek.</p>
-          <p>Choose a model beside Send or let Aedrova Auto pick one for the task.</p>
+          <p>Choose the main agent’s model beside Send or let Aedrova Auto decide. Each Bud runs independently with its own model settings.</p>
           <a class="story-link" href="/product#model-choice">Explore all 21 models</a>
         </div>
         <div class="step" data-step="2" id="build-evidence">
@@ -80,18 +80,19 @@
         <figure class="screen" data-screen="1">
           <div class="device model-demo">
             <fieldset>
-              <legend>Choose a model</legend>
+              <legend>Choose the main agent’s model</legend>
               {% for mark, name, vendor in [('', 'Aedrova Auto', 'Default'), ('openai','GPT-6.2 Sol','OpenAI'), ('claude','Claude Opus 5.5','Anthropic'), ('gemini','Gemini 4 Carbon','Google')] %}
               <label>
                 <input type="radio" name="model-preview" value="{{ name }}"{% if loop.first %} checked{% endif %}>
-                {% if mark %}<img src="/static/models/{{ mark }}.svg" width="20" height="20" alt="">{% else %}<i aria-hidden="true">✦</i>{% endif %}
+                {% if mark %}<img src="/static/models/{{ mark }}.svg" width="20" height="20" alt="">{% else %}<img src="/static/brand.png" width="20" height="20" alt="">{% endif %}
                 <strong>{{ name }}</strong><small>{{ vendor }}</small>
               </label>
               {% endfor %}
             </fieldset>
+            <a class="more-models" href="/product#model-choice">And 18 more models <span aria-hidden="true">›</span></a>
             <div class="model-message">
               <p><b>@Aedrova</b> make the invite step optional</p>
-              <div><output aria-live="polite">Aedrova Auto</output> <span aria-hidden="true">↑</span></div>
+              <div><img src="/static/brand.png" width="16" height="16" alt=""><output aria-live="polite">Aedrova Auto</output> <span aria-hidden="true">↑</span></div>
             </div>
           </div>
           <figcaption>Interactive preview · Change the model above to see it beside Send. No request is sent.</figcaption>
