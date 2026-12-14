@@ -809,7 +809,6 @@ input[type=checkbox]:disabled{opacity:.5;cursor:default}
 .best-list dd{margin:0}
 .best-list strong{display:block;font-size:19px;font-weight:600;margin-bottom:4px}
 .best-list span{font-size:13px;color:var(--muted)}
-.models-pair{display:grid;grid-template-columns:1fr 1fr;gap:48px}
 .rank-list{list-style:none;counter-reset:rank;padding:0;margin:0}
 .rank-list li{counter-increment:rank;display:flex;align-items:center;gap:14px;padding:11px 0;border-bottom:1px solid var(--edge);font-size:14px}
 .rank-list li::before{content:counter(rank);width:18px;color:var(--muted);font-size:12px}
@@ -828,7 +827,6 @@ input[type=checkbox]:disabled{opacity:.5;cursor:default}
 .report-list p{font-size:14px;line-height:1.7;margin:0;max-width:70ch}
 @media(max-width:760px){
   .models-page{margin-top:30px}
-  .models-pair{grid-template-columns:1fr;gap:0}
   .bars li{grid-template-columns:1fr 60px;gap:6px 12px}
   .bars .bar{grid-column:1/-1;grid-row:2}
   .compare-form{grid-template-columns:1fr}

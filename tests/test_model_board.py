@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from test_discovery import public_client  # noqa: F401
 
@@ -63,10 +65,6 @@ DATA = {
         {"model": "acme/fast", "benchmark": "code", "value": 40.0, "source_url": "https://c"},
         {"model": "other/mid", "benchmark": "think", "value": 90.0, "source_url": "https://d"},
     ],
-    "speed": [
-        {"model": "acme/fast", "output_tokens_per_second": 300.0, "source_url": "https://e"},
-        {"model": "acme/big", "output_tokens_per_second": 60.0, "source_url": "https://f"},
-    ],
     "reports": [
         {"date": "2026-12-13", "title": "December snapshot", "summary": "First release."},
         {"date": "2026-12-20", "title": "Later update", "summary": "Newer."},
@@ -96,10 +94,10 @@ def test_blended_price_is_three_parts_input_to_one_part_output_per_million_token
     assert rows["acme/big"]["output_price"] == pytest.approx(25.0)
 
 
-def test_cheapest_and_fastest_lists_are_sorted_and_only_use_real_data():
+def test_cheapest_list_is_sorted_by_blended_price():
     result = board()
     assert [r["id"] for r in result["affordable"]] == ["acme/fast", "other/mid", "acme/big"]
-    assert [r["id"] for r in result["fastest"]] == ["acme/fast", "acme/big"]
+    assert "fastest" not in result
 
 
 def test_default_benchmark_is_the_one_with_the_most_scores_and_ranks_best_first():
@@ -212,7 +210,9 @@ def test_shipped_benchmark_file_is_sourced_and_matches_the_catalog():
         assert score["benchmark"] in ids
         assert score["source_url"].startswith("https://")
         assert "llmleaderboard.com" not in score["source_url"]
-    for row in data["speed"] + data["open_weights"]:
+    assert "speed" not in data
+    assert "artificialanalysis" not in json.dumps(data)
+    for row in data["open_weights"]:
         assert row["source_url"].startswith("https://")
     assert set(data["overall"]["benchmarks"]) <= ids
 
@@ -229,11 +229,11 @@ def test_models_page_is_public_listed_and_works_without_scripts(public_client): 
         "Ranking",
         "Best model for each task",
         "Most affordable",
-        "Fastest",
         "Compare two models",
         "Latest reports",
     ):
         assert heading in text
+    assert "Fastest" not in text and "tok/s" not in text
     assert "<svg" in text and "style=" not in text
     assert "index, follow" in text
     assert "<loc>https://aedrova.com/models</loc>" in public_client.get("/sitemap.xml").text
