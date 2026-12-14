@@ -320,3 +320,20 @@ def test_complex_bud_work_uses_flagship(ledger, monkeypatch, role):  # noqa: F81
         FUNCTIONS,
     )
     assert json.loads(recorder.requests[0].content)["model"] == ASTRA
+
+
+def test_auto_builds_never_default_to_extra_high(app):
+    cfg = app.app.state.config
+    cfg.openrouter_approved = {
+        SOL: ["low", "medium", "high", "xhigh"],
+        ASTRA: ["low", "medium"],
+        router.HAIKU: ["xhigh"],
+        GOOGLE: [],
+    }
+    profiles = router.profiles(cfg, app.app.state.store, "space-a")
+    models = {r["router_id"]: r for r in profiles.values()}
+    assert models[SOL]["build_reasoning_effort"] == "high"
+    assert models[SOL]["reasoning_efforts"] == ["low", "medium", "high", "xhigh"]
+    assert models[ASTRA]["build_reasoning_effort"] == "medium"
+    assert models[router.HAIKU]["build_reasoning_effort"] == "xhigh"
+    assert "build_reasoning_effort" not in models[GOOGLE]
