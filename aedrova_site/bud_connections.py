@@ -19,6 +19,7 @@ from aedrova_site.bud_providers import (
     descriptor,
     fits,
     is_browser,
+    is_google,
     mcp_setup,
     validate_resource,
 )
@@ -180,6 +181,10 @@ class BudConnections:
         ]
 
     def shows_in_catalog(self, provider):
+        if provider == "google":
+            return False
+        if is_google(provider):
+            return self.dots.config.google_docs_enabled
         if provider == "buffer":
             return self.dots.config.social_publishing_enabled
         return not (self.dots.config.buffer_primary_social and provider in DIRECT_SOCIAL)

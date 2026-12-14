@@ -225,7 +225,10 @@ def install(app, config, store, identity, auth):
     @app.get("/api/buds/features")
     def features(request: Request):
         identity.user(auth(request))
-        return {"tasks": bool(config.bud_tasks_enabled)}
+        return {
+            "tasks": bool(config.bud_tasks_enabled),
+            "google_docs": bool(config.google_docs_enabled),
+        }
 
     @app.post("/api/buds/tasks")
     def assign(request: Request, body: TaskBody):

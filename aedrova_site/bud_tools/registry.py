@@ -25,7 +25,15 @@ from dataclasses import dataclass, field, replace
 
 import httpx
 
-from aedrova_site.bud_providers import CATALOG, META, fits, is_browser, mcp_setup
+from aedrova_site.bud_providers import (
+    CATALOG,
+    META,
+    connection_provider,
+    fits,
+    is_browser,
+    is_google,
+    mcp_setup,
+)
 from aedrova_site.bud_roles import role_for
 from aedrova_site.store import Denied
 
@@ -95,7 +103,10 @@ def scopes(row):
 
 
 def offered(tool, config):
-    """False for a write tool whose provider's write access is switched off."""
+    """False for a write tool whose provider's write access is switched off, and for every
+    Google tool while the Google flag is off. Google writes need only that main flag."""
+    if is_google(tool.provider):
+        return bool(getattr(config, "google_docs_enabled", False))
     flag = WRITE_FLAGS.get(tool.provider)
     return not (tool.effect == "write" and flag and not getattr(config, flag, False))
 
@@ -338,7 +349,7 @@ def toolset(connections, dot, user, *, session=None, run_token=None, live=True):
                 }
             )
             continue
-        candidates = [r for r in rows if r["provider"] == tool.provider]
+        candidates = [r for r in rows if r["provider"] == connection_provider(tool.provider)]
         if not candidates:
             result.blocked.append(
                 {

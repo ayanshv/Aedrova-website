@@ -281,7 +281,10 @@ def test_disabled_flag_hides_endpoints(env):
     e = env
     task = assign(e).json()["task"]
     e.app.state.config.bud_tasks_enabled = False
-    assert call(e, "GET", "/api/buds/features", e.owner).json() == {"tasks": False}
+    assert call(e, "GET", "/api/buds/features", e.owner).json() == {
+        "tasks": False,
+        "google_docs": False,
+    }
     assert e.client.get("/api/buds/features").status_code == 403
     missing = e.client.get("/api/does-not-exist")
     requests = [
@@ -321,7 +324,10 @@ def test_disabled_flag_hides_endpoints(env):
         assert (result.status_code, result.json()) == (404, missing.json()), (path, result.text)
     assert e.tasks.get(task["id"])["state"] == "assigned"
     e.app.state.config.bud_tasks_enabled = True
-    assert call(e, "GET", "/api/buds/features", e.owner).json() == {"tasks": True}
+    assert call(e, "GET", "/api/buds/features", e.owner).json() == {
+        "tasks": True,
+        "google_docs": False,
+    }
 
 
 def test_activity_post_only_build_kinds(env):

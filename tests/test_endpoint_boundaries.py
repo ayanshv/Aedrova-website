@@ -126,4 +126,4 @@ def test_disabled_bud_task_routes_look_missing_but_still_need_sign_in(app):
         assert (hidden.status_code, hidden.json()) == (404, missing.json())
         require_headers(hidden)
         features = client.get("/api/buds/features", headers=headers)
-        assert features.json() == {"tasks": False}
+        assert features.json() == {"tasks": False, "google_docs": False}
