@@ -26,7 +26,7 @@ class Env:
     pass
 
 
-def build(tmp_path, *, enabled=True):
+def build(tmp_path, *, enabled=True, left=3000):
     app = create_app(
         Config(
             database=f"sqlite:///{tmp_path / 'picker.db'}",
@@ -35,6 +35,8 @@ def build(tmp_path, *, enabled=True):
             google_docs_enabled=enabled,
             google_picker_api_key="picker-key",
             google_picker_app_id="1234567",
+            google_bud_client_id="client.apps.googleusercontent.com",
+            google_bud_client_secret="client-secret",
         )
     )
     env = Env()
@@ -76,7 +78,7 @@ def build(tmp_path, *, enabled=True):
             "kind": "oauth",
             "access": "google-access",
             "refresh": "google-refresh",
-            "token_expires": int(time.time()) + 3000,
+            "token_expires": int(time.time()) + left,
         }
     )
     connections.workspace.upsert(
@@ -319,3 +321,41 @@ def test_every_route_is_404_while_the_flag_is_off(tmp_path):
         ]:
             r = client.post(path, json={"workspace": ws, **body}, headers=HEADERS)
             assert r.status_code == 404, path
+
+
+def refreshing(env):
+    seen = []
+
+    def reply(request):
+        seen.append(request)
+        return httpx.Response(
+            200,
+            json={"access_token": "google-fresh", "token_type": "Bearer", "expires_in": 3599},
+        )
+
+    env.app.state.dots.connections.oauth.client = httpx.Client(transport=httpx.MockTransport(reply))
+    return seen
+
+
+def test_token_with_90_seconds_left_is_refreshed_and_reports_real_lifetime(tmp_path):
+    env = build(tmp_path, left=90)
+    seen = refreshing(env)
+    with TestClient(env.app) as client:
+        r = client.post(
+            "/api/buds/google/picker/token", json={"workspace": env.workspace}, headers=HEADERS
+        )
+    assert r.status_code == 200 and len(seen) == 1
+    data = r.json()
+    assert data["token"] == "google-fresh" and 3500 < data["expires_in"] <= 3599
+    assert "refresh" not in r.text and "google-refresh" not in r.text
+
+
+def test_token_with_50_minutes_left_is_not_refreshed(tmp_path):
+    env = build(tmp_path, left=3000)
+    seen = refreshing(env)
+    with TestClient(env.app) as client:
+        r = client.post(
+            "/api/buds/google/picker/token", json={"workspace": env.workspace}, headers=HEADERS
+        )
+    assert seen == []
+    assert r.json()["token"] == "google-access" and 2990 <= r.json()["expires_in"] <= 3000

@@ -25,8 +25,8 @@ APPS = {
     "application/vnd.google-apps.spreadsheet": "sheets",
 }
 FOLDER_NAME = "Aedrova"
-# The access token is not decrypted here, so only the least it is certain to last is promised.
-TOKEN_SECONDS = 60
+# The Picker holds the token while a person browses Drive, so it must outlast that.
+MIN_TOKEN_SECONDS = 600
 PICKER_CSP = (
     "default-src 'self'; script-src 'self' https://apis.google.com; style-src 'self'; "
     "img-src 'self' data:; font-src 'self'; media-src 'self'; connect-src 'self'; "
@@ -121,10 +121,10 @@ def install(app, connections, auth):
         session = auth(request, change=True)
         enabled()
         _, _, row = picker_access(session, body.workspace)
-        _, access, _ = connections.access(row)
+        access, left = connections.long_lived_access(row, MIN_TOKEN_SECONDS)
         return {
             "token": access,
-            "expires_in": TOKEN_SECONDS,
+            "expires_in": left,
             "api_key": config.google_picker_api_key,
             "app_id": config.google_picker_app_id,
             "owner_name": row["resource"],
