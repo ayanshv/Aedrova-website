@@ -254,6 +254,7 @@ def test_models_page_is_described_for_search_engines(public_client):  # noqa: F8
     assert dataset["dateModified"] == model_board.load()["updated"]
     assert dataset["isAccessibleForFree"] is True
     assert "Claude" in " ".join(dataset["keywords"])
+    assert dataset["license"] == "https://creativecommons.org/licenses/by/4.0/"
 
 
 def test_models_page_invites_readers_to_try_the_models(public_client):  # noqa: F811

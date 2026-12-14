@@ -178,6 +178,7 @@ def model_dataset(title, description):
         "url": CANONICAL + "/models",
         "dateModified": data["updated"],
         "isAccessibleForFree": True,
+        "license": "https://creativecommons.org/licenses/by/4.0/",
         "creator": {"@type": "Organization", "name": "Aedrova", "url": CANONICAL},
         "keywords": ["AI model leaderboard", "LLM comparison", "AI benchmarks", *labels],
         "variableMeasured": [b["name"] for b in data["benchmarks"]]
