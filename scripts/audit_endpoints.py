@@ -23,6 +23,7 @@ PUBLIC = {
     "/sitemap.xml",
     "/llms.txt",
     "/alternatives/slack-and-teams",
+    "/models",
     "/waitlist",
     "/onboarding",
     "/plans",
