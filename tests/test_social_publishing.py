@@ -599,3 +599,47 @@ def test_removing_a_bud_keeps_other_workspaces_channel_choices(social):
         db.execute(text("INSERT INTO workspace_connection_migrations VALUES('bud_connections',1)"))
     dots.remove("session", dot["workspace_id"], dot["id"], 1)
     assert channels() == {connection, theirs}
+
+
+def test_social_refuses_a_bud_whose_role_does_not_fit_buffer(social):
+    service, dot, _, _, seen, _ = social
+    dot["role"] = "Finance · Books"
+    before = len(seen)
+    assert service.channels("session", dot["workspace_id"], dot["id"])["channels"] == []
+    with pytest.raises(Denied, match="Buffer is not for this Bud"):
+        select(social)
+    assert len(seen) == before
+
+
+def test_social_refuses_a_bud_that_switched_buffer_off(social):
+    service, dot, user, _, seen, _ = social
+    service.connections.switch("session", dot["workspace_id"], dot["id"], "buffer", True)
+    before = len(seen)
+    assert service.channels("session", dot["workspace_id"], dot["id"])["channels"] == []
+    with pytest.raises(Denied, match="switched off for this Bud"):
+        select(social)
+    assert len(seen) == before
+
+
+def test_social_refuses_workspace_guests(social):
+    from aedrova_site.workspace_connections import GUEST
+
+    service, dot, user, _, _, _ = social
+    service.dots.identity.require.return_value = {"id": user, "workspace_role": "guest"}
+    with pytest.raises(Denied, match=GUEST):
+        service.channels("session", dot["workspace_id"], dot["id"])
+    with pytest.raises(Denied, match=GUEST):
+        select(social)
+
+
+def test_a_bud_that_lost_buffer_cannot_approve_or_publish_its_old_draft(social):
+    service, dot, _, _, _, _ = social
+    select(social)
+    row = draft(social)
+    dot["role"] = "Finance · Books"
+    with pytest.raises(Denied, match="Buffer is not for this Bud"):
+        service.decide("session", action(social, row), approve=True)
+    assert service.decide("session", action(social, row), approve=False)["state"] == "rejected"
+    with pytest.raises(Denied):
+        service.dispatch("session", action(social, row))
+    assert not writes(social)
