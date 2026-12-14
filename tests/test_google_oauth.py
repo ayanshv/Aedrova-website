@@ -92,7 +92,7 @@ def test_start_redirects_to_google_with_one_narrow_scope_and_pkce(system):
     params = {k: v[0] for k, v in parse_qs(parsed.query).items()}
     assert params["scope"] == SCOPE
     assert params["access_type"] == "offline" and params["prompt"] == "consent"
-    assert params["include_granted_scopes"] == "true"
+    assert "include_granted_scopes" not in params
     assert params["client_id"] == CLIENT and params["state"] == state
     assert params["redirect_uri"] == oauth.redirect("google")
     assert oauth.redirect("google").endswith("/buds/oauth/google/callback")
@@ -200,3 +200,14 @@ def test_resource_is_an_email_address():
         assert validate_resource(provider, "ada@example.com") == "ada@example.com"
         with pytest.raises(Denied):
             validate_resource(provider, "not an email")
+
+
+def test_reconnecting_under_another_account_leaves_one_google_row(system):
+    oauth, _, _, _, reply = system
+    state, payload, _ = started(system)
+    oauth.callback("google", state, payload["proof"], "code")
+    reply["json"]["id_token"] = id_token(email="bob@example.com")
+    state, payload, _ = started(system, "google_docs")
+    oauth.callback("google", state, payload["proof"], "code")
+    (row,) = rows(oauth)
+    assert (row.provider, row.resource) == ("google", "bob@example.com")

@@ -355,7 +355,7 @@ class BudOAuth:
         if provider == "notion":
             params["owner"] = "user"
         if provider == "google":
-            params.update(access_type="offline", prompt="consent", include_granted_scopes="true")
+            params.update(access_type="offline", prompt="consent")
         return target + "?" + urlencode(params), payload
 
     def save(self, state, payload):
@@ -648,6 +648,17 @@ class BudOAuth:
                 oauth=token,
                 dot=payload["dot"],
             )
+            if provider == "google":
+                # One Google connection per workspace: the newly connected account replaces
+                # any earlier one.
+                with self.store.tx() as db:
+                    db.execute(
+                        text(
+                            "DELETE FROM workspace_connections WHERE workspace=:w "
+                            "AND provider='google' AND id<>:i"
+                        ),
+                        {"w": workspace_of(payload), "i": result["id"]},
+                    )
             connection_id, status = result["id"], "connected"
             return result
         finally:
