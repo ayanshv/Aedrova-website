@@ -530,6 +530,12 @@ class BudConnections:
         grant = next((r for r in self.rows(dot, user) if r["id"] == connection_id), None)
         if grant and is_browser(grant["provider"]):
             raise Denied("This Bud cannot use the selected tool.")
+        if grant and META[grant["provider"]].kind == "mcp":
+            # MCP tools run inside the Bud's tool loop; this route has no reader for them.
+            raise Denied(
+                CATALOG[grant["provider"]][0]
+                + " tools run inside the Bud's work. Mention the Bud to use them."
+            )
         refusal = grant and self.refusal(dot, grant["provider"])
         if refusal:
             raise Denied(refusal)

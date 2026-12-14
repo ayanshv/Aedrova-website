@@ -723,3 +723,18 @@ def test_catalog_shows_linear_and_supabase_as_being_set_up_until_their_flags_are
         app.state.dots.config.linear_mcp = True
         catalog = client.get("/api/buds/connectors", headers=bearer).json()["providers"]
         assert {p["id"]: p for p in catalog}["linear"]["oauth_setup_hint"] == ""
+
+
+@pytest.mark.parametrize("provider", ["linear", "supabase"])
+def test_mcp_connection_on_the_direct_read_route_is_refused_cleanly(connections, provider):
+    """MCP tools run through the Bud's tool loop; the direct read route has no reader for
+    them and must refuse before refreshing any token, not fail with a server error."""
+    service, dot, user = connections
+    dot["role"] = "Builder · Engineering"
+    connection = service.workspace.upsert(
+        dot["workspace_id"], provider, "workspace", user, "mcp", "x", 2**40, ""
+    )
+    service.access = lambda *args, **kwargs: pytest.fail("no token work for a refused read")
+    name = "Linear" if provider == "linear" else "Supabase"
+    with pytest.raises(Denied, match=name + " tools run inside the Bud's work"):
+        service.execute("session", dot["workspace_id"], dot["id"], connection + ".issues")
