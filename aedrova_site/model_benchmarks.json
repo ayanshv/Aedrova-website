@@ -1,0 +1,708 @@
+{
+ "updated": "2026-12-13",
+ "benchmarks": [
+  {
+   "id": "terminal-bench-4.1",
+   "name": "Terminal-Bench 4.1",
+   "task": "Coding",
+   "unit": "%",
+   "higher_is_better": true,
+   "publisher": "Terminal-Bench (Stanford / Laude Institute, hosted with Harbor)",
+   "url": "https://www.tbench.ai/"
+  },
+  {
+   "id": "livebench-2-agentic",
+   "name": "LiveBench Agentic",
+   "task": "Agents",
+   "unit": "",
+   "higher_is_better": true,
+   "publisher": "LiveBench (Abacus.AI et al.)",
+   "url": "https://livebench.ai/"
+  },
+  {
+   "id": "automationbench-1.5",
+   "name": "AutomationBench",
+   "task": "Agents",
+   "unit": "%",
+   "higher_is_better": true,
+   "publisher": "Zapier",
+   "url": "https://zapier.com/benchmarks"
+  },
+  {
+   "id": "livebench-2-reasoning",
+   "name": "LiveBench Reasoning",
+   "task": "Reasoning",
+   "unit": "",
+   "higher_is_better": true,
+   "publisher": "LiveBench (Abacus.AI et al.)",
+   "url": "https://livebench.ai/"
+  },
+  {
+   "id": "livebench-2-browser-use",
+   "name": "LiveBench Browser Use",
+   "task": "Browsing",
+   "unit": "",
+   "higher_is_better": true,
+   "publisher": "LiveBench (Abacus.AI et al.)",
+   "url": "https://livebench.ai/"
+  }
+ ],
+ "scores": [
+  {
+   "model": "openai/gpt-6.3-astra",
+   "benchmark": "terminal-bench-4.1",
+   "value": 68.2,
+   "source_url": "https://www.tbench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'GPT-6.3 Astra' (max) with Codex agent. Resolution rate on Terminal-Bench 4.1; page has no update date, so as_of is the access date"
+  },
+  {
+   "model": "anthropic/claude-opus-5.5",
+   "benchmark": "terminal-bench-4.1",
+   "value": 65.8,
+   "source_url": "https://www.tbench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Opus 5.5' (max) with Claude Code agent. Resolution rate on Terminal-Bench 4.1; page has no update date, so as_of is the access date"
+  },
+  {
+   "model": "anthropic/claude-fable-5.2",
+   "benchmark": "terminal-bench-4.1",
+   "value": 65.8,
+   "source_url": "https://www.tbench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Fable 5.2' (max) with Claude Code agent. Resolution rate on Terminal-Bench 4.1; page has no update date, so as_of is the access date"
+  },
+  {
+   "model": "google/gemini-4-carbon",
+   "benchmark": "terminal-bench-4.1",
+   "value": 64.5,
+   "source_url": "https://www.tbench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Gemini 4 Carbon' (high) with Antigravity CLI agent. Resolution rate on Terminal-Bench 4.1; page has no update date, so as_of is the access date"
+  },
+  {
+   "model": "anthropic/claude-sonnet-5.5",
+   "benchmark": "terminal-bench-4.1",
+   "value": 63.9,
+   "source_url": "https://www.tbench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Sonnet 5.5' (max) with Claude Code agent. Resolution rate on Terminal-Bench 4.1; page has no update date, so as_of is the access date"
+  },
+  {
+   "model": "openai/gpt-6.2-sol",
+   "benchmark": "terminal-bench-4.1",
+   "value": 61.5,
+   "source_url": "https://www.tbench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'GPT-6.2 Sol' (max) with Codex agent. Resolution rate on Terminal-Bench 4.1; page has no update date, so as_of is the access date"
+  },
+  {
+   "model": "google/gemini-4-neon",
+   "benchmark": "terminal-bench-4.1",
+   "value": 61.2,
+   "source_url": "https://www.tbench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Gemini 4 Neon' (xhigh) with Antigravity CLI agent. Resolution rate on Terminal-Bench 4.1; page has no update date, so as_of is the access date"
+  },
+  {
+   "model": "moonshotai/kimi-k3.1-pro",
+   "benchmark": "terminal-bench-4.1",
+   "value": 59.7,
+   "source_url": "https://www.tbench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Kimi K3.1 Pro' (max) with Claude Code agent. Resolution rate on Terminal-Bench 4.1; page has no update date, so as_of is the access date"
+  },
+  {
+   "model": "google/gemini-4-hydrogen",
+   "benchmark": "terminal-bench-4.1",
+   "value": 56.4,
+   "source_url": "https://www.tbench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Gemini 4 Hydrogen' (high) with Antigravity CLI agent. Resolution rate on Terminal-Bench 4.1; page has no update date, so as_of is the access date"
+  },
+  {
+   "model": "qwen/qwen4-max",
+   "benchmark": "terminal-bench-4.1",
+   "value": 45.2,
+   "source_url": "https://www.tbench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Qwen4 Max' (xhigh) with mini-swe-agent agent. Resolution rate on Terminal-Bench 4.1; page has no update date, so as_of is the access date"
+  },
+  {
+   "model": "z-ai/glm-5.4",
+   "benchmark": "terminal-bench-4.1",
+   "value": 44.2,
+   "source_url": "https://www.tbench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'GLM 5.4' (max) with Claude Code agent. Resolution rate on Terminal-Bench 4.1; page has no update date, so as_of is the access date"
+  },
+  {
+   "model": "anthropic/claude-haiku-5.5",
+   "benchmark": "terminal-bench-4.1",
+   "value": 40.0,
+   "source_url": "https://www.tbench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Haiku 5.5' (max) with Claude Code agent. Resolution rate on Terminal-Bench 4.1; page has no update date, so as_of is the access date"
+  },
+  {
+   "model": "x-ai/grok-4.7",
+   "benchmark": "terminal-bench-4.1",
+   "value": 38.8,
+   "source_url": "https://www.tbench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Grok 4.7' (xhigh) with Grok Build agent. Resolution rate on Terminal-Bench 4.1; page has no update date, so as_of is the access date"
+  },
+  {
+   "model": "deepseek/deepseek-v4.1-flash-1017",
+   "benchmark": "terminal-bench-4.1",
+   "value": 38.5,
+   "source_url": "https://www.tbench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'DeepSeek V4.1 Flash 1017' (max) with Claude Code agent. Resolution rate on Terminal-Bench 4.1; page has no update date, so as_of is the access date"
+  },
+  {
+   "model": "mistralai/mistral-large-4-0",
+   "benchmark": "terminal-bench-4.1",
+   "value": 27.6,
+   "source_url": "https://www.tbench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Mistral Large 4' (max) with Claude Code agent. Resolution rate on Terminal-Bench 4.1; page has no update date, so as_of is the access date"
+  },
+  {
+   "model": "openai/gpt-6-luna",
+   "benchmark": "terminal-bench-4.1",
+   "value": 15.2,
+   "source_url": "https://www.tbench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'GPT-6 Luna' (max) with Codex agent. Resolution rate on Terminal-Bench 4.1; page has no update date, so as_of is the access date"
+  },
+  {
+   "model": "deepseek/deepseek-v4-pro-0813",
+   "benchmark": "terminal-bench-4.1",
+   "value": 6.7,
+   "source_url": "https://www.tbench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'DeepSeek V4 Pro 0813' (max) with Claude Code agent. Resolution rate on Terminal-Bench 4.1; page has no update date, so as_of is the access date"
+  },
+  {
+   "model": "google/gemini-4-neon",
+   "benchmark": "livebench-2-agentic",
+   "value": 82.6,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Gemini 4 Neon'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "google/gemini-4-neon",
+   "benchmark": "livebench-2-browser-use",
+   "value": 95.6,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Gemini 4 Neon'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "google/gemini-4-neon",
+   "benchmark": "livebench-2-reasoning",
+   "value": 89.6,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Gemini 4 Neon'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "openai/gpt-6.3-astra",
+   "benchmark": "livebench-2-agentic",
+   "value": 74.4,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'GPT-6.3 Astra'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "openai/gpt-6.3-astra",
+   "benchmark": "livebench-2-browser-use",
+   "value": 96.6,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'GPT-6.3 Astra'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "openai/gpt-6.3-astra",
+   "benchmark": "livebench-2-reasoning",
+   "value": 90.1,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'GPT-6.3 Astra'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "anthropic/claude-fable-5.2",
+   "benchmark": "livebench-2-agentic",
+   "value": 82.9,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Claude Fable 5.2 (xhigh)'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "anthropic/claude-fable-5.2",
+   "benchmark": "livebench-2-browser-use",
+   "value": 86.9,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Claude Fable 5.2 (xhigh)'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "anthropic/claude-fable-5.2",
+   "benchmark": "livebench-2-reasoning",
+   "value": 88.8,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Claude Fable 5.2 (xhigh)'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "anthropic/claude-opus-5.5",
+   "benchmark": "livebench-2-agentic",
+   "value": 72.8,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Claude Opus 5.5'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "anthropic/claude-opus-5.5",
+   "benchmark": "livebench-2-browser-use",
+   "value": 88.4,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Claude Opus 5.5'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "anthropic/claude-opus-5.5",
+   "benchmark": "livebench-2-reasoning",
+   "value": 92.2,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Claude Opus 5.5'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "google/gemini-4-carbon",
+   "benchmark": "livebench-2-agentic",
+   "value": 71.8,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Gemini 4 Carbon'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "google/gemini-4-carbon",
+   "benchmark": "livebench-2-browser-use",
+   "value": 80.0,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Gemini 4 Carbon'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "google/gemini-4-carbon",
+   "benchmark": "livebench-2-reasoning",
+   "value": 90.6,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Gemini 4 Carbon'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "openai/gpt-6.2-sol",
+   "benchmark": "livebench-2-agentic",
+   "value": 63.6,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'GPT-6.2 Sol'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "openai/gpt-6.2-sol",
+   "benchmark": "livebench-2-browser-use",
+   "value": 88.2,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'GPT-6.2 Sol'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "openai/gpt-6.2-sol",
+   "benchmark": "livebench-2-reasoning",
+   "value": 90.6,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'GPT-6.2 Sol'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "google/gemini-4-hydrogen",
+   "benchmark": "livebench-2-agentic",
+   "value": 61.8,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Gemini 4 Hydrogen'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "google/gemini-4-hydrogen",
+   "benchmark": "livebench-2-browser-use",
+   "value": 77.1,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Gemini 4 Hydrogen'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "google/gemini-4-hydrogen",
+   "benchmark": "livebench-2-reasoning",
+   "value": 88.6,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Gemini 4 Hydrogen'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "anthropic/claude-sonnet-5.5",
+   "benchmark": "livebench-2-agentic",
+   "value": 62.5,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Claude Sonnet 5.5'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "anthropic/claude-sonnet-5.5",
+   "benchmark": "livebench-2-browser-use",
+   "value": 89.3,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Claude Sonnet 5.5'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "anthropic/claude-sonnet-5.5",
+   "benchmark": "livebench-2-reasoning",
+   "value": 91.6,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Claude Sonnet 5.5'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "qwen/qwen4-max",
+   "benchmark": "livebench-2-agentic",
+   "value": 46.6,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Qwen4-Max'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "qwen/qwen4-max",
+   "benchmark": "livebench-2-browser-use",
+   "value": 80.7,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Qwen4-Max'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "qwen/qwen4-max",
+   "benchmark": "livebench-2-reasoning",
+   "value": 92.2,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Qwen4-Max'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "deepseek/deepseek-v4.1-flash-1017",
+   "benchmark": "livebench-2-agentic",
+   "value": 38.8,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'DeepSeek V4.1 Flash 1017'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "deepseek/deepseek-v4.1-flash-1017",
+   "benchmark": "livebench-2-browser-use",
+   "value": 67.2,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'DeepSeek V4.1 Flash 1017'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "deepseek/deepseek-v4.1-flash-1017",
+   "benchmark": "livebench-2-reasoning",
+   "value": 89.1,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'DeepSeek V4.1 Flash 1017'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "anthropic/claude-haiku-5.5",
+   "benchmark": "livebench-2-agentic",
+   "value": 47.9,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Claude Haiku 5.5'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "anthropic/claude-haiku-5.5",
+   "benchmark": "livebench-2-browser-use",
+   "value": 69.5,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Claude Haiku 5.5'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "anthropic/claude-haiku-5.5",
+   "benchmark": "livebench-2-reasoning",
+   "value": 82.4,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Claude Haiku 5.5'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "moonshotai/kimi-k3.1-pro",
+   "benchmark": "livebench-2-agentic",
+   "value": 38.7,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Kimi K3.1 Pro'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "moonshotai/kimi-k3.1-pro",
+   "benchmark": "livebench-2-browser-use",
+   "value": 75.9,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Kimi K3.1 Pro'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "moonshotai/kimi-k3.1-pro",
+   "benchmark": "livebench-2-reasoning",
+   "value": 91.1,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Kimi K3.1 Pro'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "z-ai/glm-5.4",
+   "benchmark": "livebench-2-agentic",
+   "value": 41.3,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'GLM-5.4'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "z-ai/glm-5.4",
+   "benchmark": "livebench-2-browser-use",
+   "value": 64.5,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'GLM-5.4'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "z-ai/glm-5.4",
+   "benchmark": "livebench-2-reasoning",
+   "value": 85.2,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'GLM-5.4'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "x-ai/grok-4.7",
+   "benchmark": "livebench-2-agentic",
+   "value": 45.3,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Grok 4.7'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "x-ai/grok-4.7",
+   "benchmark": "livebench-2-browser-use",
+   "value": 49.3,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Grok 4.7'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "x-ai/grok-4.7",
+   "benchmark": "livebench-2-reasoning",
+   "value": 82.7,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Grok 4.7'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "openai/gpt-6-luna",
+   "benchmark": "livebench-2-agentic",
+   "value": 24.7,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'GPT-6 Luna'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "openai/gpt-6-luna",
+   "benchmark": "livebench-2-browser-use",
+   "value": 70.3,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'GPT-6 Luna'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "openai/gpt-6-luna",
+   "benchmark": "livebench-2-reasoning",
+   "value": 81.8,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'GPT-6 Luna'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included)."
+  },
+  {
+   "model": "mistralai/mistral-large-4-0",
+   "benchmark": "livebench-2-agentic",
+   "value": 9.2,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Mistral Large 4'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included). UNCERTAIN MATCH: page lists both 'Mistral Large 4' (used here) and 'Mistral Large 4 1029' (open weights; Agentic 24.7, Browser Use 17.4, Reasoning 85.2)."
+  },
+  {
+   "model": "mistralai/mistral-large-4-0",
+   "benchmark": "livebench-2-browser-use",
+   "value": 0.6,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Mistral Large 4'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included). UNCERTAIN MATCH: page lists both 'Mistral Large 4' (used here) and 'Mistral Large 4 1029' (open weights; Agentic 24.7, Browser Use 17.4, Reasoning 85.2)."
+  },
+  {
+   "model": "mistralai/mistral-large-4-0",
+   "benchmark": "livebench-2-reasoning",
+   "value": 83.9,
+   "source_url": "https://livebench.ai/",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Mistral Large 4'. LiveBench 2.0 release 2026-11-06; page says 'Last updated 11 November 2026' but lists models released later (e.g. GPT-6.3 Astra), so as_of is the access date. Default view (browser included). UNCERTAIN MATCH: page lists both 'Mistral Large 4' (used here) and 'Mistral Large 4 1029' (open weights; Agentic 24.7, Browser Use 17.4, Reasoning 85.2)."
+  },
+  {
+   "model": "google/gemini-4-neon",
+   "benchmark": "automationbench-1.5",
+   "value": 71,
+   "source_url": "https://zapier.com/benchmarks",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Gemini 4 Neon' (XHigh). AutomationBench 1.5.3, 100 tasks x 5 trials, pass^5 at the model's best effort; shown rounded to whole percent; page has no date, as_of is access date"
+  },
+  {
+   "model": "openai/gpt-6.3-astra",
+   "benchmark": "automationbench-1.5",
+   "value": 45,
+   "source_url": "https://zapier.com/benchmarks",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'GPT-6.3 Astra' (XHigh). AutomationBench 1.5.3, 100 tasks x 5 trials, pass^5 at the model's best effort; shown rounded to whole percent; page has no date, as_of is access date"
+  },
+  {
+   "model": "google/gemini-4-carbon",
+   "benchmark": "automationbench-1.5",
+   "value": 45,
+   "source_url": "https://zapier.com/benchmarks",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Gemini 4 Carbon' (High). AutomationBench 1.5.3, 100 tasks x 5 trials, pass^5 at the model's best effort; shown rounded to whole percent; page has no date, as_of is access date"
+  },
+  {
+   "model": "anthropic/claude-fable-5.2",
+   "benchmark": "automationbench-1.5",
+   "value": 45,
+   "source_url": "https://zapier.com/benchmarks",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Claude Fable 5.2' (Max). AutomationBench 1.5.3, 100 tasks x 5 trials, pass^5 at the model's best effort; shown rounded to whole percent; page has no date, as_of is access date"
+  },
+  {
+   "model": "moonshotai/kimi-k3.1-pro",
+   "benchmark": "automationbench-1.5",
+   "value": 45,
+   "source_url": "https://zapier.com/benchmarks",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Kimi K3.1 Pro' (Max). AutomationBench 1.5.3, 100 tasks x 5 trials, pass^5 at the model's best effort; shown rounded to whole percent; page has no date, as_of is access date"
+  },
+  {
+   "model": "google/gemini-4-hydrogen",
+   "benchmark": "automationbench-1.5",
+   "value": 44,
+   "source_url": "https://zapier.com/benchmarks",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Gemini 4 Hydrogen' (High). AutomationBench 1.5.3, 100 tasks x 5 trials, pass^5 at the model's best effort; shown rounded to whole percent; page has no date, as_of is access date"
+  },
+  {
+   "model": "anthropic/claude-sonnet-5.5",
+   "benchmark": "automationbench-1.5",
+   "value": 35,
+   "source_url": "https://zapier.com/benchmarks",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Claude Sonnet 5.5' (Max). AutomationBench 1.5.3, 100 tasks x 5 trials, pass^5 at the model's best effort; shown rounded to whole percent; page has no date, as_of is access date"
+  },
+  {
+   "model": "anthropic/claude-opus-5.5",
+   "benchmark": "automationbench-1.5",
+   "value": 27,
+   "source_url": "https://zapier.com/benchmarks",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Claude Opus 5.5' (Max). AutomationBench 1.5.3, 100 tasks x 5 trials, pass^5 at the model's best effort; shown rounded to whole percent; page has no date, as_of is access date"
+  },
+  {
+   "model": "deepseek/deepseek-v4.1-flash-1017",
+   "benchmark": "automationbench-1.5",
+   "value": 14,
+   "source_url": "https://zapier.com/benchmarks",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'DeepSeek V4.1 Flash' (Max). AutomationBench 1.5.3, 100 tasks x 5 trials, pass^5 at the model's best effort; shown rounded to whole percent; page has no date, as_of is access date Page names it 'DeepSeek V4.1 Flash' without the 1017 date suffix."
+  },
+  {
+   "model": "anthropic/claude-haiku-5.5",
+   "benchmark": "automationbench-1.5",
+   "value": 6,
+   "source_url": "https://zapier.com/benchmarks",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'Claude Haiku 5.5' (XHigh). AutomationBench 1.5.3, 100 tasks x 5 trials, pass^5 at the model's best effort; shown rounded to whole percent; page has no date, as_of is access date"
+  },
+  {
+   "model": "openai/gpt-6-luna",
+   "benchmark": "automationbench-1.5",
+   "value": 5,
+   "source_url": "https://zapier.com/benchmarks",
+   "as_of": "2026-12-13",
+   "note": "Listed as 'GPT-6 Luna' (Max). AutomationBench 1.5.3, 100 tasks x 5 trials, pass^5 at the model's best effort; shown rounded to whole percent; page has no date, as_of is access date"
+  }
+ ],
+ "reports": [
+  {
+   "date": "2026-12-13",
+   "title": "December 2026 snapshot",
+   "summary": "First edition: all 21 models in the Aedrova catalog, scored on Terminal-Bench 4.1, LiveBench (agentic, reasoning and browser use) and Zapier's AutomationBench, with speed from Artificial Analysis. GPT-6.3 Astra leads Terminal-Bench at 68.2%. Qwen3.8 Flash has no published scores yet, and Mistral Small has a speed figure only."
+  }
+ ],
+ "overall": {
+  "name": "Aedrova overall",
+  "benchmarks": [
+   "terminal-bench-4.1",
+   "livebench-2-agentic",
+   "livebench-2-reasoning",
+   "livebench-2-browser-use"
+  ]
+ },
+ "open_weights": [
+  {
+   "model": "deepseek/deepseek-v4-pro-0813",
+   "source_url": "https://huggingface.co/deepseek-ai/DeepSeek-V4-Pro",
+   "as_of": "2026-12-13"
+  },
+  {
+   "model": "deepseek/deepseek-v4.1-flash-1017",
+   "source_url": "https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017",
+   "as_of": "2026-12-13"
+  },
+  {
+   "model": "moonshotai/kimi-k3.1-pro",
+   "source_url": "https://huggingface.co/moonshotai/Kimi-K3.1-Pro",
+   "as_of": "2026-12-13"
+  },
+  {
+   "model": "mistralai/mistral-large-4-0",
+   "source_url": "https://huggingface.co/mistralai/Mistral-Large-4-1T-A52B",
+   "as_of": "2026-12-13"
+  },
+  {
+   "model": "mistralai/mistral-small-2603",
+   "source_url": "https://huggingface.co/mistralai/Mistral-Small-4-119B-2603",
+   "as_of": "2026-12-13"
+  },
+  {
+   "model": "minimax/minimax-m2.5",
+   "source_url": "https://huggingface.co/MiniMaxAI/MiniMax-M2.5",
+   "as_of": "2026-12-13"
+  }
+ ]
+}

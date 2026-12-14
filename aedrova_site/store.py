@@ -16,10 +16,13 @@ from aedrova_site.store_errors import (  # noqa: F401 - Denied is re-exported he
     BudgetDenied,
     BudgetExhausted,
     Denied,
+    RunBusy,
     ShortOfBudget,
 )
 
 SCHEMA = [
+    "CREATE TABLE IF NOT EXISTS model_outage (model TEXT PRIMARY KEY, until_time BIGINT NOT NULL)",
+    "CREATE TABLE IF NOT EXISTS model_policy (workspace TEXT PRIMARY KEY, policy TEXT NOT NULL)",
     (
         "CREATE TABLE IF NOT EXISTS credit_reversals (payment "
         "TEXT PRIMARY KEY, numerator BIGINT NOT NULL, "
@@ -113,6 +116,7 @@ class Store:
         free_enabled=False,
         early_access_enabled=False,
         hierarchy_enabled=False,
+        personal_billing_enabled=False,
         alert_thresholds="75,90",
     ):
         if development_ai and not url.startswith("sqlite:///"):
@@ -123,6 +127,7 @@ class Store:
         if not self.alert_thresholds or any(not 1 <= v <= 100 for v in self.alert_thresholds):
             raise ValueError("Usage alert thresholds must be percentages from 1 to 100.")
         self.hierarchy_enabled = hierarchy_enabled
+        self.personal_billing_enabled = personal_billing_enabled
         self.free_enabled = free_enabled
         self.early_access_enabled = early_access_enabled
         self.development_ai = development_ai
@@ -624,7 +629,35 @@ class Store:
             ),
             {"w": account, "now": int(time.time())},
         )
-        return account if paid else root
+        if paid:
+            return account
+        if self.personal_billing_enabled:
+            row = (
+                db.execute(
+                    text("SELECT plan,customer,subscription FROM billing WHERE workspace=:w"),
+                    {"w": root},
+                )
+                .mappings()
+                .first()
+            )
+            if row and row["plan"] in ("monthly", "annual") and not promotion.is_grant(row):
+                raise Denied("This legacy workspace plan does not include an individual seat.")
+        return root
+
+    def member_plan(self, workspace, user, suggested=None):
+        with self.tx(write=False) as db:
+            scope = self.billing_scope(db, workspace, user, suggested)
+            row = (
+                db.execute(
+                    text("SELECT plan,customer,subscription FROM billing WHERE workspace=:w"),
+                    {"w": scope},
+                )
+                .mappings()
+                .first()
+            )
+            if row is None:
+                return None
+            return "free" if promotion.is_grant(row) else row["plan"]
 
     def run_limits(self, run):
         with self.tx(write=False) as db:
@@ -701,7 +734,7 @@ class Store:
             )
             row["five_hour_spent"] = budgets.rolling(db, workspace)
             row["five_hour_reset_at"] = budgets.window_reset(db, workspace, budgets.FIVE_HOURS)
-            row["weekly_budget"] = self.usage_policy.get(row["plan"], {}).get("weekly_budget", 0)
+            row["weekly_budget"] = budgets.weekly_budget(self, row)
             row["weekly_spent"] = budgets.rolling(db, workspace, budgets.WEEK)
             row["weekly_reset_at"] = budgets.window_reset(db, workspace, budgets.WEEK)
             if row["weekly_budget"]:
@@ -892,7 +925,9 @@ class Store:
             and row["customer"] == "development:" + user + ":" + row["workspace"]
         )
 
-    def create_run(self, user, workspace, provider, request_key, *, billing_workspace=None):
+    def create_run(
+        self, user, workspace, provider, request_key, *, billing_workspace=None, workflow="reply"
+    ):
         now = int(time.time())
         run_id, token = secrets.token_urlsafe(24), secrets.token_urlsafe(48)
         with self.tx() as db:
@@ -909,7 +944,7 @@ class Store:
                 {"u": user, "now": now},
             ).scalar()
             if active >= 2:
-                raise Denied(
+                raise RunBusy(
                     "Your account already has two active builds. Finish or close one first."
                 )
             row = self.refresh_free(db, self.billing_lock(db, workspace))
@@ -939,7 +974,11 @@ class Store:
                 {"w": workspace, "now": now},
             ).scalar()
             if count >= row["concurrency"]:
-                raise Denied("This workspace is at its concurrent build limit.")
+                raise RunBusy("This workspace is at its concurrent build limit.")
+            run_seconds = self.usage_policy.get(row["plan"], {}).get("run_seconds", 7200)
+            if workflow == "build":
+                run_seconds = max(run_seconds, 45 * 60)
+            expires = now + run_seconds
             db.execute(
                 text(
                     "INSERT INTO "
@@ -953,12 +992,11 @@ class Store:
                     "w": workspace,
                     "p": provider,
                     "t": digest(token),
-                    "expires": now
-                    + self.usage_policy.get(row["plan"], {}).get("run_seconds", 7200),
+                    "expires": expires,
                     "key": key,
                 },
             )
-        return {"id": run_id, "token": token, "expires": now + 7200}
+        return {"id": run_id, "token": token, "expires": expires, "run_seconds": run_seconds}
 
     def run_for_request(self, user, workspace, request_key):
         """The run created for this user, originating workspace and request key, if any."""
@@ -1114,7 +1152,7 @@ class Store:
                 {"w": workspace, "now": int(time.time()), "id": run["id"]},
             ).scalar()
             if active >= row["concurrency"]:
-                raise Denied("Your team's shared workflow limit is reached.")
+                raise RunBusy("Your team's shared workflow limit is reached.")
             db.execute(
                 text("UPDATE runs SET billing_workspace=:w WHERE id=:id"),
                 {"w": workspace, "id": run["id"]},
@@ -1312,6 +1350,29 @@ class Store:
                 return json.loads(self.cipher.decrypt(row[0].encode()))
             except Exception as exc:
                 raise Denied("Your session expired. Sign in again.") from exc
+
+    def update_session(self, token, update):
+        """Update or consume a session atomically without extending its expiry."""
+        identifier = digest(token)
+        suffix = " FOR UPDATE" if self.engine.dialect.name == "postgresql" else ""
+        with self.tx() as db:
+            row = db.execute(
+                text("SELECT payload FROM sessions WHERE id=:id AND expires>:now" + suffix),
+                {"id": identifier, "now": int(time.time())},
+            ).first()
+            if not row:
+                raise Denied("Your session expired. Sign in again.")
+            current = json.loads(self.cipher.decrypt(row[0].encode()))
+            payload = update(current)
+            if payload is None:
+                db.execute(text("DELETE FROM sessions WHERE id=:id"), {"id": identifier})
+                return None
+            encrypted = self.cipher.encrypt(json.dumps(payload).encode()).decode()
+            db.execute(
+                text("UPDATE sessions SET payload=:payload WHERE id=:id"),
+                {"id": identifier, "payload": encrypted},
+            )
+            return payload
 
     def delete_session(self, token):
         with self.tx() as db:

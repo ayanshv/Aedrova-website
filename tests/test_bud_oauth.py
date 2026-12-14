@@ -3,7 +3,7 @@
 import base64
 import hashlib
 import json
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
 
@@ -523,9 +523,10 @@ def test_discovered_resources_are_account_bound_and_not_arbitrary(system, monkey
     assert oauth.state(state)[0]["status"] == "choose_resource"
     oauth.connections.providers["notion"].execute = MagicMock(return_value={"records": {}})
     oauth.select("session", state, page)
-    oauth.connections.providers["notion"].execute.assert_called_once_with(
-        "oauth-access-private", page, "page", oauth=True
-    )
+    # Every Notion tool is proven with one real read of the chosen page before saving.
+    assert oauth.connections.providers["notion"].execute.call_args_list == [
+        call("oauth-access-private", page, tool, oauth=True) for tool in ("page", "workspace")
+    ]
 
 
 def test_deferred_selection_failure_scrubs_tokens_and_cannot_claim_success(system):

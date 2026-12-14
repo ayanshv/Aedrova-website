@@ -104,3 +104,13 @@ def test_privacy_and_subprocessors_name_linear_and_explain_browser_tools(client)
         text = client.get(path).text
         assert "Linear" in text, path
         assert browser in text, path
+
+
+def test_subprocessors_lists_the_services_the_deployed_backend_calls(client):
+    text = client.get("/subprocessors").text
+    for service in ("OpenRouter", "Apple", "Firebase Cloud Messaging", "R2"):
+        assert service in text, service
+    for vendor in ("xAI", "DeepSeek", "Qwen", "Z.ai", "Moonshot AI", "Mistral", "MiniMax"):
+        assert vendor in text, vendor
+    assert "zero data retention" in text
+    assert "Updated December 13, 2026" in text

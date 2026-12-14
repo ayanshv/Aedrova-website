@@ -3,6 +3,7 @@
 TEAM_MEMBERS = (
     {
         "name": "Ayansh Varma",
+        "email": "ayanshv@aedrova.com",
         "role": "Co-Founder & CEO / CTO",
         "bio": (
             "Guides Aedrova’s product vision and technical direction, with a focus on "
@@ -31,6 +32,7 @@ TEAM_MEMBERS = (
     },
     {
         "name": "Abhinav Thirumala",
+        "email": "abhinavt@aedrova.com",
         "role": "Co-Founder & CGO",
         "bio": (
             "Focuses on growth and product adoption, exploring how Aedrova can reach "

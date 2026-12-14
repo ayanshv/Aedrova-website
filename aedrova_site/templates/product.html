@@ -3,11 +3,11 @@
 {% block main %}
 <article class="legal marketing-doc policy-document visual-guide">
 
-<h1>What is Aedrova?</h1><p class="eyebrow">By <a href="/about">Aedrova team</a> · Updated <time datetime="2026-10-22">October 22, 2026</time></p>
+<h1>What is Aedrova?</h1><p class="eyebrow">By <a href="/about">Aedrova team</a> · Updated <time datetime="2026-12-12">December 12, 2026</time></p>
 <p>Aedrova is a collaborative AI workspace for startup teams. It brings team conversations, configurable AI teammates called Buds, and coding agents into one shared place, so authorized team context can help turn decisions into working software.</p>
 {{ capture("workspace-light", "workspace-dark", "Team channels and a product conversation in the Aedrova desktop app", 1800, 1129, true) }}
 <div class="notice">{% if waitlist_only %}Aedrova is currently accepting waitlist registrations. Public paid checkout and desktop downloads are not open.{% else %}Availability depends on invitations, enabled services and release readiness. Check the current access information before choosing a plan.{% endif %}</div>
-<nav class="policy-index" aria-label="Product guide"><a href="#workspace">The workspace</a><a href="#buds">Buds</a><a href="#shared-context">Shared context</a><a href="#building">Building</a><a href="#questions">Questions</a></nav>
+<nav class="policy-index" aria-label="Product guide"><a href="#workspace">The workspace</a><a href="#buds">Buds</a><a href="#shared-context">Shared context</a><a href="#model-choice">Model choice</a><a href="#building">Building</a><a href="#questions">Questions</a></nav>
 <h2 id="workspace">A workspace for conversations and delivery</h2>
 <p>Teams can organize workspaces, channels and private conversations, reply in threads, react to messages, share verified files and send voice messages. Project, work and file views keep related work near the conversation. Audio and video meetings are part of the application; hosted transcription remains subject to infrastructure and acceptance checks.</p>
 
@@ -19,9 +19,29 @@
 <p>Aedrova and Buds can consult shared agent work, approved decisions, accessible conversations and supported files. Research can inform the next build, and reviewed build evidence can inform the next task. Context gathering shows when shared agent work is being consulted.</p>
 {{ capture("memory-light", "memory-dark", "Product memory with an approved constraint and source reference", 1000, 1050) }}
 <p>Workspace and private-source permissions determine what can be used. Sharing agent work does not expose inaccessible conversations.</p>
+<h2 id="model-choice">Choose the model for each request</h2>
+<p><strong>Preview.</strong> The catalog below shows models under evaluation. Open the picker in your workspace to see which ones you can use today.</p>
+<p>The picker beside Send controls the main agent. Each Bud has its own model settings. Switching the main agent’s model leaves your Buds unchanged. For example, ask GPT-6.2 Sol to update signup, then ask Claude Opus 5.5 to review the changes against the same team decisions. Your workspace permissions still apply.</p>
+<h3>How Aedrova Auto chooses</h3>
+<p>Auto starts with the models your workspace allows. It prefers a Balanced model for chat, a Flagship model for builds and research, and a Fast model for scheduled Bud updates. For a repository change, Auto considers how much code a model can read at once. For visual reviews, it favors routes approved to inspect screenshots. If a model is unavailable, Auto can choose another for the next request. A manual selection stays with that model.</p>
+<p>Free uses Aedrova Auto with Claude Haiku 5.5. Pro and Teams let you choose a model and adjust reasoning where supported. <a href="/plans">Compare plans</a>.</p>
+<h3>Catalog preview · 21 models from 10 providers</h3>
+<p>Availability depends on your plan, workspace settings and testing with Aedrova’s building tools.</p>
+<ul>
+<li><strong>OpenAI</strong> · GPT-6.3 Astra, GPT-6.2 Sol, GPT-6 Luna</li>
+<li><strong>Anthropic</strong> · Claude Fable 5.2, Claude Opus 5.5, Claude Sonnet 5.5, Claude Haiku 5.5</li>
+<li><strong>Google</strong> · Gemini 4 Carbon, Gemini 4 Neon, Gemini 4 Hydrogen</li>
+<li><strong>xAI</strong> · Grok 4.7</li>
+<li><strong>DeepSeek</strong> · DeepSeek V4 Pro 0813, DeepSeek V4.1 Flash 1017</li>
+<li><strong>Alibaba (Qwen)</strong> · Qwen4 Max, Qwen3.7 Plus, Qwen3.8 Flash</li>
+<li><strong>Z.ai</strong> · GLM 5.4</li>
+<li><strong>Moonshot AI</strong> · Kimi K3.1 Pro</li>
+<li><strong>Mistral</strong> · Mistral Large 4, Mistral Small 4</li>
+<li><strong>MiniMax</strong> · MiniMax M2.5</li>
+</ul>
 <h2 id="building">Build from shared context</h2>
 {{ capture("build-review-light", "build-review-dark", "Build review with requirements, source references and check results", 1000, 840) }}
-<p>The coding workflow can use permitted workspace discussions and connected project context to plan work, edit a separate build copy and run supported checks. Aedrova runs the work through managed OpenAI access. Applying changes to the original project and publishing retain their relevant approval gates.</p>
+<p>The coding workflow can use permitted workspace discussions and connected project context to plan work, edit a separate build copy and run supported checks. Applying changes to the original project and publishing retain their relevant approval gates.</p>
 <p>Review and test agent changes before applying them.</p>
 <h2 id="questions">FAQ</h2><p>Find more answers in the <a href="/faq">Aedrova FAQ</a>.</p>
 <h3>Is Aedrova a chat app or an AI coding tool?</h3><p>It combines team collaboration with configurable AI teammates and an agent-assisted coding workflow. Conversations provide context for supported requested work rather than being an unrelated chat window.</p>

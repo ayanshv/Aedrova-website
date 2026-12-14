@@ -40,15 +40,43 @@ For Render activation later, use Environment/secret storage for `AEDROVA_OPENAI_
 flag. Do not upload the local credential file or put the key in GitHub. Changes in
 this task have not been pushed or deployed; the public site remains waitlist-only.
 
-## References
+## Included AI model selection
 
-[OpenAI authentication](https://developers.openai.com/api/reference/overview)
-requires server-side secret handling. The OpenAI-only model file preserves the
-existing tested GPT-5.3-Codex configuration and its standard token rates, checked
-against [official pricing](https://developers.openai.com/api/docs/pricing) on
-October 7, 2026. It does not assume every account has model access; the credential
-probe verifies that separately. A successful model lookup does not certify a paid
-inference or a full build; those remain acceptance tests after activation.
+`config/models.openai.json` defines GPT-6.2 Sol, the default for builds and ordinary
+requests, and the explicit GPT-6.2 Astra and GPT-6.3 Astra choices. Aedrova Auto selects
+GPT-6.3 Astra for requests identified as needing research when that model is configured.
+`config/models.beta.json` loads both the OpenAI profiles and `config/models.anthropic.json`.
+The workspace-authorized catalog drives the desktop control. An explicit choice is fixed
+for that run and is priced at the selected model's rates.
+
+Use `AEDROVA_MODELS_FILE=config/models.openai.json` for OpenAI only. Use
+`AEDROVA_MODELS_FILE=config/models.beta.json` after the Anthropic workspace is funded
+and after a staging Messages request and a metered coding run succeed. Configure the
+provider keys in Render's Environment panel for the approved AI service. For direct
+OpenAI gateway and Bud calls, set `AEDROVA_AI_PROVIDER=openai` on the service and
+`AEDROVA_BUD_MODEL_PROVIDER=openai` on the worker. Keep the existing pilot workspace
+and feature gates. Any Azure deployment used with these profiles must correspond to the
+declared provider model and rates.
+
+Free plans show Aedrova Auto as the only choice. Free replies, builds, Bud tasks,
+and translations use Claude Haiku 5.5. Enable Free AI only after Haiku completes
+a live request through the configured Anthropic account. Live web research also
+uses Haiku on Free and meters search calls separately.
+
+For per-seat metering, use the existing individual Stripe subscription path
+(`AEDROVA_PERSONAL_BILLING_ENABLED=true`). Each paid account receives $2 in
+included provider usage per rolling seven days, shared across that account's
+workspaces. Five-hour and monthly ceilings still apply. Legacy workspace plans
+use their existing shared rules while individual billing is off. Review any
+legacy workspace subscriptions before switching the service to individual billing.
+
+If a selected model fails, the gateway reports the model and returns the failure.
+Complete or stop the affected run before starting a new one with a different model.
+Usage windows and per-task allowances still apply. Review those limits before expanding
+the pilot, including a sustained build and a multi-turn Bud task under the intended plan.
+
+[GPT-6.2 Sol model reference](https://developers.openai.com/api/docs/models/gpt-6.2-sol)
+and [Anthropic model pricing](https://platform.claude.com/docs/en/about-claude/pricing).
 
 ## Local acceptance completed — October 7, 2026
 

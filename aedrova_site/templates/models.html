@@ -1,0 +1,190 @@
+{% extends "base.html" %}
+{% macro money(v) %}{% if v is none %}–{% elif v < 1 %}${{ "%.2f"|format(v) }}{% else %}${{ "%.2f"|format(v) }}{% endif %}{% endmacro %}
+{% macro tokens(n) %}{% if not n %}–{% elif n >= 1000000 %}{{ "%g"|format((n / 1000000)|round(2)) }}M{% else %}{{ (n / 1000)|round|int }}K{% endif %}{% endmacro %}
+{% macro score(v, b) %}{{ "%g"|format(v) }}{% if b.unit == "%" %}%{% elif b.unit %} {{ b.unit }}{% endif %}{% endmacro %}
+{% set b = board.benchmark %}
+{% block main %}<article class="models-page">
+<header class="models-head">
+<h1>AI model leaderboard</h1>
+<p class="models-lede">Every model you can pick in Aedrova, side by side: what it costs, how much it can read, how fast it answers and how it scores on public benchmarks.</p>
+<p class="models-meta">{{ board.models|length }} models from {{ board.vendors|length }} providers{% if board.updated %} · Updated <time datetime="{{ board.updated }}">{{ board.updated }}</time>{% endif %}</p>
+<nav class="models-index" aria-label="On this page"><a href="#overall">Best overall</a><a href="#cost">Cost and capability</a><a href="#heat">Heat map</a><a href="#ranking">Ranking</a><a href="#best">Best per task</a><a href="#affordable">Affordable</a><a href="#compare">Compare</a><a href="#reports">Reports</a></nav>
+</header>
+
+<section id="overall" class="overall-card">
+<div class="overall-top">
+<div>
+<h2>Best overall</h2>
+<p class="section-note">{{ board.overall_info.name or "Overall score" }} · average of {{ board.overall_info.parts|length }} public benchmarks · score out of 100</p>
+</div>
+<nav class="segmented" aria-label="Filter by weights">
+{% for key, label in [("all", "Compare all"), ("open", "Open weights"), ("proprietary", "Proprietary")] %}<a href="/models?weights={{ key }}{% if b %}&amp;bench={{ b.id }}{% endif %}#overall"{% if board.weights == key %} aria-current="true"{% endif %}>{{ label }}</a>{% endfor %}
+</nav>
+</div>
+{% if board.overall %}
+{% set n = board.overall|length %}
+{% set width = [n * 54 + 56, 640]|max %}
+<div class="overall-scroll">
+<svg class="overall-chart" viewBox="0 0 {{ width }} 360" width="{{ width }}" role="img" aria-labelledby="overall-title">
+<title id="overall-title">{{ n }} models ranked by {{ board.overall_info.name or "overall score" }}</title>
+{% for t in [0, 25, 50, 75, 100] %}<line class="grid" x1="40" x2="{{ width - 6 }}" y1="{{ 250 - t * 2 }}" y2="{{ 250 - t * 2 }}"/><text class="tick" x="30" y="{{ 254 - t * 2 }}" text-anchor="end">{{ t }}</text>{% endfor %}
+{% for r in board.overall %}{% set x = 50 + loop.index0 * 54 %}{% set top = 250 - r.height * 200 %}
+<g class="overall-bar tone-{{ r.tone }}"><title>{{ r.label }} ({{ r.vendor }}{% if r.open_weights %}, open weights{% endif %}) · {{ "%.1f"|format(r.overall) }}</title>
+<path d="M{{ x }} 250V{{ top + 4 }}Q{{ x }} {{ top }} {{ x + 4 }} {{ top }}H{{ x + 38 }}Q{{ x + 42 }} {{ top }} {{ x + 42 }} {{ top + 4 }}V250Z"/>
+{% if r.logo %}<circle class="logo-disc" cx="{{ x + 21 }}" cy="{{ top + 21 }}" r="14"/><image href="{{ r.logo }}" x="{{ x + 12 }}" y="{{ top + 12 }}" width="18" height="18"/>{% endif %}
+<text class="value" x="{{ x + 21 }}" y="{{ top - 8 }}" text-anchor="middle">{{ "%.1f"|format(r.overall) }}</text>
+<text class="name" transform="translate({{ x + 25 }} 266) rotate(-40)" text-anchor="end">{{ r.label }}</text></g>
+{% endfor %}
+</svg>
+</div>
+<div class="overall-foot">
+<ul class="tone-legend" aria-label="Bar colours">
+<li class="tone-openai">OpenAI</li><li class="tone-anthropic">Anthropic</li><li class="tone-google">Google</li><li class="tone-other">Other labs</li>
+</ul>
+{% set waiting = board.models|length - n %}<p>{{ n }} ranked {{ "model" if n == 1 else "models" }}. A model needs a score on every one of {% for item in board.overall_info.parts %}<a href="{{ item.url }}" rel="noopener">{{ item.name }}</a>{{ ", " if not loop.last }}{% endfor %}.{% if board.weights == "all" and waiting %} {{ waiting }} {{ "model is" if waiting == 1 else "models are" }} still waiting on scores.{% endif %}</p>
+</div>
+{% else %}
+<p class="empty">No model in this group has a score on every benchmark yet.</p>
+{% endif %}
+</section>
+
+{% if board.benchmarks %}
+<nav class="bench-picker" aria-label="Choose a benchmark">
+<span>Benchmark</span>
+{% for item in board.benchmarks %}<a href="/models?bench={{ item.id }}#cost"{% if b and item.id == b.id %} aria-current="true"{% endif %}>{{ item.name }}</a>{% endfor %}
+</nav>
+{% endif %}
+
+<section id="cost" class="models-section">
+<h2>Cost and capability</h2>
+{% if b and board.scatter %}
+<p class="section-note">{{ b.name }} score against blended price per million tokens (three parts input to one part output). Up and to the left is better value. Price axis is logarithmic.</p>
+<figure class="chart">
+<svg class="scatter" viewBox="0 0 640 380" role="img" aria-labelledby="scatter-title">
+<title id="scatter-title">{{ b.name }} score by blended price for {{ board.scatter|length }} models</title>
+{% for t in [0, 0.25, 0.5, 0.75, 1] %}<line class="grid" x1="56" x2="620" y1="{{ 330 - t * 300 }}" y2="{{ 330 - t * 300 }}"/>{% endfor %}
+{% set values = board.scatter|map(attribute="value")|list %}
+<text class="tick" x="48" y="34" text-anchor="end">{{ "%g"|format(values|max) }}</text>
+<text class="tick" x="48" y="334" text-anchor="end">{{ "%g"|format(values|min) }}</text>
+{% for t in board.price_ticks %}<text class="tick" x="{{ 56 + t.x * 564 }}" y="352" text-anchor="middle">{{ t.label }}</text>{% endfor %}
+<text class="axis-label" x="620" y="374" text-anchor="end">Blended price per 1M tokens →</text>
+<text class="axis-label" x="56" y="12">↑ {{ b.name }}{% if b.unit %} ({{ b.unit }}){% endif %}</text>
+{% for p in board.scatter %}
+<g class="point"><title>{{ p.label }} · {{ score(p.value, b) }} · {{ money(p.price) }} per 1M tokens</title>
+<circle cx="{{ p.cx }}" cy="{{ p.cy }}" r="5"/>
+{% if p.label_box %}<text x="{{ p.label_x }}" y="{{ p.label_y }}" text-anchor="{{ p.anchor }}">{{ p.label }}</text>{% endif %}</g>
+{% endfor %}
+</svg>
+</figure>
+{% else %}
+<p class="empty">No sourced scores for this benchmark yet.</p>
+{% endif %}
+</section>
+
+<section id="heat" class="models-section">
+<h2>Score heat map</h2>
+{% if board.heat %}
+<p class="section-note">A stronger blue marks a better score within each benchmark column. A dash means the publisher hasn't reported a score for that model.</p>
+<div class="table-scroll">
+<table class="heat-table">
+<thead><tr><th scope="col">Model</th>{% for item in board.benchmarks %}<th scope="col"><a href="{{ item.url }}" rel="noopener">{{ item.name }}</a><small>{{ item.task }}</small></th>{% endfor %}</tr></thead>
+<tbody>
+{% for row in board.heat %}<tr><th scope="row">{{ row.model.label }}<small>{{ row.model.vendor }}</small></th>
+{% for cell in row.cells %}{% set item = board.benchmarks[loop.index0] %}{% if cell %}<td class="heat-{{ cell.level }}"><a href="{{ cell.source_url }}" rel="noopener" title="Source for {{ row.model.label }} on {{ item.name }}">{{ score(cell.value, item) }}</a></td>{% else %}<td class="heat-none">–</td>{% endif %}{% endfor %}</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+<div class="heat-legend" aria-hidden="true"><span>Weaker</span><i class="heat-0"></i><i class="heat-1"></i><i class="heat-2"></i><i class="heat-3"></i><i class="heat-4"></i><span>Stronger</span></div>
+{% else %}
+<p class="empty">No sourced scores yet.</p>
+{% endif %}
+</section>
+
+<section id="ranking" class="models-section">
+<h2>Ranking{% if b %} · {{ b.name }}{% endif %}</h2>
+{% if board.ranking %}
+<p class="section-note">Published by <a href="{{ b.url }}" rel="noopener">{{ b.publisher }}</a>. {{ "Higher is better." if b.higher_is_better else "Lower is better." }}</p>
+<ol class="bars">
+{% for r in board.ranking %}<li><span class="bar-name">{{ r.label }}<small>{{ r.vendor }}</small></span>
+<svg class="bar" viewBox="0 0 400 16" preserveAspectRatio="none" aria-hidden="true"><rect class="track" x="0" y="4" width="400" height="8" rx="4"/><rect class="fill" x="0" y="4" width="{{ [r.share * 400, 8]|max }}" height="8" rx="4"/></svg>
+<a class="bar-value" href="{{ r.scores[b.id].source_url }}" rel="noopener">{{ score(r.value, b) }}</a></li>
+{% endfor %}
+</ol>
+{% else %}
+<p class="empty">No sourced scores for this benchmark yet.</p>
+{% endif %}
+</section>
+
+<section id="best" class="models-section">
+<h2>Best model for each task</h2>
+{% if board.best %}
+<dl class="best-list">
+{% for item in board.best %}<div><dt>{{ item.task }}</dt><dd><strong>{{ item.model.label }}</strong><span>{{ score(item.value, item.benchmark) }} on <a href="{{ item.source_url }}" rel="noopener">{{ item.benchmark.name }}</a></span></dd></div>
+{% endfor %}
+</dl>
+{% else %}
+<p class="empty">No sourced scores yet.</p>
+{% endif %}
+</section>
+
+<section id="affordable" class="models-section">
+<h2>Most affordable</h2>
+<p class="section-note">Blended price per million tokens, from the provider's current list price.</p>
+<ol class="rank-list">
+{% for r in board.affordable[:8] %}<li><span>{{ r.label }}<small>{{ r.vendor }}</small></span><b>{{ money(r.price) }}</b></li>
+{% endfor %}
+</ol>
+</section>
+
+
+<section id="compare" class="models-section">
+<h2>Compare two models</h2>
+{% set first, second = board.compare %}
+<form class="compare-form" method="get" action="/models#compare">
+{% if b %}<input type="hidden" name="bench" value="{{ b.id }}">{% endif %}
+<label><span>First model</span><select name="a">{% for r in board.ordered %}<option value="{{ r.id }}"{% if first and r.id == first.id %} selected{% endif %}>{{ r.vendor }} · {{ r.label }}</option>{% endfor %}</select></label>
+<label><span>Second model</span><select name="b">{% for r in board.ordered %}<option value="{{ r.id }}"{% if second and r.id == second.id %} selected{% endif %}>{{ r.vendor }} · {{ r.label }}</option>{% endfor %}</select></label>
+<button class="button" type="submit">Compare</button>
+</form>
+{% if first and second %}
+<div class="table-scroll">
+<table class="compare-table">
+<thead><tr><th scope="col"><span class="visually-hidden">Detail</span></th><th scope="col">{{ first.label }}</th><th scope="col">{{ second.label }}</th></tr></thead>
+<tbody>
+<tr><th scope="row">Provider</th><td>{{ first.vendor }}</td><td>{{ second.vendor }}</td></tr>
+<tr><th scope="row">Tier in Aedrova</th><td>{{ first.tier }}</td><td>{{ second.tier }}</td></tr>
+<tr><th scope="row">Input price per 1M tokens</th><td>{{ money(first.input_price) }}</td><td>{{ money(second.input_price) }}</td></tr>
+<tr><th scope="row">Output price per 1M tokens</th><td>{{ money(first.output_price) }}</td><td>{{ money(second.output_price) }}</td></tr>
+<tr><th scope="row">Context window</th><td>{{ tokens(first.context) }}</td><td>{{ tokens(second.context) }}</td></tr>
+<tr><th scope="row">Longest reply</th><td>{{ tokens(first.max_output) }}</td><td>{{ tokens(second.max_output) }}</td></tr>
+<tr><th scope="row">Reads</th><td>{{ first.inputs|join(", ") }}</td><td>{{ second.inputs|join(", ") }}</td></tr>
+{% for item in board.benchmarks %}<tr><th scope="row">{{ item.name }}</th>
+{% for m in [first, second] %}{% set s = m.scores[item.id] %}<td>{% if s %}<a href="{{ s.source_url }}" rel="noopener">{{ score(s.value, item) }}</a>{% else %}–{% endif %}</td>{% endfor %}</tr>
+{% endfor %}
+</tbody>
+</table>
+</div>
+{% endif %}
+</section>
+
+<aside class="models-cta" aria-labelledby="models-cta-title">
+<div>
+<h2 id="models-cta-title">Use these models in one workspace</h2>
+<p>Aedrova puts these models next to your team's chat. Pick one for each request, or let Auto choose, and switch without moving your project to another app. Which models you can choose depends on your plan.</p>
+</div>
+<a class="button blue" href="{{ '/waitlist' if waitlist_only else '/download' }}">{{ 'Join the waitlist' if waitlist_only else 'Download Aedrova' }}</a>
+</aside>
+
+<section id="reports" class="models-section">
+<h2>Latest reports</h2>
+{% if board.reports %}
+<ul class="report-list">
+{% for r in board.reports %}<li><time datetime="{{ r.date }}">{{ r.date }}</time><h3>{{ r.title }}</h3><p>{{ r.summary }}</p></li>
+{% endfor %}
+</ul>
+{% else %}
+<p class="empty">No reports yet.</p>
+{% endif %}
+</section>
+</article>{% endblock %}

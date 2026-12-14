@@ -23,6 +23,10 @@ def test_team_is_server_rendered_on_dedicated_page(client):  # noqa: F811
             assert person["role"].replace("&", "&amp;") in markup
             assert person["bio"] in markup
         assert markup.count('class="team-member"') == 3
+        for slug, alias in (("ayansh-varma", "ayanshv"), ("abhinav-thirumala", "abhinavt")):
+            card = markup.split(f'id="{slug}"', 1)[1].split("</article>", 1)[0]
+            email = f"{alias}@aedrova.com"
+            assert f'href="mailto:{email}">{email}</a>' in card
         assert markup.count('class="team-photo"') == 3
         assert TEAM_MEMBERS[0]["role"] == "Co-Founder & CEO / CTO"
         for person in TEAM_MEMBERS[:3]:

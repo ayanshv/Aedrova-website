@@ -7,11 +7,11 @@
     <video class="film-video" poster="/static/overhead-pedestrians.jpg" muted loop playsinline preload="none" data-src="/static/overhead-pedestrians.mp4"></video>
   </div>
   <div class="hero-copy">
-    <h1 id="hero-heading" data-tools="slack,claude,stripe,github,notion,googlecalendar,supabase,posthog,figma,googledrive,codex,googleanalytics,vercel,buffer">
-      <span class="hero-line">Your team <span class="tool-slot" aria-hidden="true"><img class="first" src="/static/tools/slack.svg" alt="" width="80" height="80"></span> working</span>
-      <span class="hero-line"><span class="tool-slot" aria-hidden="true"><img class="first" src="/static/tools/claude.svg" alt="" width="80" height="80"></span> as one <span class="tool-slot" aria-hidden="true"><img class="first" src="/static/tools/stripe.svg" alt="" width="80" height="80"></span></span>
+    <h1 id="hero-heading" data-tools="openai,anthropic,gemini,slack,grok,deepseek,github,mistral,qwen,zai,notion,moonshot,minimax,figma,codex,claude,stripe,vercel,supabase,buffer,googledrive,googlecalendar,googleanalytics,posthog">
+      <span class="hero-line">Your team <span class="tool-slot" aria-hidden="true"><img class="first" src="/static/tools/openai.svg" alt="" width="80" height="80"></span> working</span>
+      <span class="hero-line"><span class="tool-slot" aria-hidden="true"><img class="first" src="/static/tools/anthropic.svg" alt="" width="80" height="80"></span> as one <span class="tool-slot" aria-hidden="true"><img class="first" src="/static/tools/gemini.svg" alt="" width="80" height="80"></span></span>
     </h1>
-    <p class="hero-lede"><span>Your team’s shared context.</span> <span>Your Aedrova agent.</span> <span>One workspace to build together.</span></p>
+    <p class="hero-lede"><span>Your team’s shared context.</span> <span>Your choice of AI model.</span> <span>One workspace to build together.</span></p>
     {% if waitlist_only %}<p class="hero-availability">Coming soon for Mac and Windows</p>{% endif %}
     <a class="button hero-cta" href="{{ "/waitlist" if waitlist_only else "/onboarding" }}">{{ "Join the waitlist" if waitlist_only else "Get started" }}</a>
     <div class="hero-meta">
@@ -36,19 +36,25 @@
     <h2 id="intro-heading" class="statement-line"><span>Your team already decided it.</span> Aedrova builds it, then waits for your yes.</h2>
   </section>
 
-  <section class="story-section chapters" id="how-it-works" aria-label="Ask, watch and approve" data-chapters>
+  <section class="story-section chapters" id="how-it-works" aria-label="Bring context, choose a model, build and approve" data-chapters>
     <div class="chapter-track">
       <div class="chapter-steps">
         <div class="step current" data-step="0">
           <h3>Nobody explains it twice</h3>
           <p>The thread, the pinned decision and the file are already there when you ask.</p>
         </div>
-        <div class="step" data-step="1" id="build-evidence">
+        <div class="step" data-step="1" id="model-choice">
+          <h3>Switch models. Keep the project context.</h3>
+          <p>Preview 21 models from 10 providers, including OpenAI, Anthropic, Google, xAI and DeepSeek.</p>
+          <p>Choose the main agent’s model beside Send or let Aedrova Auto decide. Each Bud runs independently with its own model settings.</p>
+          <a class="story-link" href="/product#model-choice">Explore all 21 models</a>
+        </div>
+        <div class="step" data-step="2" id="build-evidence">
           <h3>From “let’s” to “it’s ready”</h3>
           <p>Aedrova works in a copy of your project, step by step.</p>
           <a class="story-link" href="/product#building">How building works</a>
         </div>
-        <div class="step" data-step="2">
+        <div class="step" data-step="3">
           <h3>Nothing lands without you</h3>
           <p>Read the changes first. Applying them and publishing them are separate approvals.</p>
         </div>
@@ -72,6 +78,26 @@
           <figcaption>The Aedrova desktop app, shown with sample data · Illustrated request · Your workspace permissions apply</figcaption>
         </figure>
         <figure class="screen" data-screen="1">
+          <div class="device model-demo">
+            <fieldset>
+              <legend>Choose the main agent’s model</legend>
+              {% for mark, name, vendor in [('', 'Aedrova Auto', 'Default'), ('openai','GPT-6.2 Sol','OpenAI'), ('claude','Claude Opus 5.5','Anthropic'), ('gemini','Gemini 4 Carbon','Google')] %}
+              <label>
+                <input type="radio" name="model-preview" value="{{ name }}"{% if loop.first %} checked{% endif %}>
+                {% if mark %}<img src="/static/models/{{ mark }}.svg" width="20" height="20" alt="">{% else %}<img src="/static/brand.png" width="20" height="20" alt="">{% endif %}
+                <strong>{{ name }}</strong><small>{{ vendor }}</small>
+              </label>
+              {% endfor %}
+            </fieldset>
+            <a class="more-models" href="/product#model-choice">And 18 more models <span aria-hidden="true">›</span></a>
+            <div class="model-message">
+              <p><b>@Aedrova</b> make the invite step optional</p>
+              <div><img src="/static/brand.png" width="16" height="16" alt=""><output aria-live="polite">Aedrova Auto</output> <span aria-hidden="true">↑</span></div>
+            </div>
+          </div>
+          <figcaption>Interactive preview · Change the model above to see it beside Send. No request is sent.</figcaption>
+        </figure>
+        <figure class="screen" data-screen="2">
           <div class="device">
             <div class="build-run">
           <div class="build-ask"><span class="avatar">SR</span><div><b>Sam Rivera</b><span><em>@Aedrova</em> make the invite step optional</span></div></div>
@@ -86,7 +112,7 @@
           </div>
           <figcaption>Illustrated build with sample data</figcaption>
         </figure>
-        <figure class="screen" data-screen="2">
+        <figure class="screen" data-screen="3">
           <div class="device">
             <div class="build-review">
           <div class="review-files"><span class="current">onboarding/invite.py</span><span>onboarding/steps.py</span><span>tests/test_hints.py</span></div>

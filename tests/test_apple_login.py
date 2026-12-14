@@ -23,7 +23,8 @@ def test_apple_uses_existing_pkce_state_cookie_and_limit(tmp_path):
     )
     with TestClient(app) as client:
         page = client.get("/account?plan=annual")
-        assert "Sign in with Apple" in page.text
+        assert page.url.path == "/signin"
+        assert "Continue with Apple" in page.text
         response = client.get("/auth/apple?plan=annual", follow_redirects=False)
         assert response.status_code == 303
         query = parse_qs(urlsplit(response.headers["location"]).query)

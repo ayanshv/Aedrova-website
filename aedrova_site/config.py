@@ -32,6 +32,8 @@ class Config:
     production: bool = False
     deployment_environment: str = "unspecified"
     waitlist_only: bool = False
+    email_auth_enabled: bool = False
+    public_sign_in_enabled: bool = False
     apple_login_enabled: bool = False
     supabase_database: bool = False
     db_pool_size: int = 5
@@ -53,6 +55,10 @@ class Config:
     apns_team_id: str = ""
     apns_topic: str = "com.aedrova.desktop"
     fcm_service_account: str = field(default="", repr=False)
+    openrouter_enabled: bool = False
+    openrouter_key: str = field(default="", repr=False)
+    openrouter_extensions: dict = field(default_factory=dict)
+    openrouter_approved: dict = field(default_factory=dict)
     openai_key: str = field(default="", repr=False)
     anthropic_key: str = field(default="", repr=False)
     dots_enabled: bool = False
@@ -67,6 +73,7 @@ class Config:
     buffer_bud_client_secret: str = field(default="", repr=False)
     buffer_bud_writes: bool = False
     social_publishing_enabled: bool = False
+    buffer_primary_social: bool = False
     notion_bud_client_id: str = ""
     notion_bud_client_secret: str = field(default="", repr=False)
     notion_bud_writes: bool = False
@@ -125,6 +132,8 @@ class Config:
     budget_alert_thresholds: str = "75,90"
     free_enabled: bool = False
     early_access_enabled: bool = False
+    # Allowances early-access gifts use: "monthly" is Pro-sized, "annual" is Teams-sized.
+    early_access_plan: str = "annual"
     plans: dict = field(default_factory=dict)
     models: dict = field(default_factory=dict)
     download_path: str = ""
@@ -133,6 +142,22 @@ class Config:
     legal_ready: bool = False
     # Shared password for the invited beta download. Empty keeps downloads ungated.
     beta_password: str = field(default="", repr=False)
+    # Private Cloudflare R2 bucket holding the beta installer; links are signed and short-lived.
+    r2_endpoint: str = ""
+    r2_bucket: str = ""
+    r2_access_key_id: str = field(default="", repr=False)
+    r2_secret_access_key: str = field(default="", repr=False)
+
+    @property
+    def beta_download_ready(self):
+        """Only the password-gated beta serves the R2 installer, never an open download."""
+        return bool(
+            self.beta_password
+            and self.r2_endpoint.startswith("https://")
+            and self.r2_bucket
+            and self.r2_access_key_id
+            and self.r2_secret_access_key
+        )
 
     def managed_ai_for(self, workspace):
         return self.gateway_enabled and (
@@ -150,7 +175,28 @@ class Config:
             ):
                 config_file = os.environ.get("AEDROVA_" + name.upper() + "_FILE")
                 if config_file:
-                    kwargs[name] = json.loads(Path(config_file).read_text())
+                    path = Path(config_file)
+                    values = json.loads(path.read_text())
+                    if name == "models" and "include" in values:
+                        filenames = values.pop("include")
+                        if isinstance(filenames, str):
+                            filenames = [filenames]
+                        if not isinstance(filenames, list) or not filenames:
+                            raise ValueError(
+                                "Model includes must name files in the same directory."
+                            )
+                        for filename in filenames:
+                            if not isinstance(filename, str) or Path(filename).name != filename:
+                                raise ValueError(
+                                    "Model includes must name files in the same directory."
+                                )
+                            included = json.loads(path.with_name(filename).read_text())
+                            if "include" in included or included.keys() & values.keys():
+                                raise ValueError(
+                                    "Model includes must define distinct provider profiles."
+                                )
+                            values.update(included)
+                    kwargs[name] = values
                     continue
             if raw is None:
                 continue
@@ -158,7 +204,14 @@ class Config:
                 kwargs[name] = raw.lower() == "true"
             elif item.type is int:
                 kwargs[name] = int(raw)
-            elif name in {"plans", "models", "usage_limits", "azure_openai_deployments"}:
+            elif name in {
+                "openrouter_extensions",
+                "openrouter_approved",
+                "plans",
+                "models",
+                "usage_limits",
+                "azure_openai_deployments",
+            }:
                 kwargs[name] = json.loads(raw)
             else:
                 kwargs[name] = raw
@@ -171,6 +224,16 @@ class Config:
             raise ValueError("The push webhook secret needs at least 32 characters.")
         if self.beta_password and len(self.beta_password) < 12:
             raise ValueError("The beta password needs at least 12 characters.")
+        if self.buffer_primary_social and not (
+            self.dots_enabled
+            and self.social_publishing_enabled
+            and self.origin.startswith("https://")
+            and self.buffer_bud_client_id
+            and self.buffer_bud_client_secret
+        ):
+            raise ValueError(
+                "Configure Buffer account sign-in before switching the social catalog."
+            )
         for name, minimum, maximum in (
             ("db_pool_size", 1, 50),
             ("db_max_overflow", 0, 50),
@@ -347,7 +410,10 @@ class Config:
             or urlparse(self.origin).scheme != "http"
         ):
             raise ValueError("Development AI is restricted to private loopback SQLite testing.")
-        if self.gateway_enabled:
+        from aedrova_site import openrouter
+
+        openrouter.validate(self)
+        if self.gateway_enabled and not self.openrouter_enabled:
             if not self.models:
                 raise ValueError("Managed AI requires approved models and rates.")
             for provider in self.models:
@@ -393,7 +459,7 @@ class Config:
             )
         if type(self.bud_task_max_steps) is not int or not 1 <= self.bud_task_max_steps <= 200:
             raise ValueError("Configure a bounded Bud task step limit between 1 and 200.")
-        if self.bud_tasks_enabled:
+        if self.bud_tasks_enabled and not self.openrouter_enabled:
             if "codex" not in self.models:
                 raise ValueError("Bud tasks require approved codex model rates.")
             if self.bud_model_provider == "openai" and not self.openai_key:
@@ -403,6 +469,10 @@ class Config:
         usage_policy = policies(self.usage_limits)
         if min(self.company_budget_microusd, self.free_pool_microusd) <= 0:
             raise ValueError("Company and Free pool budgets must be positive.")
+        if self.early_access_plan not in ("monthly", "annual"):
+            raise ValueError(
+                "Early access plan must be monthly (Pro-sized) or annual (Teams-sized)."
+            )
         if self.early_access_enabled and (not self.free_enabled or self.waitlist_only):
             raise ValueError("Early access requires enabled Free access outside waitlist mode.")
         if self.free_enabled and not (
@@ -426,9 +496,76 @@ class Config:
                 raise ValueError("Plan limits must match the published beta policy.")
             if plan.get("currency", "usd") != "usd":
                 raise ValueError("This beta checkout currently supports USD plans.")
+        codex = self.models.get("codex", {})
+        if (
+            self.bud_tasks_enabled
+            and self.bud_model_provider == "azure"
+            and codex.get("build_reasoning_effort")
+        ):
+            model_id = codex["id"]
+            if self.azure_openai_deployment != self.azure_openai_deployments.get(
+                model_id, model_id
+            ):
+                raise ValueError(
+                    "The Azure Bud deployment must explicitly match the approved model profile."
+                )
         for provider, model in self.models.items():
             if provider not in {"codex", "claude_code"} or not model.get("id"):
                 raise ValueError("Configure an explicitly approved provider model.")
+            if "reasoning_efforts" in model or "build_reasoning_effort" in model:
+                efforts = model.get("reasoning_efforts")
+                effort = model.get("build_reasoning_effort")
+                if (
+                    provider != "codex"
+                    or not isinstance(efforts, list)
+                    or any(
+                        not isinstance(value, str)
+                        or value not in ("none", "minimal", "low", "medium", "high", "xhigh", "max")
+                        for value in efforts
+                    )
+                    or effort not in efforts
+                ):
+                    raise ValueError("Configure a supported Responses reasoning effort for builds.")
+            if "claude_effort" in model and (
+                provider != "claude_code"
+                or model["claude_effort"] not in ("low", "medium", "high", "xhigh", "max")
+            ):
+                raise ValueError("Configure a supported Claude effort.")
+            for key in (
+                "max_input_tokens",
+                "max_output_tokens",
+                "cache_read_rate",
+                "cache_write_rate",
+                "cache_long_write_rate",
+            ):
+                if key in model and (type(model[key]) is not int or model[key] <= 0):
+                    raise ValueError("Model capacity and cache rates must be positive integers.")
+            choices = model.get("choices", [])
+            if not isinstance(choices, list):
+                raise ValueError("Configure selectable models as a list of profiles.")
+            seen = {model["id"]}
+            for choice in choices:
+                if (
+                    not isinstance(choice, dict)
+                    or not isinstance(choice.get("id"), str)
+                    or not choice["id"]
+                    or choice["id"] in seen
+                    or not isinstance(choice.get("label"), str)
+                    or any(
+                        type(choice.get(rate)) is not int or choice[rate] <= 0
+                        for rate in (
+                            "input_rate",
+                            "output_rate",
+                            "cache_read_rate",
+                            "cache_write_rate",
+                            "cache_long_write_rate",
+                        )
+                    )
+                ):
+                    raise ValueError("Selectable models need unique IDs, labels, and rates.")
+                seen.add(choice["id"])
+            if model.get("research_model", model["id"]) not in seen:
+                raise ValueError("Auto research must select a configured model.")
             for key in ("input_rate", "output_rate"):
                 if type(model.get(key)) is not int or model[key] <= 0:
                     raise ValueError("Configure micro-USD per million token rates for every model.")

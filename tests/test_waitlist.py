@@ -23,7 +23,7 @@ def test_waitlist_replaces_entry_points_and_blocks_signup(client):
         page = client.get(path)
         assert page.status_code == 200
         assert "Join waitlist today" in page.text
-        assert 'href="/account?plan=' not in page.text
+        assert 'href="/signup?plan=' not in page.text
         assert 'href="/onboarding"' in page.text
     assert client.get("/onboarding").status_code == 200
     for path in ("/account", "/auth/google"):

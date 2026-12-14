@@ -90,7 +90,7 @@ from aedrova_site.bud_tools.http import Uncertain
 from aedrova_site.bud_tools.registry import Toolset, validate
 from aedrova_site.credential_patterns import credential_rules
 from aedrova_site.store import Denied
-from aedrova_site.store_errors import BudgetExhausted, ShortOfBudget
+from aedrova_site.store_errors import BudgetExhausted, RunBusy, ShortOfBudget
 
 LOG = logging.getLogger(__name__)
 MAX_STEPS = 25
@@ -327,6 +327,12 @@ BUILTINS = [
         "Search this workspace's recent activity: earlier tasks, builds, actions and findings.",
         "query",
         200,
+    ),
+    _builtin(
+        "task_lookup",
+        "Read the status and report of an earlier task with a task ID from activity_search.",
+        "task",
+        36,
     ),
     _builtin(
         "record_finding",
@@ -721,6 +727,12 @@ class _Run:
                 response = self.deps.model.respond(
                     self.task, self.instructions, self.conversation["items"], self._functions()
                 )
+            except RunBusy:
+                # A build or another Bud may currently own the workspace's only slot.
+                self._save()
+                self.tasks.defer(self.id, self.tasks.now() + 15, worker_id=self.worker)
+                self._close()
+                raise _Stop("retry") from None
             except Denied as error:
                 if str(error) == UNAVAILABLE:
                     self._retry_later()
@@ -1948,9 +1960,27 @@ class _Run:
         return UNTRUSTED + "\n".join(
             f"- {time.strftime('%Y-%m-%d', time.gmtime(r['created']))} {r['kind']}: "
             f"{_short(r['summary'])}"
+            + (f" (task {_short(r['task'])})" if r.get("task") else "")
             + (" (" + ", ".join(_short(ref) for ref in r["refs"][:3]) + ")" if r["refs"] else "")
             for r in rows
         )
+
+    def _builtin_task_lookup(self, args):
+        try:
+            prior = self.tasks.get(args["task"])
+        except LookupError:
+            return "No accessible task with that ID."
+        if (
+            prior["workspace"] != self.task["workspace"]
+            or prior["assigned_by"] != self.task["assigned_by"]
+        ):
+            return "No accessible task with that ID."
+        result = prior.get("result") or {}
+        report = str(result.get("report") or "")[:8000]
+        text = f"Task {prior['id']}: {_short(prior['title'])} ({prior['state']})\n{report}"
+        if credential_rules(text.encode()):
+            return WITHHELD
+        return UNTRUSTED + _inert(text)
 
     def _builtin_record_finding(self, args):
         summary = args["summary"].strip()

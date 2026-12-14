@@ -13,6 +13,7 @@
       <div class="team-member-details">
         <h4 id="team-member-founders-{{ loop.index }}">{{ member.name }}</h4>
         <p>{{ member.role }}</p>
+        {% if member.email %}<a href="mailto:{{ member.email }}">{{ member.email }}</a>{% endif %}
         <p class="team-bio">{{ member.bio }}</p>
       </div>
     </article>

@@ -381,6 +381,14 @@ button, summary { -webkit-user-select: none; user-select: none; }
 .plans .plan h2, .plans .plan .price { color: var(--text); }
 .plans .plan.recommended .button { background: #1f5fe0; color: #fff; }
 .plans .plan p, .plans .plan li { font-size: 14px; }
+.plans .plan.enterprise-highlight {
+  outline: 2px solid #4779e6;
+  outline-offset: -2px;
+}
+.plans .enterprise-highlight .enterprise-recommendation {
+  color: var(--text);
+  font-weight: 700;
+}
 .plans .price small { display: inline-block; font-size: 13px; }
 
 /* Reading pages: a comfortable measure and clear steps between topics. */

@@ -1,9 +1,44 @@
 {
   "codex": {
-    "id": "gpt-5.3-codex",
-    "input_rate": 1750000,
-    "output_rate": 14000000,
-    "cache_read_rate": 175000,
-    "max_input_tokens": 200000
+    "id": "gpt-6.2-sol",
+    "input_rate": 2000000,
+    "output_rate": 10000000,
+    "cache_read_rate": 100000,
+    "max_input_tokens": 272000,
+    "max_output_tokens": 128000,
+    "reasoning_efforts": [
+      "low",
+      "medium",
+      "high",
+      "xhigh",
+      "max"
+    ],
+    "build_reasoning_effort": "max",
+    "cache_write_rate": 2500000,
+    "cache_long_write_rate": 5000000,
+    "label": "GPT-6.2 Sol",
+    "research_model": "gpt-6.3-astra",
+    "choices": [
+      {
+        "id": "gpt-6.3-astra",
+        "label": "GPT-6.3 Astra",
+        "input_rate": 8000000,
+        "output_rate": 40000000,
+        "cache_read_rate": 400000,
+        "cache_write_rate": 10000000,
+        "cache_long_write_rate": 20000000,
+        "high_usage": true
+      },
+      {
+        "id": "gpt-6.2-astra",
+        "label": "GPT-6.2 Astra",
+        "input_rate": 8000000,
+        "output_rate": 40000000,
+        "cache_read_rate": 400000,
+        "cache_write_rate": 10000000,
+        "cache_long_write_rate": 20000000,
+        "high_usage": true
+      }
+    ]
   }
 }

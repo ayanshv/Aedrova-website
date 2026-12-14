@@ -979,3 +979,46 @@ def test_vendor_error_text_never_blocks_the_task_and_reaches_the_model_marked(en
     assert head == "This action failed: Linear returned an error.\n"
     assert tail == vendor_text
     assert env.tasks.steps(task["id"])[0]["summary"] == "Linear returned an error."
+
+
+def test_task_lookup_returns_only_same_requesters_workspace_report(env):
+    prior = env.task()
+    env.tasks.transition(prior["id"], "running", worker_id=WORKER)
+    env.tasks.transition(
+        prior["id"], "completed", result={"report": "Refund scope confirmed."}, worker_id=WORKER
+    )
+    foreign = env.tasks.create(
+        str(uuid4()),
+        str(uuid4()),
+        env.user,
+        "Private project task",
+        title="Private project task",
+        billing_workspace=str(uuid4()),
+    )
+    env.tasks.lease("foreign-worker")
+    model = ScriptedModel(
+        assess(),
+        call("task_lookup", {"task": prior["id"]}, call_id="prior"),
+        call("task_lookup", {"task": foreign["id"]}, call_id="foreign"),
+        finish("Reviewed the prior refund work."),
+    )
+    run_task(env.task(request="Review prior refund work"), env.deps(model), WORKER)
+    seen = {item.get("call_id"): item.get("output") for item in model.calls[-1]["input"]}
+    assert "Refund scope confirmed." in seen["prior"]
+    assert seen["foreign"] == "No accessible task with that ID."
+
+
+def test_bud_waits_for_workspace_capacity(env):
+    from aedrova_site.store_errors import RunBusy
+
+    def busy():
+        raise RunBusy("The builder holds this workspace's slot.")
+
+    model = ScriptedModel(busy, assess(), finish("Done once capacity freed up."))
+    task = env.task()
+    assert run_task(task, env.deps(model), WORKER) == "retry"
+    assert env.tasks.lease(WORKER) is None
+    assert not env.functions.replies
+    env.clock.now += 15
+    assert run_task(env.tasks.lease(WORKER), env.deps(model), WORKER) == "completed"
+    assert len(env.functions.replies) == 1
