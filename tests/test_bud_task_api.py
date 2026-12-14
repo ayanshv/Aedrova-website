@@ -126,6 +126,7 @@ def test_create_and_read_own_task(env):
             "state": "done",
             "summary": "Read 3 pull requests",
             "external_ref": "https://github.com/a/b/pull/1",
+            "card": None,
         }
     ]
     assert "private" not in json.dumps(detail) and not set(HIDDEN) & set(detail["task"])
@@ -251,6 +252,7 @@ def test_approve_by_admin_ok_by_member_denied(env):
         "preview": "Open a pull request",
         "state": "pending",
         "created": approval["created"],
+        "card": None,
     }
     path = f"/api/buds/approvals/{approval['id']}"
     denied = call(e, "POST", path, e.member, json={"approve": True})
@@ -576,6 +578,7 @@ def test_parent_detail_shows_a_part_approval_with_its_bud(env):
             "preview": "Comment on the PR",
             "state": "pending",
             "created": approval["created"],
+            "card": None,
             "task": review["id"],
             "name": "Reviewer",
         }
@@ -635,3 +638,27 @@ def test_primary_delegation_is_private_and_retries_do_not_restart_cancelled_task
     assert call(e, "POST", "/api/buds/tasks/" + task["id"] + "/cancel", e.owner).status_code == 200
     again = call(e, "POST", route, e.owner, json=body).json()["task"]
     assert again["id"] == task["id"] and again["state"] == "cancelled"
+
+
+def test_detail_returns_cards_on_steps_and_the_approval(env):
+    e = env
+    task = assign(e).json()["task"]
+    worker = "worker-" + task["id"]
+    while (leased := e.tasks.lease(worker)) and leased["id"] != task["id"]:
+        worker += "+"
+    e.tasks.transition(task["id"], "running", worker_id=worker)
+    card = {"kind": "google_doc", "file": "doc-1", "title": "Plan"}
+    step = e.tasks.start_step(task["id"], "google_docs.edit", {"file": "doc-1"}, worker_id=worker)
+    e.tasks.finish_step(step["id"], "done", summary="Edited", card=card, worker_id=worker)
+    plain = e.tasks.start_step(task["id"], "github.pulls", {}, worker_id=worker)
+    e.tasks.finish_step(plain["id"], "done", summary="Read", worker_id=worker)
+    e.tasks.request_approval(
+        task["id"], 3, "Edit document", worker_id=worker, card={**card, "change": "x"}, guard="r9"
+    )
+
+    detail = call(e, "GET", f"/api/buds/tasks/{task['id']}", e.owner).json()
+
+    assert [s["card"] for s in detail["steps"]] == [card, None]
+    assert detail["approval"]["card"] == {**card, "change": "x"}
+    assert detail["approval"]["preview"] == "Edit document"
+    assert "guard" not in detail["approval"] and "r9" not in json.dumps(detail)

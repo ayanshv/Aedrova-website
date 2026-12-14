@@ -44,8 +44,8 @@ TASK_FIELDS = (
     "created",
     "updated",
 )
-STEP_FIELDS = ("seq", "tool", "state", "summary", "external_ref")
-APPROVAL_FIELDS = ("id", "step", "preview", "state", "created")
+STEP_FIELDS = ("seq", "tool", "state", "summary", "external_ref", "card")
+APPROVAL_FIELDS = ("id", "step", "preview", "state", "created", "card")
 CHILD_FIELDS = ("id", "dot", "title", "state")
 HANDOFF_GONE = "That Bud is no longer in this workspace."
 HANDOFF_UNCHECKED = "Could not check this Bud right now."
