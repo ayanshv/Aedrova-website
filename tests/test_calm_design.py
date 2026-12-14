@@ -603,7 +603,7 @@ def test_the_headline_carries_real_tool_icons_and_says_what_is_planned(site):
     page = html(site)
 
     names = re.search(r'<h1 id="hero-heading" data-tools="([a-z,]+)"', page)[1].split(",")
-    assert len(names) == len(set(names)) == 26
+    assert len(names) == len(set(names)) == 25
     marks = "openai anthropic gemini grok qwen zai deepseek moonshot mistral minimax"
     assert set(marks.split()) <= set(names)
     for name in names:
@@ -612,6 +612,30 @@ def test_the_headline_carries_real_tool_icons_and_says_what_is_planned(site):
         assert "<filter" not in tile.text, name  # blur filters make the icon soft
     assert page.count('class="tool-slot" aria-hidden="true"') == 3
     assert "Google Drive, Calendar, Analytics and PostHog are planned." in page
+
+
+AI_PROVIDERS = "openai anthropic gemini grok qwen zai deepseek moonshot mistral minimax".split()
+
+
+def test_the_headline_leads_with_ai_providers_and_mixes_in_connections(site):
+    page = html(site)
+    names = re.search(r'<h1 id="hero-heading" data-tools="([a-z,]+)"', page)[1].split(",")
+    assert "instagram" not in names
+    # The three icons on first load are providers, and match the start of the cycle.
+    shown = re.findall(r'class="tool-slot" aria-hidden="true"><img class="first" src="/static/tools/([a-z]+)\.svg"', page)
+    assert shown == names[:3] and set(shown) <= set(AI_PROVIDERS)
+    # Every provider appears before the connections take over, with a connection
+    # arriving after every two or three providers.
+    last = max(names.index(name) for name in AI_PROVIDERS)
+    runs, run = [], 0
+    for name in names[: last + 1]:
+        if name in AI_PROVIDERS:
+            run += 1
+        else:
+            runs.append(run)
+            run = 0
+    runs.append(run)
+    assert all(2 <= length <= 3 for length in runs), runs
 
 
 @pytest.mark.parametrize("width", [320, 390, 768, 1440])
