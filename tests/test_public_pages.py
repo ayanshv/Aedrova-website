@@ -237,7 +237,7 @@ def test_support_and_policy_links_are_public_and_consistent(client):
         assert response.status_code == 200
         assert "tel:" not in response.text
         assert "contact@aedrova.com" in response.text
-        assert "October 21, 2026" in response.text
+        assert ("December 13, 2026" if path == "/privacy" else "October 21, 2026") in response.text
         assert "Business name: Aedrova." in response.text
         assert "do not represent it as a registered corporation" in response.text
         assert "Aedrova, Inc." not in response.text
@@ -275,3 +275,11 @@ def test_plans_renders_selected_interval_without_javascript(client, query, inter
         if "data-billing-choice" in attrs and attrs.get("aria-current") == "true"
     ]
     assert selected == [interval]
+
+
+def test_privacy_names_the_ai_routing_service_and_model_providers(client):
+    text = client.get("/privacy").text
+    assert "may use OpenAI or Anthropic, or a coding runtime" not in text
+    assert "OpenRouter" in text and "zero data retention" in text
+    for vendor in ("xAI", "DeepSeek", "Qwen", "Z.ai", "Moonshot AI", "Mistral", "MiniMax"):
+        assert vendor in text, vendor
