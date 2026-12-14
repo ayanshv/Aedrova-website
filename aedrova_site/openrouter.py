@@ -17,6 +17,7 @@ URL = "https://openrouter.ai/api/v1/responses"
 INVENTORY = Path(__file__).with_name("router_models.json")
 HAIKU = "anthropic/claude-haiku-5.5"
 EFFORTS = ("low", "medium", "high", "xhigh")
+AUTO_BUILD_CEILING = "high"
 MODELS = json.loads(INVENTORY.read_text()) if INVENTORY.exists() else {}
 
 
@@ -121,9 +122,16 @@ def profiles(config, store, workspace):
             in config.openrouter_extensions.get(key, []),
             "provider": "codex",
             "reasoning_efforts": efforts,
-            **({"build_reasoning_effort": efforts[-1]} if efforts else {}),
+            **({"build_reasoning_effort": build_effort(efforts)} if efforts else {}),
         }
     return result
+
+
+def build_effort(efforts):
+    """Auto builds use the strongest approved effort up to High; Extra high stays manual."""
+    ceiling = EFFORTS.index(AUTO_BUILD_CEILING)
+    capped = [e for e in efforts if EFFORTS.index(e) <= ceiling]
+    return capped[-1] if capped else efforts[0]
 
 
 def unavailable(store, model, status):
