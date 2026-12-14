@@ -93,7 +93,7 @@ class Providers:
                     "properties": {"title": {"type": "title", "title": [{"plain_text": title}]}},
                 },
             )
-        match = re.fullmatch(r"/v1/blocks/([0-9a-f-]{36})/children\?page_size=20", path)
+        match = re.fullmatch(r"/v1/blocks/([0-9a-f-]{36})/children\?page_size=100", path)
         if match and match[1] in PAGES:
             _, lines = PAGES[match[1]]
             blocks = [
@@ -205,7 +205,9 @@ def notes_report(output):
     if page is None:
         return None
     records = page["records"]
-    return f"{records['title'][0]} (Notion): " + "; ".join(b["text"] for b in records["blocks"])
+    return f"{records['title'][0]} (Notion): " + "; ".join(
+        line.removeprefix("- ") for line in records["text"].splitlines()
+    )
 
 
 def team_results(output):

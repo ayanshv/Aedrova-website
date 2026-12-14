@@ -607,3 +607,25 @@ def test_part_approval_decided_through_the_parent_view(env):
     path = f"/api/buds/approvals/{by_admin['id']}"
     assert call(e, "POST", path, e.admin, json={"approve": False}).status_code == 200
     assert e.tasks.approval(by_admin["id"])["state"] == "rejected"
+
+
+def test_primary_delegation_is_private_and_retries_do_not_restart_cancelled_task(env):
+    e = env
+    body = {
+        "workspace": e.workspace,
+        "dot": e.dot,
+        "question": str(uuid4()),
+        "request": "Compare the two approaches and return a recommendation.",
+    }
+    route = "/api/buds/tasks/delegate"
+    refused = call(e, "POST", route, e.outsider, json=body)
+    assert refused.status_code == 403
+    assert e.channel_calls == []
+    first = call(e, "POST", route, e.owner, json=body)
+    assert first.status_code == 200, first.text
+    task = first.json()["task"]
+    assert e.channel_calls == ["/rest/v1/rpc/append_bud_message"]
+    assert call(e, "GET", "/api/buds/tasks/" + task["id"], e.member).status_code == 404
+    assert call(e, "POST", "/api/buds/tasks/" + task["id"] + "/cancel", e.owner).status_code == 200
+    again = call(e, "POST", route, e.owner, json=body).json()["task"]
+    assert again["id"] == task["id"] and again["state"] == "cancelled"

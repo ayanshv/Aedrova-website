@@ -15,7 +15,9 @@ import httpx
 from fastapi import Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from aedrova_site import ai_provider
+from aedrova_site import ai_provider, openrouter
+from aedrova_site.bud_tasks import anthropic
+from aedrova_site.gateway import cost as model_cost
 from aedrova_site.research import MODEL
 from aedrova_site.store import Denied
 
@@ -137,16 +139,31 @@ class Translations:
             raise Denied("Translate a smaller batch.")
 
         context = self.identity.billing_context(session, workspace)
+        plan = self.store.member_plan(workspace, user, context["billing_workspace"])
+        routed = self.config.openrouter_enabled
+        free = plan == "free" and not routed
         if (
             not self.config.gateway_enabled
-            or not ai_provider.key(self.config)
+            or (not routed and not free and not ai_provider.key(self.config))
             or self.config.waitlist_only
         ):
             raise Denied(
                 "Translation requires the included AI service. Originals remain available."
             )
+        model = ai_provider.free_profile(self.config) if free else MODEL
+        if routed:
+            model = openrouter.select(self.config, self.store, workspace, plan, tier="Fast")
+            url, headers = openrouter.URL, openrouter.headers(self.config)
+        elif free:
+            url = "https://api.anthropic.com/v1/messages"
+            headers = {
+                "x-api-key": self.config.anthropic_key,
+                "anthropic-version": "2023-06-01",
+            }
+        else:
+            url, headers = ai_provider.responses_url(self.config), ai_provider.headers(self.config)
         key = hashlib.sha256(
-            json.dumps([user, workspace, language, texts], ensure_ascii=False).encode()
+            json.dumps([user, workspace, model["id"], language, texts], ensure_ascii=False).encode()
         ).hexdigest()
         with self.lock:
             cached = self.cache.get(key)
@@ -193,9 +210,34 @@ class Translations:
                     }
                 },
             }
+            if free:
+                body = {
+                    "model": model["id"],
+                    "system": instruction,
+                    "max_tokens": output_limit,
+                    "messages": [{"role": "user", "content": body["input"]}],
+                    "output_config": {
+                        "format": {
+                            "type": "json_schema",
+                            "schema": body["text"]["format"]["schema"],
+                        },
+                    },
+                    "service_tier": "standard_only",
+                }
+            if routed:
+                body = openrouter.payload(model, body)
             input_limit = len(json.dumps(body).encode()) + 2048
             amount = math.ceil(
-                (input_limit * MODEL["input_rate"] + output_limit * MODEL["output_rate"]) / 1000000
+                (
+                    input_limit
+                    * (
+                        model["cache_long_write_rate"]
+                        if free
+                        else model.get("cache_write_rate", model["input_rate"])
+                    )
+                    + output_limit * model["output_rate"]
+                )
+                / 1000000
             )
             owned = self.store.create_run(
                 user,
@@ -205,14 +247,14 @@ class Translations:
                 billing_workspace=context["billing_workspace"],
             )
             run = self.store.run(owned["token"])
-            reservation, _ = self.store.reserve(run, key, amount, MODEL)
+            reservation, _ = self.store.reserve(run, key, amount, model)
             sent = True
             with self.client.stream(
                 "POST",
-                ai_provider.responses_url(self.config),
+                url,
                 json=body,
                 headers={
-                    **ai_provider.headers(self.config),
+                    **headers,
                     "Idempotency-Key": reservation,
                     "Accept-Encoding": "identity",
                 },
@@ -228,6 +270,9 @@ class Translations:
                         raise ValueError("Translation exceeded response bounds")
                     chunks.extend(chunk)
             data = json.loads(chunks)
+            openrouter.check_identity(data, model)
+            if free:
+                data = anthropic.normalise(data)
             usage = data.get("usage", {})
             i, o = usage.get("input_tokens"), usage.get("output_tokens")
             valid = (
@@ -236,11 +281,7 @@ class Translations:
                 and 0 <= i <= input_limit
                 and 0 <= o <= output_limit
             )
-            cost = (
-                math.ceil((i * MODEL["input_rate"] + o * MODEL["output_rate"]) / 1000000)
-                if valid
-                else None
-            )
+            cost = model_cost(usage, model) if valid else None
             self.store.settle(reservation, cost)
             reservation = None
             if data.get("status") != "completed":
@@ -260,7 +301,9 @@ class Translations:
             ):
                 raise ValueError("Invalid translation batch")
             result = [restore(t, p[1]) for t, p in zip(result, prepared, strict=True)]
-            if ai_provider.leaked(self.config, json.dumps(result)):
+            if ai_provider.leaked(self.config, json.dumps(result)) or (
+                free and self.config.anthropic_key in json.dumps(result)
+            ):
                 raise ValueError("Sensitive provider output")
             with self.lock:
                 self.cache[key] = (time.monotonic() + 900, result)

@@ -14,20 +14,38 @@ from aedrova_site.store import Denied
 from aedrova_site.translations import Translations, mask, restore
 
 
-def translator(system, *, transform=None):  # noqa: F811
+def translator(system, *, transform=None, free=False):  # noqa: F811
     dots, dot, user = system
     config = dots.config
     config.gateway_enabled, config.openai_key = True, "translation-fixture-key"
     dots.store.free_enabled = True
     dots.store.activate_free(user, dot["workspace_id"])
+    if free:
+        from pathlib import Path
+
+        config.models = json.loads(
+            (Path(__file__).parents[1] / "config/models.anthropic.json").read_text()
+        )
+        config.anthropic_key = "anthropic-translation-test"
+    else:
+        dots.store.member_plan = lambda *_: "monthly"
     dots.identity.billing_context.return_value = {"billing_workspace": dot["workspace_id"]}
     seen = []
 
     def handler(request):
         seen.append(request)
         data = json.loads(request.content)
-        texts = json.loads(data["input"])
+        texts = json.loads(data["messages"][0]["content"] if free else data["input"])
         result = [t.replace("Hello", "नमस्ते") for t in texts]
+        if free:
+            return httpx.Response(
+                200,
+                json={
+                    "stop_reason": "end_turn",
+                    "usage": {"input_tokens": 100, "output_tokens": 100},
+                    "content": [{"type": "text", "text": json.dumps({"texts": result})}],
+                },
+            )
         return httpx.Response(
             200,
             json={
@@ -224,3 +242,22 @@ def test_every_navigation_choice_has_a_complete_static_catalog():
         assert keys <= set(catalog)
         assert all(isinstance(catalog[k], str) and catalog[k].strip() for k in keys)
         assert all("Aedrova" in catalog[k] for k in keys if "Aedrova" in k)
+
+
+def test_free_translation_uses_haiku(system):  # noqa: F811
+    service, workspace, user, seen = translator(system, free=True)
+    assert service.translate("token", workspace, user, "hi", ["Hello"])["texts"] == ["नमस्ते"]
+    assert seen[0].url.host == "api.anthropic.com"
+    assert json.loads(seen[0].content)["model"] == "claude-haiku-5-5"
+
+
+def test_routed_translation_uses_only_router(system):  # noqa: F811
+    service, workspace, user, seen = translator(system)
+    service.config.openrouter_enabled = True
+    service.config.openrouter_key = "router-fixture"
+    service.config.openrouter_approved = {"anthropic/claude-haiku-5.5": []}
+    service.config.openai_key = ""
+    assert service.translate("session", workspace, user, "hi", ["Hello"])["texts"] == ["नमस्ते"]
+    assert seen[0].url == "https://openrouter.ai/api/v1/responses"
+    assert json.loads(seen[0].content)["text"]["format"]["strict"]
+    service.close()

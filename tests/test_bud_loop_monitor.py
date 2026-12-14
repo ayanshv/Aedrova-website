@@ -559,12 +559,19 @@ def test_multi_source_report_completes_under_the_real_cap(mon, tmp_path):
         bodies.append(json.loads(request.content))
         return httpx.Response(200, json=script[len(bodies) - 1])
 
-    model = BudModel(model_config(), ledger, transport=httpx.MockTransport(answer))
+    # The ledger is Free. Exercise Haiku through the Responses adapter, including all tool turns.
+    settings = model_config(
+        openrouter_enabled=True,
+        openrouter_key="fixture-router",
+        openrouter_approved={"anthropic/claude-haiku-5.5": []},
+    )
+    model = BudModel(settings, ledger, transport=httpx.MockTransport(answer))
     task = env.monitor_task(env.monitor([NOTION, STRIPE, GITHUB]))
 
     assert run_task(task, env.monitor_deps(model), WORKER) == "completed"
 
     assert env.tasks.get(task["id"])["result"] == {"report": report, "kind": "report"}
+    assert {b["model"] for b in bodies} == {"anthropic/claude-haiku-5.5"}
     assert len(bodies) == 4 and {b["max_output_tokens"] for b in bodies} <= {1500}
     assert NEAR_LIMIT not in json.dumps(bodies[-1]["input"])
     ledger.engine.dispose()

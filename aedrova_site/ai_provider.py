@@ -11,6 +11,8 @@ deployment name) covers any that are named differently.
 
 from urllib.parse import urlparse
 
+from aedrova_site.store_errors import Denied
+
 OPENAI_RESPONSES = "https://api.openai.com/v1/responses"
 
 
@@ -60,4 +62,31 @@ def valid_azure_endpoint(endpoint):
 def leaked(config, text):
     """True when the provider key appears in text that would reach a person."""
     secret = key(config)
-    return bool(secret) and secret in text
+    return any(value and value in text for value in (secret,config.openrouter_key))
+
+
+def coding_profiles(config, provider):
+    """Return the configured run models, filtered by the active provider's deployments."""
+    default = config.models.get(provider)
+    if not default:
+        return {}
+    base = {
+        key: value for key, value in default.items() if key not in ("choices", "research_model")
+    }
+    profiles = {base["id"]: base}
+    for choice in default.get("choices", ()):
+        if (
+            provider != "codex"
+            or not azure(config)
+            or choice["id"] in config.azure_openai_deployments
+        ):
+            profiles[choice["id"]] = {**base, **choice}
+    return profiles
+
+
+def free_profile(config):
+    profiles = coding_profiles(config, "claude_code")
+    model = next((profile for profile in profiles.values() if profile.get("free_default")), None)
+    if model is None or not config.anthropic_key:
+        raise Denied("Free AI is temporarily unavailable. Aedrova Auto requires Claude Haiku 5.5.")
+    return model
