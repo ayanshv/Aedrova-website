@@ -13,6 +13,7 @@ from cryptography.fernet import Fernet
 
 from aedrova_site.bud_tools import registry, tools, validate
 from aedrova_site.bud_tools.google import CAP_CELLS, CAP_TEXT, call, card, mark, marked
+from aedrova_site.bud_tools.http import Uncertain
 from aedrova_site.bud_tools.registry import Stale
 from aedrova_site.google_files import NOT_LISTED, OTHER_ACCOUNT, UNAVAILABLE, GoogleFiles
 from aedrova_site.store import Denied, Store
@@ -132,6 +133,7 @@ class FakeGoogle:
         self.docs, self.seen, self.writes, self.status = {}, [], [], {}
         self.created = 0
         self.drop_done = None  # a key whose done-marker PATCH fails once, as in a crash
+        self.lose_answer = False  # the next batchUpdate is applied but answers 500
 
     def __call__(self, request):
         self.seen.append(request)
@@ -157,6 +159,9 @@ class FakeGoogle:
             for item in body["requests"]:
                 doc.apply(item)
             doc.revision += 1
+            if self.lose_answer:  # applied, but the answer never arrives
+                self.lose_answer = False
+                return httpx.Response(500, json={"error": {"code": 500}})
             return httpx.Response(200, json={"documentId": match[1], "replies": []})
         assert request.url.host == "www.googleapis.com"
         if path == "/drive/v3/files" and method == "POST":
@@ -185,7 +190,11 @@ class FakeGoogle:
             if self.drop_done and props.get("aedrova_edit") == self.drop_done:
                 self.drop_done = None
                 return httpx.Response(500, json={"error": {"code": 500}})
-            doc.props.update(json.loads(request.content)["appProperties"])
+            for name, value in props.items():  # Drive deletes a property set to null
+                if value is None:
+                    doc.props.pop(name, None)
+                else:
+                    doc.props[name] = value
         return httpx.Response(
             200,
             json={"id": file_id, "name": doc.title, "appProperties": doc.props, "trashed": False},
@@ -834,3 +843,66 @@ def test_text_added_before_the_section_does_not_make_it_stale(files, google, bou
     run(tool, google, input, guard=guard)
 
     assert len(google.writes) == 1
+
+
+# ---------------------------------------------------------------- refused or unclear writes
+
+
+def human_edit(google, file_id="d1"):
+    """Someone types in the doc: its text and revision change, nothing of ours is added."""
+    doc = google.docs[file_id]
+    doc.units[doc.units.index(["I", None])][0] = "i"
+    doc.revision += 1
+
+
+def test_a_refused_write_then_a_human_edit_is_never_reported_done(files, google, bound):
+    listed(files, google, origin="created")
+    append = bound("google_docs.append")
+    input = {"file_id": "d1", "markdown": "More"}
+    google.status[":batchUpdate"] = 400  # for example the revision moved: nothing written
+    with pytest.raises(Denied) as refused:
+        run(append, google, input)
+    assert not isinstance(refused.value, Uncertain)
+    del google.status[":batchUpdate"]
+    assert "aedrova_edit" not in google.docs["d1"].props  # the pending marker is cleared
+    human_edit(google)
+
+    with google.client() as client:
+        assert append.find(client, TOKEN, ME, KEY, input) is None
+        assert append.verify(client, TOKEN, ME, {"file_id": "d1", "key": KEY}) is False
+    assert google.writes == []
+
+
+def test_an_unclear_write_with_our_text_absent_is_not_counted(files, google, bound):
+    listed(files, google, origin="created")
+    tool = bound("google_docs.replace_section")
+    input = {"file_id": "d1", "section": "Goals", "markdown": "Ship now"}
+    google.status[":batchUpdate"] = 500
+    with pytest.raises(Uncertain):
+        run(tool, google, input)
+    del google.status[":batchUpdate"]
+    assert google.docs["d1"].props["aedrova_edit"].startswith("pending:")
+    human_edit(google)  # the revision moved, but not because of us
+
+    with google.client() as client:
+        assert tool.find(client, TOKEN, ME, KEY, input) is None
+        assert tool.verify(client, TOKEN, ME, {"file_id": "d1", "key": KEY}) is False
+    assert google.writes == []
+
+
+def test_an_unclear_write_with_our_text_present_is_landed(files, google, bound):
+    listed(files, google, origin="created")
+    append = bound("google_docs.append")
+    input = {"file_id": "d1", "markdown": "## Next\n- Go"}
+    google.lose_answer = True
+    with pytest.raises(Uncertain):
+        run(append, google, input)
+    human_edit(google)  # an edit elsewhere does not hide our text
+
+    with google.client() as client:
+        assert append.find(client, TOKEN, ME, KEY, input)["file_id"] == "d1"
+        assert append.verify(client, TOKEN, ME, {"file_id": "d1", "key": KEY}) is True
+    run(append, google, input)
+
+    assert len(google.writes) == 1
+    assert [t for _, t, _ in google.docs["d1"].lines()].count("Next") == 1

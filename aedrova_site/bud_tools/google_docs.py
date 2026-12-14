@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 
 from aedrova_site.bud_tools import google
 from aedrova_site.bud_tools.google import CAP_TEXT, Bound
+from aedrova_site.bud_tools.http import Uncertain
 from aedrova_site.bud_tools.registry import Stale, Tool, register
 from aedrova_site.store import Denied
 
@@ -391,11 +392,26 @@ def _propose(section):
     return propose
 
 
-def _settled(ctx, client, token, row, key):
+def _landed(doc, input, section):
+    """True when the doc shows this change made: the section holds exactly the new text, or
+    the document ends with the appended text."""
+    items, new = paragraphs(doc), [b.line() for b in blocks(input["markdown"])]
+    if section:
+        try:
+            i, j = _section(items, input["section"])
+        except Denied:
+            return False
+        return _lines(items[i + 1 : j]) == new
+    return bool(new) and _lines(items)[-len(new) :] == new
+
+
+def _settled(ctx, client, token, row, key, input, section):
     """The doc when this key's write still has to be made, else the finished result.
 
-    A pending marker on a doc whose revision moved on means the write landed before the
-    worker stopped: it is only marked done, never written again."""
+    This key's pending marker on a doc whose revision moved on means the write may have
+    landed before the worker stopped, or someone else edited. It counts as landed (marked
+    done, never written again) only when the doc shows the change; otherwise it was not
+    made."""
     file_id = row["file_id"]
     finished = _result(file_id, row["title"], key, _card(file_id, row["title"], "edited"))
     with ctx.watching(file_id):
@@ -403,17 +419,35 @@ def _settled(ctx, client, token, row, key):
     if state == "done":
         return None, finished
     doc = _get(ctx, client, token, file_id)
-    if state is not None and state != google.pending(key, doc["revisionId"]):
+    moved = state is not None and state != google.pending(key, doc["revisionId"])
+    if moved and _landed(doc, input, section):
         with ctx.watching(file_id):
             google.mark(client, token, file_id, key)
         return None, finished
     return doc, None
 
 
+def _refused(ctx, client, token, file_id, doc, requests):
+    """Write; when Google clearly refused, drop the pending marker so nothing reads the
+    refusal as a change that landed. An unclear outcome keeps it for the retry."""
+    try:
+        _write(ctx, client, token, file_id, doc, requests)
+    except Uncertain:
+        raise
+    except Denied:
+        try:
+            with ctx.watching(file_id):
+                google.clear(client, token, file_id)
+        except Denied:
+            pass  # the retry still needs proof in the doc before counting anything done
+        raise
+
+
 def _edit(section):
     def run(ctx, client, token, resource, input, key, guard=None):
         file_id = input["file_id"]
-        doc, finished = _settled(ctx, client, token, ctx.file(file_id, "docs"), key)
+        row = ctx.file(file_id, "docs")
+        doc, finished = _settled(ctx, client, token, row, key, input, section)
         if finished is not None:
             return finished
         try:
@@ -426,7 +460,7 @@ def _edit(section):
             raise Stale()
         with ctx.watching(file_id):
             google.begin(client, token, file_id, key, doc["revisionId"])
-        _write(ctx, client, token, file_id, doc, requests)
+        _refused(ctx, client, token, file_id, doc, requests)
         with ctx.watching(file_id):
             google.mark(client, token, file_id, key)
         title = str(doc.get("title", ""))
@@ -441,10 +475,13 @@ def verify(ctx, client, token, resource, result):
         return google.marked(client, token, result["file_id"], result["key"])
 
 
-def find_edit(ctx, client, token, resource, key, input=None):
-    """The finished result when this key's write landed (marking it done), else None."""
-    _, finished = _settled(ctx, client, token, ctx.file((input or {}).get("file_id"), "docs"), key)
-    return finished
+def _find(section):
+    def find(ctx, client, token, resource, key, input=None):
+        """The finished result when this key's write landed (marking it done), else None."""
+        row = ctx.file((input or {}).get("file_id"), "docs")
+        return _settled(ctx, client, token, row, key, input, section)[1]
+
+    return find
 
 
 def find_created(ctx, client, token, resource, key, input=None):
@@ -520,7 +557,7 @@ _tool(
     _edit(True),
     risk="consequential",
     verify=verify,
-    find=find_edit,
+    find=_find(True),
     risk_for=google.risk("docs"),
     propose=_propose(True),
 )
@@ -532,7 +569,7 @@ _tool(
     _edit(False),
     risk="consequential",
     verify=verify,
-    find=find_edit,
+    find=_find(False),
     risk_for=google.risk("docs"),
     propose=_propose(False),
 )

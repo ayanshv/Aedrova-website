@@ -132,6 +132,11 @@ def begin(client, token, file_id, key, version):
     )
 
 
+def clear(client, token, file_id):
+    """Remove the edit marker (Drive deletes a property set to null)."""
+    call(client, token, "PATCH", _drive(file_id, fields="id"), {"appProperties": {EDIT_KEY: None}})
+
+
 def created(client, token, key):
     """The file a create with this key already made, as Drive lists it, or None."""
     query = (
