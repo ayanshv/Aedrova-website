@@ -5,6 +5,7 @@ twice. All Google calls are mocked."""
 import copy
 import json
 import re
+from datetime import date
 from types import SimpleNamespace
 from urllib.parse import parse_qs, unquote
 
@@ -62,7 +63,12 @@ def parse(a1):
 
 
 def entered(text):
-    """A value as Sheets stores what a person types (USER_ENTERED)."""
+    """A value as Sheets stores what a person types: formulas, numbers, booleans, dates as day
+    serials, and a leading ' forcing text (dropped)."""
+    if text.startswith("'"):
+        return text[1:]
+    if re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", text):
+        return (date.fromisoformat(text) - date(1899, 12, 30)).days
     if text.startswith("="):
         return {"f": text.upper().replace(" ", ""), "v": 0}
     if re.fullmatch(r"-?[0-9]+", text):
@@ -218,14 +224,9 @@ class FakeGoogle:
         body = json.loads(request.content)
         saved = (copy.deepcopy(book.sheets), copy.deepcopy(book.metadata))
         try:
-            if path.endswith("/values:batchUpdate"):
-                assert body["valueInputOption"] == "USER_ENTERED"
-                for item in body["data"]:
-                    [[value]] = item["values"]
-                    book.write(item["range"], value)
-            else:
-                for item in body["requests"]:
-                    self.apply(book, item)
+            assert not path.endswith("/values:batchUpdate")
+            for item in body["requests"]:
+                self.apply(book, item)
         except (AssertionError, KeyError, ValueError):
             book.sheets, book.metadata = saved  # a batch is all or nothing
             return httpx.Response(400, json={"error": {"code": 400}})
@@ -244,7 +245,26 @@ class FakeGoogle:
             for i, row in enumerate(r["rows"]):
                 for j, cell in enumerate(row["values"]):
                     at = (r["start"]["columnIndex"] + j, r["start"]["rowIndex"] + i)
-                    sheet["cells"][at] = cell["userEnteredValue"]["stringValue"]
+                    if "userEnteredValue" in cell:
+                        sheet["cells"][at] = cell["userEnteredValue"]["stringValue"]
+                    else:
+                        sheet["cells"].pop(at, None)
+        elif "pasteData" in request:
+            r = request["pasteData"]
+            assert r["type"] == "PASTE_NORMAL" and r["delimiter"] == "\t"
+            assert r["data"] and not set(r["data"]) & set("\t\r\n")
+            at = r["coordinate"]
+            sheet = next(s for s in book.sheets if s["id"] == at["sheetId"])
+            sheet["cells"][(at["columnIndex"], at["rowIndex"])] = entered(r["data"])
+        elif "updateDeveloperMetadata" in request:
+            r = request["updateDeveloperMetadata"]
+            assert r["fields"] == "metadataValue"
+            [lookup] = r["dataFilters"]
+            name = lookup["developerMetadataLookup"]["metadataKey"]
+            found = [m for m in book.metadata if m["metadataKey"] == name]
+            assert found
+            for m in found:
+                m["metadataValue"] = r["developerMetadata"]["metadataValue"]
         elif "createDeveloperMetadata" in request:
             meta = request["createDeveloperMetadata"]["developerMetadata"]
             assert meta["location"] == {"spreadsheet": True}
@@ -314,8 +334,17 @@ def propose(tool, google, input):
         return tool.propose(client, TOKEN, ME, input)
 
 
-def value_writes(google):
-    return [body for _, body in google.writes if "data" in body]
+def cell_writes(google):
+    """The cells each write batch set, as "B4" names."""
+    result = []
+    for _, body in google.writes:
+        starts = [
+            (r.get("pasteData") or {}).get("coordinate")
+            or (r.get("updateCells") or {}).get("start")
+            for r in body["requests"]
+        ]
+        result.append([letters(a["columnIndex"]) + str(a["rowIndex"] + 1) for a in starts if a])
+    return result
 
 
 UPDATE = {"file_id": "s1", "range": "Q1!B2:B3", "values": [["1250"], ["300"]]}
@@ -647,13 +676,9 @@ def test_update_with_its_guard_writes_only_the_card_cells_marks_and_verifies(fil
 
     result = run(tool, google, UPDATE, guard=guard)
 
-    [body] = value_writes(google)
-    assert body["valueInputOption"] == "USER_ENTERED"
-    assert (
-        [d["range"] for d in body["data"]]
-        == ["'Q1'!B2"]
-        == ["'Q1'!" + c["cell"] for c in made["cells"]]
-    )
+    assert cell_writes(google) == [["B2"]] == [[c["cell"] for c in made["cells"]]]
+    [(_, body)] = google.writes
+    assert body["requests"][0]["pasteData"]["data"] == "1250"
     book = google.books["s1"]
     assert book.grid("Q1")["B2"] == 1250 and book.grid("Q1")["B3"] == 300
     assert book.props["aedrova_edit"] == KEY
@@ -766,7 +791,16 @@ def test_retry_after_a_finished_write_does_not_write_twice(files, google, bound)
 # ---------------------------------------------------------------- crash, refusal, unclear outcome
 
 
-EDITS = [("google_sheets.append_rows", APPEND), ("google_sheets.update_range", UPDATE)]
+# Sheets parses what is typed: a date becomes a day number and a leading ' is dropped, so the
+# cells never read back as the text sent. Only the key's metadata proves such a write landed.
+TYPED = {"file_id": "s1", "sheet": "Q1", "rows": [["Gym", "2026-12-14", "'00123"]]}
+TYPED_UPDATE = {"file_id": "s1", "range": "Q1!B2:C2", "values": [["2026-12-14", "'0042"]]}
+EDITS = [
+    ("google_sheets.append_rows", APPEND),
+    ("google_sheets.update_range", UPDATE),
+    ("google_sheets.append_rows", TYPED),
+    ("google_sheets.update_range", TYPED_UPDATE),
+]
 
 
 @pytest.mark.parametrize("name,input", EDITS)
@@ -787,11 +821,11 @@ def test_retry_after_a_lost_marker_writes_once(files, google, bound, name, input
 def test_a_write_that_never_landed_is_made_on_retry(files, google, bound, name, input):
     listed(files, google, origin="created")
     tool = bound(name)
-    google.status["values:batchUpdate"] = 500
+    google.status["s1:batchUpdate"] = 500
     with pytest.raises(Uncertain):
         run(tool, google, input)
     assert google.books["s1"].props["aedrova_edit"].startswith("pending:")
-    del google.status["values:batchUpdate"]
+    del google.status["s1:batchUpdate"]
 
     run(tool, google, input)
 
@@ -812,11 +846,11 @@ def test_a_refused_write_then_a_human_edit_is_never_reported_done(files, google,
                                                                   input):  # fmt: skip
     listed(files, google, origin="created")
     tool = bound(name)
-    google.status["values:batchUpdate"] = 400
+    google.status["s1:batchUpdate"] = 400
     with pytest.raises(Denied) as refused:
         run(tool, google, input)
     assert not isinstance(refused.value, Uncertain)
-    del google.status["values:batchUpdate"]
+    del google.status["s1:batchUpdate"]
     assert "aedrova_edit" not in google.books["s1"].props
     human_edit(google, name)
 
@@ -831,10 +865,10 @@ def test_an_unclear_write_with_our_change_absent_is_not_counted(files, google, b
                                                                  input):  # fmt: skip
     listed(files, google, origin="created")
     tool = bound(name)
-    google.status["values:batchUpdate"] = 500
+    google.status["s1:batchUpdate"] = 500
     with pytest.raises(Uncertain):
         run(tool, google, input)
-    del google.status["values:batchUpdate"]
+    del google.status["s1:batchUpdate"]
     human_edit(google, name)  # the target moved, but not because of us
 
     with google.client() as client:
@@ -857,4 +891,63 @@ def test_an_unclear_write_with_our_change_present_is_landed(files, google, bound
         assert tool.verify(client, TOKEN, ME, {"file_id": "s1", "key": KEY}) is True
     run(tool, google, input)
 
+    assert len(google.writes) == 1
+
+
+def test_an_unclear_append_of_typed_values_on_a_created_file_writes_once(files, google, bound):
+    listed(files, google, origin="created")
+    tool = bound("google_sheets.append_rows")
+    google.lose_answer = True
+    with pytest.raises(Uncertain):
+        run(tool, google, TYPED)
+    grid = google.books["s1"].grid("Q1")
+    assert (grid["A5"], grid["B5"], grid["C5"]) == ("Gym", 46370, "00123")
+
+    run(tool, google, TYPED)
+
+    assert len(google.writes) == 1 and "A6" not in google.books["s1"].grid("Q1")
+    assert google.books["s1"].props["aedrova_edit"] == KEY
+
+
+def test_every_write_reuses_one_metadata_entry(files, google, bound):
+    listed(files, google, origin="created")
+    tool = bound("google_sheets.update_range")
+    run(tool, google, UPDATE, key="task-1:4")
+    run(tool, google, {**UPDATE, "values": [["1300"], ["300"]]}, key="task-1:5")
+    [entry] = [m for m in google.books["s1"].metadata if m["metadataKey"] == "aedrova_write"]
+    second = [r for r in google.writes[1][1]["requests"] if "pasteData" not in r]
+    assert [next(iter(r)) for r in second] == ["updateDeveloperMetadata"]
+    with google.client() as client:
+        assert tool.find(client, TOKEN, ME, "task-1:5", UPDATE)["file_id"] == "s1"
+
+
+def test_a_change_inside_a_formula_string_is_a_change(files, google, bound):
+    book = budget()
+    book.sheets[0]["cells"][(2, 0)] = {"f": '="Total"', "v": "Total"}
+    listed(files, google, origin="created", book=book)
+    tool = bound("google_sheets.update_range")
+    input = {"file_id": "s1", "range": "Q1!C1", "values": [['= "TOTAL"']]}
+    made, _ = propose(tool, google, input)
+    assert made["cells"] == [{"cell": "C1", "old": '="Total"', "new": '= "TOTAL"'}]
+    with pytest.raises(Denied, match="already hold"):
+        propose(tool, google, {**input, "values": [['= "Total"']]})  # spaces outside quotes
+    run(tool, google, input)
+    assert len(google.writes) == 1
+
+
+@pytest.mark.parametrize("name,input,meta", [
+    ("google_sheets.update_range", UPDATE, "Q1 · B2:B3 changed"),
+    ("google_sheets.append_rows", APPEND, "Q1 · 2 rows added"),
+])  # fmt: skip
+def test_a_finished_write_is_reported_done_after_its_sheet_is_renamed(files, google, bound, name,
+                                                                      input, meta):  # fmt: skip
+    listed(files, google, origin="created")
+    tool = bound(name)
+    crash_after_write(google, tool, input)
+    google.books["s1"].sheets[0]["title"] = "Q1 old"
+
+    with google.client() as client:
+        found = tool.find(client, TOKEN, ME, KEY, input)
+    assert found["card"]["meta"] == meta and found["card"]["kind"] == "edited"
+    assert run(tool, google, input)["card"]["meta"] == meta
     assert len(google.writes) == 1

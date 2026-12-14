@@ -2,17 +2,16 @@
 end of a sheet, and change a block of cells.
 
 Only files on the workspace's list are touched (see ``google.py``). A change writes only the
-cells whose value it changes, one cell per range, and the approval card shows each of them
+cells whose value it changes, each on its own, and the approval card shows each of them
 with its old and new value (a formula as its formula text). Its guard is a hash of exactly
 those cells' current values and formulas (an append's are its empty target cells, so a row
 added below the data after the card moves the target and changes the guard).
 
 Sheets has no conditional write, so the guard is checked again right before the write, after
-the pending marker is set. The marker's version is that guard; a retry that finds this key's
-marker on cells that moved on counts the write as landed only when the target cells hold the
-new values (an append: when the sheet's last rows are the new rows). A new sheet is filled in
-one atomic batch that also adds developer metadata made from the key, so a retry knows from
-the key, not the content, whether the fill landed.
+the pending marker is set. The marker's version is that guard. Every write, a new sheet's fill
+included, is one atomic spreadsheets.batchUpdate that also sets developer metadata made from
+the key, so a retry knows from the key, not from the cells (which Sheets reformats as it parses
+what was typed), whether the write landed.
 """
 
 import hashlib
@@ -31,6 +30,7 @@ API = "https://sheets.googleapis.com/v4/spreadsheets/"
 MIME = "application/vnd.google-apps.spreadsheet"
 META = "Google Sheets"
 FILL_KEY = "aedrova_fill"
+WRITE_KEY = "aedrova_write"
 BOOK = "properties.title,sheets.properties(sheetId,title,index),developerMetadata"
 TOO_LARGE = "That change is too large to approve at once. Split it into smaller edits."
 NO_SHEET = "That sheet isn't in the spreadsheet. Read it and use a sheet name from it."
@@ -168,8 +168,14 @@ def _same(found, new):
         number = _number(new)
         return number is not None and math.isclose(number, found, rel_tol=1e-12, abs_tol=1e-12)
     if str(found).startswith("=") and new.startswith("="):
-        return "".join(str(found).split()).casefold() == "".join(new.split()).casefold()
+        return _formula(str(found)) == _formula(new)
     return str(found) == new
+
+
+def _formula(text):
+    """A formula with case and spaces ignored outside its quoted text, which stays exact."""
+    parts = text.split('"')
+    return '"'.join(p if i % 2 else "".join(p.split()).casefold() for i, p in enumerate(parts))
 
 
 # ---------------------------------------------------------------- planning a change
@@ -182,18 +188,23 @@ class Plan:
     cells: tuple  # (cell, old value or None for an append, new text), only cells that change
     guard: str
     meta: str
-    landed: bool  # the sheet already shows the change
+    book: dict  # the spreadsheet as read for the plan: sheet ids and developer metadata
 
 
-def _plan(book, sheet, cells, meta, landed):
+def _plan(book, sheet, cells, meta):
     raw = json.dumps([sheet, [[cell, old] for cell, old, _ in cells]])
-    return Plan(_title(book), sheet, tuple(cells), google.guard(raw), meta, landed)
+    return Plan(_title(book), sheet, tuple(cells), google.guard(raw), meta, book)
 
 
 def _update_target(book, input):
     """(sheet, top left, span) of an update; the span covers exactly the values given."""
+    name, start, span = _span(input)
+    return _sheet(book, name), start, span
+
+
+def _span(input):
+    """(sheet name or None, top left, span) of an update, from its input alone."""
     name, start, end = _parse(input["range"])
-    sheet = _sheet(book, name)
     values = input["values"]
     height, width = len(values), max((len(r) for r in values), default=0)
     if not width:
@@ -201,7 +212,7 @@ def _update_target(book, input):
     if end and (height > end[1] - start[1] + 1 or width > end[0] - start[0] + 1):
         raise Denied(NO_FIT)
     first, last = _cell(*start), _cell(start[0] + width - 1, start[1] + height - 1)
-    return sheet, start, first if first == last else first + ":" + last
+    return name, start, first if first == last else first + ":" + last
 
 
 def _update(ctx, client, token, input):
@@ -215,7 +226,7 @@ def _update(ctx, client, token, input):
             old = found[j] if j < len(found) else ""
             if not _same(old, new):
                 cells.append((_cell(start[0] + j, start[1] + i), old, new))
-    return _plan(book, sheet, cells, sheet + " · " + span + " changed", landed=not cells)
+    return _plan(book, sheet, cells, sheet + " · " + span + " changed")
 
 
 def _rows(input):
@@ -232,13 +243,6 @@ def _added(sheet, count):
     return sheet + " · " + str(count) + (" row added" if count == 1 else " rows added")
 
 
-def _row_same(found, new):
-    return all(
-        _same(found[j] if j < len(found) else "", new[j] if j < len(new) else "")
-        for j in range(max(len(found), len(new)))
-    )
-
-
 def _append(ctx, client, token, input):
     book = _book(ctx, client, token, input["file_id"])
     sheet, rows = _sheet(book, input["sheet"]), _rows(input)
@@ -250,9 +254,7 @@ def _append(ctx, client, token, input):
         for j, new in enumerate(row)
         if new != ""
     ]
-    tail = data[len(data) - len(rows) :] if len(data) >= len(rows) else None
-    landed = tail is not None and all(map(_row_same, tail, rows))
-    return _plan(book, sheet, cells, _added(sheet, len(rows)), landed)
+    return _plan(book, sheet, cells, _added(sheet, len(rows)))
 
 
 EDITS = {"update": _update, "append": _append}
@@ -269,12 +271,45 @@ def _planned(ctx, client, token, input, edit, *, stale):
         raise
 
 
-def _write(ctx, client, token, file_id, plan):
-    """Write exactly the plan's cells, each as its own range, as a person would type them."""
-    data = [{"range": _quote(plan.sheet) + "!" + c, "values": [[new]]} for c, _, new in plan.cells]
-    body = {"valueInputOption": "USER_ENTERED", "data": data}
+def _metadata(book, name):
+    """The value of the spreadsheet's developer metadata ``name``, or None."""
+    for item in book.get("developerMetadata") or ():
+        if isinstance(item, dict) and item.get("metadataKey") == name:
+            return item.get("metadataValue")
+    return None
+
+
+def _wrote(book, key):
+    """True when this key's write landed: it carries the key in the same atomic batch."""
+    return _metadata(book, WRITE_KEY) == _fill(key)
+
+
+def _write(ctx, client, token, file_id, plan, key):
+    """Write exactly the plan's cells, as a person would type them, and record the key, in one
+    atomic batch. Each cell is pasted on its own; a cleared cell, or text with a tab or line
+    break (which a paste would split), is set directly."""
+    sheet_id = next(p.get("sheetId", 0) for p in _sheets(plan.book) if p["title"] == plan.sheet)
+    requests = []
+    for cell, _, new in plan.cells:
+        letters, row = re.fullmatch(CELL, cell).groups()
+        at = {"sheetId": sheet_id, "rowIndex": int(row) - 1, "columnIndex": _col(letters)}
+        if new and not set(new) & set("\t\r\n"):
+            requests.append({"pasteData": {"coordinate": at, "data": new, "type": "PASTE_NORMAL",
+                                           "delimiter": "\t"}})  # fmt: skip
+            continue
+        value = {"userEnteredValue": {"stringValue": new}} if new else {}
+        requests.append({"updateCells": {"rows": [{"values": [value]}],
+                                         "fields": "userEnteredValue", "start": at}})  # fmt: skip
+    proof = {"metadataKey": WRITE_KEY, "metadataValue": _fill(key)}
+    if _metadata(plan.book, WRITE_KEY) is None:
+        proof.update(location={"spreadsheet": True}, visibility="PROJECT")
+        requests.append({"createDeveloperMetadata": {"developerMetadata": proof}})
+    else:  # one entry per file, reused by every write
+        lookup = {"developerMetadataLookup": {"metadataKey": WRITE_KEY}}
+        requests.append({"updateDeveloperMetadata": {"dataFilters": [lookup],
+                         "developerMetadata": proof, "fields": "metadataValue"}})  # fmt: skip
     with ctx.watching(file_id):
-        google.call(client, token, "POST", API + file_id + "/values:batchUpdate", body)
+        google.call(client, token, "POST", API + file_id + ":batchUpdate", {"requests": requests})
 
 
 # ---------------------------------------------------------------- cards
@@ -324,17 +359,12 @@ def read_range(ctx, client, token, resource, input, key):
 
 
 def _fill(key):
-    """The developer metadata value a new sheet's fill carries: unique to the create."""
+    """The developer metadata value a fill or write carries: unique to its key."""
     return hashlib.sha256(google.checked_key(key).encode()).hexdigest()[:32]
 
 
 def _filled(book, key):
-    return any(
-        isinstance(m, dict)
-        and m.get("metadataKey") == FILL_KEY
-        and m.get("metadataValue") == _fill(key)
-        for m in book.get("developerMetadata") or ()
-    )
+    return _metadata(book, FILL_KEY) == _fill(key)
 
 
 def create(ctx, client, token, resource, input, key):
@@ -401,20 +431,30 @@ def _propose(edit):
 def _settled(ctx, client, token, key, input, edit, *, stale):
     """(the plan, None) when this key's write still has to be made, else (None, the result)."""
     file_id = input["file_id"]
-    state = google.settled(
-        ctx, client, token, file_id, key,
-        lambda: {"plan": (p := _planned(ctx, client, token, input, edit, stale=stale)),
-                 "revisionId": p.guard},
-        lambda found: found["plan"].landed,
-    )  # fmt: skip
+
+    def fetch():
+        try:
+            plan = _planned(ctx, client, token, input, edit, stale=False)
+        except Denied as error:
+            if str(error) != NO_SHEET:
+                raise
+            # The sheet was renamed or deleted: a write that landed is still proved by its key.
+            return {"plan": None, "book": _book(ctx, client, token, file_id), "revisionId": ""}
+        return {"plan": plan, "book": plan.book, "revisionId": plan.guard}
+
+    state = google.settled(ctx, client, token, file_id, key, fetch,
+                           lambda found: _wrote(found["book"], key))  # fmt: skip
+    if state is not None and state["plan"] is None:
+        raise Stale() if stale else Denied(NO_SHEET)
     if state is not None:
         return state["plan"], None
-    book = _book(ctx, client, token, file_id)
+    book = _book(ctx, client, token, file_id)  # the sheet may be renamed or gone since: no lookup
     if edit == "update":
-        sheet, _, span = _update_target(book, input)
-        meta = sheet + " · " + span + " changed"
+        name, _, span = _span(input)
+        titles = [p["title"] for p in _sheets(book)]
+        meta = (name or (titles[0] if titles else "")) + " · " + span + " changed"
     else:
-        meta = _added(_sheet(book, input["sheet"]), len(_rows(input)))
+        meta = _added(input["sheet"], len(_rows(input)))
     made = _card(file_id, _title(book), meta, "edited")
     return None, _result(file_id, _title(book), key, made)
 
@@ -433,9 +473,10 @@ def _edit(edit):
 
         def write():
             # Sheets cannot make a write conditional: read the cells again right before it.
-            if _planned(ctx, client, token, input, edit, stale=True).guard != plan.guard:
+            fresh = _planned(ctx, client, token, input, edit, stale=True)
+            if fresh.guard != plan.guard:
                 raise Stale()
-            _write(ctx, client, token, file_id, plan)
+            _write(ctx, client, token, file_id, fresh, key)
 
         google.commit(ctx, client, token, file_id, key, plan.guard, write)
         return _result(file_id, plan.title, key, _card(file_id, plan.title, plan.meta, "edited"))
