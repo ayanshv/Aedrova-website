@@ -1,6 +1,6 @@
 """Public model leaderboard: catalog prices plus benchmark scores from their publishers.
 
-Every score and speed figure carries the URL it came from. A value without a source,
+Every score carries the URL it came from. A value without a source,
 or for a model outside the reviewed catalog, is ignored rather than guessed.
 """
 
@@ -15,7 +15,6 @@ EMPTY = {
     "updated": "",
     "benchmarks": [],
     "scores": [],
-    "speed": [],
     "reports": [],
     "overall": {"benchmarks": [], "name": ""},
     "open_weights": [],
@@ -208,16 +207,6 @@ def build(data, models, params):
         row["height"] = max(row["overall"], 1) / 100
 
     affordable = sorted((r for r in catalog if r["price"] is not None), key=lambda r: r["price"])
-    speeds = {s["model"]: s for s in _sourced(data.get("speed", []), by_id)}
-    fastest = sorted(
-        (
-            {**by_id[key], "speed": row}
-            for key, row in speeds.items()
-            if isinstance(row.get("output_tokens_per_second"), (int, float))
-        ),
-        key=lambda r: r["speed"]["output_tokens_per_second"],
-        reverse=True,
-    )
 
     ordered = sorted(catalog, key=lambda r: (r["vendor"], r["label"]))
     first, second = by_id.get(params.get("a")), by_id.get(params.get("b"))
@@ -241,7 +230,6 @@ def build(data, models, params):
         "heat": heat,
         "best": best,
         "affordable": affordable,
-        "fastest": fastest,
         "compare": [first, second],
         "reports": sorted(data.get("reports", []), key=lambda r: r.get("date", ""), reverse=True),
         "vendors": sorted({r["vendor"] for r in catalog}),

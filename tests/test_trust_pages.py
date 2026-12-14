@@ -93,3 +93,13 @@ def test_waitlist_removal_rolls_back_if_any_record_cannot_be_decrypted(client):
     with pytest.raises(InvalidToken):
         remove_registration(store, "person@example.com")
     assert store.session("valid")["email"] == "person@example.com"
+
+
+def test_subprocessors_lists_the_services_the_deployed_backend_calls(client):
+    text = client.get("/subprocessors").text
+    for service in ("OpenRouter", "Apple", "Firebase Cloud Messaging", "R2"):
+        assert service in text, service
+    for vendor in ("xAI", "DeepSeek", "Qwen", "Z.ai", "Moonshot AI", "Mistral", "MiniMax"):
+        assert vendor in text, vendor
+    assert "zero data retention" in text
+    assert "Updated December 13, 2026" in text

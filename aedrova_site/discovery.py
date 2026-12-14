@@ -36,7 +36,7 @@ PUBLIC_PAGES = {
     "/models": (
         "AI model leaderboard 2026: compare GPT, Claude, Gemini and more | Aedrova",
         "Compare 21 AI models from OpenAI, Anthropic, Google, DeepSeek, Qwen and more on "
-        "price, speed, context and benchmark scores, each linked to its original source.",
+        "price, context and benchmark scores, each linked to its original source.",
     ),
     "/refunds": (
         "Aedrova refund policy",
@@ -178,10 +178,11 @@ def model_dataset(title, description):
         "url": CANONICAL + "/models",
         "dateModified": data["updated"],
         "isAccessibleForFree": True,
+        "license": "https://creativecommons.org/licenses/by/4.0/",
         "creator": {"@type": "Organization", "name": "Aedrova", "url": CANONICAL},
         "keywords": ["AI model leaderboard", "LLM comparison", "AI benchmarks", *labels],
         "variableMeasured": [b["name"] for b in data["benchmarks"]]
-        + ["Price per million tokens", "Output speed", "Context window"],
+        + ["Price per million tokens", "Context window"],
         "citation": sorted({b["url"] for b in data["benchmarks"]}),
     }
 
@@ -320,7 +321,7 @@ def llms(config):
         "- [Slack and Teams alternative](" + CANONICAL + ALTERNATIVE + "): "
         "when Aedrova fits a small software team looking beyond Slack or Microsoft Teams\n"
         "- [AI model leaderboard](" + CANONICAL + "/models): "
-        "price, speed and sourced benchmark scores for the models in Aedrova\n"
+        "price and sourced benchmark scores for the models in Aedrova\n"
         "- [FAQ](" + CANONICAL + "/faq): Buds, building, access and pricing\n"
         "- [Plans](" + CANONICAL + "/plans): intended plans; availability is shown on the page\n"
         "- [Waitlist](" + CANONICAL + "/waitlist): launch updates\n"

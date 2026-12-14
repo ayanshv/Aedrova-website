@@ -8,7 +8,7 @@
 <h1>AI model leaderboard</h1>
 <p class="models-lede">Every model you can pick in Aedrova, side by side: what it costs, how much it can read, how fast it answers and how it scores on public benchmarks.</p>
 <p class="models-meta">{{ board.models|length }} models from {{ board.vendors|length }} providers{% if board.updated %} · Updated <time datetime="{{ board.updated }}">{{ board.updated }}</time>{% endif %}</p>
-<nav class="models-index" aria-label="On this page"><a href="#overall">Best overall</a><a href="#cost">Cost and capability</a><a href="#heat">Heat map</a><a href="#ranking">Ranking</a><a href="#best">Best per task</a><a href="#affordable">Affordable</a><a href="#fastest">Fastest</a><a href="#compare">Compare</a><a href="#reports">Reports</a></nav>
+<nav class="models-index" aria-label="On this page"><a href="#overall">Best overall</a><a href="#cost">Cost and capability</a><a href="#heat">Heat map</a><a href="#ranking">Ranking</a><a href="#best">Best per task</a><a href="#affordable">Affordable</a><a href="#compare">Compare</a><a href="#reports">Reports</a></nav>
 </header>
 
 <section id="overall" class="overall-card">
@@ -128,7 +128,6 @@
 {% endif %}
 </section>
 
-<div class="models-pair">
 <section id="affordable" class="models-section">
 <h2>Most affordable</h2>
 <p class="section-note">Blended price per million tokens, from the provider's current list price.</p>
@@ -138,19 +137,6 @@
 </ol>
 </section>
 
-<section id="fastest" class="models-section">
-<h2>Fastest</h2>
-{% if board.fastest %}
-<p class="section-note">Output tokens per second, as measured by the linked source.</p>
-<ol class="rank-list">
-{% for r in board.fastest[:8] %}<li><span>{{ r.label }}<small>{{ r.vendor }}</small></span><a href="{{ r.speed.source_url }}" rel="noopener">{{ "%.0f"|format(r.speed.output_tokens_per_second) }} tok/s</a></li>
-{% endfor %}
-</ol>
-{% else %}
-<p class="empty">We haven't found an independent speed measurement for these models yet, so we're not ranking them on speed.</p>
-{% endif %}
-</section>
-</div>
 
 <section id="compare" class="models-section">
 <h2>Compare two models</h2>
@@ -200,11 +186,5 @@
 {% else %}
 <p class="empty">No reports yet.</p>
 {% endif %}
-</section>
-
-<section class="models-sources">
-<h2>Where these numbers come from</h2>
-<p>Prices, context sizes and input types come from each provider's current listing through OpenRouter, the service Aedrova uses to reach these models. Benchmark scores come from the benchmark publishers and model makers, and every score links to its source. Aedrova doesn't run these benchmarks or adjust their results, and a score measured by its maker may use settings that differ from how Aedrova runs the model.</p>
-<p><a href="/plans">Compare plans</a> to see which models each plan includes.</p>
 </section>
 </article>{% endblock %}
