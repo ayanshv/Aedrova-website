@@ -9,6 +9,7 @@ from test_bud_oauth import system as oauth_system  # noqa: F401
 from test_dots import system as dot_system  # noqa: F401
 
 from aedrova_site.bud_oauth import WRITE_SCOPE, grantable_scopes
+from aedrova_site.bud_providers import connection_provider
 from aedrova_site.bud_tools import tools, validate
 from aedrova_site.config import Config
 from aedrova_site.store import Denied
@@ -600,7 +601,7 @@ def test_every_write_tool_scope_has_a_connect_path():
         figma_bud_writes=True,
     )
     for write in (t for t in tools() if t.effect == "write"):
-        grantable = write.scopes <= grantable_scopes(enabled, write.provider)
+        grantable = write.scopes <= grantable_scopes(enabled, connection_provider(write.provider))
         # Tools waiting on provider review must stay out of reach of every connection.
         assert grantable is not write.review, write.name
     disabled = Config()

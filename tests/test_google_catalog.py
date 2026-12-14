@@ -50,7 +50,7 @@ def test_google_settings_default_off_and_empty():
 def throwaway_tool():
     tool = registry.register(
         registry.Tool(
-            "google_docs.list_files",
+            "google_docs.test_list_files",
             "google_docs",
             "List files",
             "List the Google files shared with Aedrova.",
@@ -75,7 +75,7 @@ def test_google_tools_use_the_google_row(throwaway_tool):
     dot = {"version": 1, "role": "Research"}
     connections = FakeConnections("google", "workspace", "", Config(google_docs_enabled=True))
     result = registry.toolset(connections, dot, "u", live=False)
-    assert any(t.name == "google_docs.list_files" for t, _ in result.available)
+    assert any(t.name == "google_docs.test_list_files" for t, _ in result.available)
     # The app's own provider name never matches a row.
     own = FakeConnections("google_docs", "workspace", "", Config(google_docs_enabled=True))
     result = registry.toolset(own, dot, "u", live=False)
@@ -88,7 +88,7 @@ def test_google_tools_use_the_google_row(throwaway_tool):
 def test_flag_off_offers_and_blocks_no_google_tool(throwaway_tool):
     dot = {"version": 1, "role": "Research"}
     connections = FakeConnections("google", "workspace", "", Config())
-    assert "google_docs.list_files" not in listed(registry.toolset(connections, dot, "u"))
+    assert "google_docs.test_list_files" not in listed(registry.toolset(connections, dot, "u"))
 
 
 def make_app(tmp_path, **flags):

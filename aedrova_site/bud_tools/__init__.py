@@ -4,6 +4,7 @@ from aedrova_site.bud_tools import (  # noqa: F401
     buffer,
     figma,
     github,
+    google_docs,
     notion,
     reads,
     review,
