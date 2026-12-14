@@ -24,7 +24,7 @@ from dataclasses import dataclass
 from urllib.parse import urlencode
 
 from aedrova_site.bud_tools.http import Uncertain, checked_key, send
-from aedrova_site.bud_tools.registry import Tool, register
+from aedrova_site.bud_tools.registry import Stale, Tool, register
 from aedrova_site.google_files import NOT_LISTED, UNAVAILABLE
 from aedrova_site.store import Denied
 
@@ -377,16 +377,16 @@ def settled(ctx, client, token, file_id, key, fetch, landed):
 
 
 def commit(ctx, client, token, file_id, key, revision, write):
-    """Begin, write, mark done. When Google clearly refused the write, drop the pending marker
-    so nothing reads the refusal as a change that landed; an unclear outcome keeps it for the
-    retry."""
+    """Begin, write, mark done. When Google clearly refused the write, or ``write`` found the
+    file changed and stopped (``Stale``), drop the pending marker so nothing reads the refusal
+    as a change that landed; an unclear outcome keeps it for the retry."""
     with ctx.watching(file_id):
         begin(client, token, file_id, key, revision)
     try:
         write()
     except Uncertain:
         raise
-    except Denied:
+    except (Denied, Stale):
         try:
             with ctx.watching(file_id):
                 clear(client, token, file_id)

@@ -5,6 +5,7 @@ from aedrova_site.bud_tools import (  # noqa: F401
     figma,
     github,
     google_docs,
+    google_sheets,
     google_slides,
     notion,
     reads,
