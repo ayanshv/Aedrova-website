@@ -26,6 +26,7 @@ from aedrova_site.bud_providers import (
 from aedrova_site.bud_roles import role_for
 from aedrova_site.bud_tools import actions
 from aedrova_site.bud_tools.mcp.auth import InvalidClient
+from aedrova_site.google_files import GoogleFiles
 from aedrova_site.store import Denied
 from aedrova_site.workspace_connections import GUEST, WorkspaceConnections
 
@@ -92,6 +93,7 @@ class BudConnections:
         self.workspace = WorkspaceConnections(
             self.store, functions=functions, supabase_mcp=dots.config.supabase_mcp
         )
+        self.google_files = GoogleFiles(self.store)
 
     def close(self):
         self.research.client.close()
