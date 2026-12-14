@@ -28,9 +28,7 @@ def configured(system, provider, handler):
     return oauth, dot, user
 
 
-@pytest.mark.parametrize(
-    "provider,actor", [("stripe", "acct_Aedrova123"), ("instagram", "123456789")]
-)
+@pytest.mark.parametrize("provider,actor", [("stripe", "acct_Aedrova123")])
 def test_account_login_resolves_identity_without_ids_and_binds_grant(system, provider, actor):
     seen = []
 
@@ -58,8 +56,6 @@ def test_account_login_resolves_identity_without_ids_and_binds_grant(system, pro
     state, payload, target = started(system, provider, "")
     query = parse_qs(urlparse(target).query)
     assert query["state"] == [state] and "code_challenge" not in query
-    if provider == "instagram":
-        assert query["scope"] == ["instagram_business_basic"]
     result = oauth.callback(provider, state, payload["proof"], "code")
     assert oauth.status("session", state)["status"] == "connected"
     row = next(r for r in oauth.connections.rows(dot, user) if r["id"] == result["id"])
@@ -176,7 +172,7 @@ def test_managed_search_needs_key_and_caps_all_reads_without_exposing_key(system
     assert "private-server-search-key" not in json.dumps(service.listing(dot, user))
 
 
-@pytest.mark.parametrize("provider", ["stripe", "instagram", "vercel"])
+@pytest.mark.parametrize("provider", ["stripe", "vercel"])
 def test_missing_registration_and_https_never_claim_login_available(system, provider):
     oauth, _, _, _ = system
     assert not oauth.available(provider)
@@ -188,9 +184,7 @@ def test_missing_registration_and_https_never_claim_login_available(system, prov
     assert oauth.available(provider)
 
 
-@pytest.mark.parametrize(
-    "provider,actor", [("stripe", "acct_Aedrova123"), ("instagram", "123456789")]
-)
+@pytest.mark.parametrize("provider,actor", [("stripe", "acct_Aedrova123")])
 def test_refresh_cannot_replace_authorized_account(system, provider, actor):
     oauth, dot, user = configured(system, provider, lambda req: httpx.Response(200, json={}))
     oauth.token = MagicMock(
@@ -207,31 +201,36 @@ def test_refresh_cannot_replace_authorized_account(system, provider, actor):
     state, payload, _ = started(system, provider, "")
     result = oauth.callback(provider, state, payload["proof"], "code")
     original = oauth.connections.rows(dot, user)[0]["secret"]
-    oauth.token.return_value["actor"] = "acct_Different123" if provider == "stripe" else "999999999"
+    oauth.token.return_value["actor"] = "acct_Different123"
+    dot["role"] = "Finance · Keeps the books"
     with pytest.raises(Denied, match="Needs authorization"):
         oauth.connections.execute(
             "session",
             dot["workspace_id"],
             dot["id"],
-            result["id"] + (".balance" if provider == "stripe" else ".profile"),
+            result["id"] + ".balance",
         )
     assert oauth.connections.rows(dot, user)[0]["secret"] == original
 
 
-def test_instagram_exchange_query_secrets_are_redacted_from_http_logs(system, caplog):
+def test_token_query_secrets_are_redacted_from_http_logs():
     import logging
 
-    oauth, _, _ = configured(
-        system,
-        "instagram",
-        lambda req: httpx.Response(
-            200, json={"access_token": "private-access-token", "user_id": "123456789"}
-        ),
+    from aedrova_site.bud_account_oauth import PrivateOAuthURLs
+
+    record = logging.LogRecord(
+        "httpx",
+        logging.INFO,
+        __file__,
+        1,
+        'HTTP Request: GET %s "HTTP/1.1 200 OK"',
+        ("https://example.test/token?access_token=private-access-token&client_secret=test-secret",),
+        None,
     )
-    with caplog.at_level(logging.INFO, logger="httpx"):
-        oauth.token("instagram", code="code")
-    assert "private-access-token" not in caplog.text and "test-secret" not in caplog.text
-    assert "[redacted]" in caplog.text
+    assert PrivateOAuthURLs().filter(record)
+    assert "private-access-token" not in record.getMessage()
+    assert "test-secret" not in record.getMessage()
+    assert "[redacted]" in record.getMessage()
 
 
 def test_managed_search_global_cap_survives_different_workspace_and_key_rotation(system):
@@ -341,35 +340,6 @@ def test_account_oauth_classifies_temporary_failures_without_provider_payload(st
         with pytest.raises(Denied, match=expected) as caught:
             response(transport, "POST", "https://api.stripe.com/v1/oauth/token")
     assert "private-provider-detail" not in str(caught.value)
-
-
-@pytest.mark.parametrize(
-    "scope",
-    ["user.info.basic,video.list", "user.info.basic, video.list", "user.info.basic video.list"],
-)
-def test_tiktok_accepts_equivalent_read_only_scope_delimiters(system, scope):
-    oauth, _, _, _ = system
-    oauth.config.tiktok_bud_client_id = "test-client"
-    oauth.config.tiktok_bud_client_secret = "test-secret"
-    oauth.client.close()
-    oauth.client = httpx.Client(
-        transport=httpx.MockTransport(
-            lambda _: httpx.Response(
-                200,
-                json={
-                    "access_token": "private-access-fixture",
-                    "refresh_token": "private-refresh-fixture",
-                    "scope": scope,
-                    "open_id": "valid_actor",
-                    "expires_in": 86400,
-                    "token_type": "Bearer",
-                },
-            )
-        )
-    )
-    assert (
-        oauth.token("tiktok", code="test-code", verifier="test-verifier")["actor"] == "valid_actor"
-    )
 
 
 @pytest.mark.parametrize("read_fails", [False, True])

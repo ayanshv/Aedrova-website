@@ -13,7 +13,7 @@ from aedrova_site.store import Denied
 
 
 class PrivateOAuthURLs(logging.Filter):
-    """Meta requires token query parameters; redact them from HTTP client logs."""
+    """Redact token query parameters from HTTP client logs."""
 
     def filter(self, record):
         record.msg = re.sub(
@@ -91,52 +91,6 @@ def exchange(oauth, provider, *, code=None, refresh=None):
             raise Denied("Unsupported authorization account.")
 
         data["expires_in"] = 31536000
-    elif provider == "instagram":
-        if refresh:
-            data = response(
-                oauth.client,
-                "GET",
-                "https://graph.instagram.com/refresh_access_token",
-                params={"grant_type": "ig_refresh_token", "access_token": refresh},
-            )
-        else:
-            short = response(
-                oauth.client,
-                "POST",
-                "https://api.instagram.com/oauth/access_token",
-                data={
-                    "client_id": client_id,
-                    "client_secret": secret,
-                    "grant_type": "authorization_code",
-                    "redirect_uri": redirect,
-                    "code": code,
-                },
-            )
-            access = short.get("access_token", "")
-            if not valid_token(access):
-                raise Denied("Unsupported authorization response.")
-            data = response(
-                oauth.client,
-                "GET",
-                "https://graph.instagram.com/access_token",
-                params={
-                    "grant_type": "ig_exchange_token",
-                    "client_secret": secret,
-                    "access_token": access,
-                },
-            )
-        if not valid_token(data.get("access_token")):
-            raise Denied("Unsupported authorization response.")
-        profile = response(
-            oauth.client,
-            "GET",
-            "https://graph.instagram.com/v25.0/me",
-            headers={"Authorization": "Bearer " + data["access_token"]},
-            params={"fields": "id,user_id,username"},
-        )
-        actor = validate_resource(provider, str(profile.get("user_id") or profile.get("id", "")))
-
-        data["refresh_token"] = data["access_token"]
     else:
         raise Denied("Unsupported authorization provider.")
     access = data.get("access_token")

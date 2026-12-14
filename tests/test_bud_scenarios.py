@@ -339,17 +339,16 @@ def env(tmp_path):
         with store.tx() as db:
             db.execute(
                 text(
-                    "INSERT INTO bud_connections(id,dot,workspace,user_id,provider,resource,"
-                    "dot_version,secret,expires,scopes) VALUES(:i,:d,:w,:u,:p,:r,:v,:s,:e,:sc)"
+                    "INSERT INTO workspace_connections(id,workspace,provider,resource,"
+                    "connected_by,kind,secret,expires,scopes) "
+                    "VALUES(:i,:w,:p,:r,:u,'token',:s,:e,:sc)"
                 ),
                 {
                     "i": str(uuid4()),
-                    "d": dot["id"],
                     "w": workspace,
                     "u": user,
                     "p": provider,
                     "r": resource,
-                    "v": dot["version"],
                     "s": store.cipher.encrypt(secret.encode()).decode(),
                     "e": int(time.time()) + 3600,
                     "sc": scopes,

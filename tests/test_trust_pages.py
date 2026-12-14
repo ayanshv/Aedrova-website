@@ -95,6 +95,17 @@ def test_waitlist_removal_rolls_back_if_any_record_cannot_be_decrypted(client):
     assert store.session("valid")["email"] == "person@example.com"
 
 
+def test_privacy_and_subprocessors_name_linear_and_explain_browser_tools(client):
+    browser = (
+        "Browser tools open in your own browser. Aedrova stores no password or token for them. "
+        "Page content a Bud reads there is sent to the selected AI provider."
+    )
+    for path in ("/privacy", "/subprocessors"):
+        text = client.get(path).text
+        assert "Linear" in text, path
+        assert browser in text, path
+
+
 def test_subprocessors_lists_the_services_the_deployed_backend_calls(client):
     text = client.get("/subprocessors").text
     for service in ("OpenRouter", "Apple", "Firebase Cloud Messaging", "R2"):

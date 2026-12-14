@@ -69,8 +69,6 @@ class Config:
     figma_bud_client_id: str = ""
     figma_bud_client_secret: str = field(default="", repr=False)
     figma_bud_writes: bool = False
-    tiktok_bud_client_id: str = ""
-    tiktok_bud_client_secret: str = field(default="", repr=False)
     buffer_bud_client_id: str = ""
     buffer_bud_client_secret: str = field(default="", repr=False)
     buffer_bud_writes: bool = False
@@ -79,18 +77,24 @@ class Config:
     notion_bud_client_id: str = ""
     notion_bud_client_secret: str = field(default="", repr=False)
     notion_bud_writes: bool = False
+    # Unused since Supabase moved to its hosted MCP server (dynamic registration); kept so
+    # existing deployments' settings still load. Safe to remove with the deploy files.
     supabase_bud_client_id: str = ""
     supabase_bud_client_secret: str = field(default="", repr=False)
     stripe_bud_client_id: str = ""
     stripe_bud_client_secret: str = field(default="", repr=False)
     stripe_bud_authorize_url: str = "https://marketplace.stripe.com/oauth/v2/authorize"
     stripe_bud_writes: bool = False
-    instagram_bud_client_id: str = ""
-    instagram_bud_client_secret: str = field(default="", repr=False)
     vercel_bud_client_id: str = ""
     vercel_bud_client_secret: str = field(default="", repr=False)
     vercel_bud_slug: str = ""
     vercel_bud_writes: bool = False
+    linear_bud_writes: bool = False
+    supabase_bud_writes: bool = False
+    # Linear and Supabase connect over their hosted MCP servers; each stays off until its
+    # tool pins are re-captured from a live connection.
+    linear_mcp: bool = False
+    supabase_mcp: bool = False
     search_bud_key: str = field(default="", repr=False)
     search_bud_daily_limit: int = 100
     search_bud_workspace_daily_limit: int = 10
@@ -339,7 +343,7 @@ class Config:
             raise ValueError("Dots require a persistent server encryption key.")
         if bool(self.github_dot_client_id) != bool(self.github_dot_client_secret):
             raise ValueError("Configure both GitHub Dot OAuth credentials server-side.")
-        for provider in ("figma", "notion", "supabase", "tiktok", "stripe", "instagram", "vercel"):
+        for provider in ("figma", "notion", "supabase", "stripe", "vercel"):
             if bool(getattr(self, provider + "_bud_client_id")) != bool(
                 getattr(self, provider + "_bud_client_secret")
             ):

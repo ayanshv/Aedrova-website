@@ -28,6 +28,8 @@ from aedrova_site.store import Denied
 @pytest.fixture
 def social(request):
     dots, dot, user = request.getfixturevalue("dot_system")
+    # Buffer is a marketing tool; a Bud of another role may not read or publish with it.
+    dot["role"] = "Marketing · Social"
     dots.config.origin = "https://staging.example.com"
     dots.config.social_publishing_enabled = True
     dots.config.buffer_bud_client_id = "fixture-app"
@@ -219,21 +221,6 @@ def test_buffer_primary_catalog_requires_configured_oauth(social):
     config.buffer_bud_client_secret = ""
     with pytest.raises(ValueError, match="Configure Buffer account sign-in"):
         config.validate()
-
-
-def test_direct_social_grant_remains_readable_after_catalog_switch(social, monkeypatch):
-    service, dot, _, _, _, _ = social
-    connections = service.connections
-    monkeypatch.setattr(
-        connections.providers["instagram"], "execute", lambda *args, **kwargs: {"records": []}
-    )
-    args = ("session", dot["workspace_id"], dot["id"])
-    grant = connections.connect(*args, "instagram", "123456789", "legacy-fixture-only", 24)
-    service.dots.config.buffer_primary_social = True
-    with pytest.raises(Denied, match="through Buffer"):
-        connections.connect(*args, "instagram", "234567891", "legacy-fixture-only", 24)
-    history = connections.execute(*args, grant["id"] + ".posts")
-    assert history["provider"] == "instagram"
 
 
 def draft(social, **changes):
@@ -579,3 +566,80 @@ def test_current_buffer_status_vocabulary_is_preserved(status):
         assert adapter.get_post_status("fixture-token", "post-1")["status"] == status
     finally:
         adapter.close()
+
+
+def test_removing_a_bud_keeps_other_workspaces_channel_choices(social):
+    service, dot, user, connection, _, _ = social
+    dots = service.connections.dots
+    dots.connections, service.connections.social = service.connections, service
+    mine, theirs = str(uuid4()), str(uuid4())
+    with dots.store.tx() as db:
+        for grant, workspace in ((mine, dot["workspace_id"]), (theirs, str(uuid4()))):
+            db.execute(
+                text(
+                    "INSERT INTO bud_connections(id,dot,workspace,user_id,provider,resource,"
+                    "dot_version,secret,expires) VALUES(:i,:d,:w,:u,'buffer','org-1',1,'x',:e)"
+                ),
+                {"i": grant, "d": str(uuid4()), "w": workspace, "u": user, "e": 2**40},
+            )
+        for kept in (connection, mine, theirs):
+            db.execute(
+                text("INSERT INTO social_channels VALUES(:c,'channel-9','write','{}')"),
+                {"c": kept},
+            )
+
+    def channels():
+        with dots.store.tx() as db:
+            return set(db.execute(text("SELECT connection FROM social_channels")).scalars())
+
+    # Before the per-Bud migration has run, no channel choice is pruned.
+    dots.remove("session", dot["workspace_id"], dot["id"], 1)
+    assert channels() == {connection, mine, theirs}
+    with dots.store.tx() as db:
+        db.execute(text("INSERT INTO workspace_connection_migrations VALUES('bud_connections',1)"))
+    dots.remove("session", dot["workspace_id"], dot["id"], 1)
+    assert channels() == {connection, theirs}
+
+
+def test_social_refuses_a_bud_whose_role_does_not_fit_buffer(social):
+    service, dot, _, _, seen, _ = social
+    dot["role"] = "Finance · Books"
+    before = len(seen)
+    assert service.channels("session", dot["workspace_id"], dot["id"])["channels"] == []
+    with pytest.raises(Denied, match="Buffer is not for this Bud"):
+        select(social)
+    assert len(seen) == before
+
+
+def test_social_refuses_a_bud_that_switched_buffer_off(social):
+    service, dot, user, _, seen, _ = social
+    service.connections.switch("session", dot["workspace_id"], dot["id"], "buffer", True)
+    before = len(seen)
+    assert service.channels("session", dot["workspace_id"], dot["id"])["channels"] == []
+    with pytest.raises(Denied, match="switched off for this Bud"):
+        select(social)
+    assert len(seen) == before
+
+
+def test_social_refuses_workspace_guests(social):
+    from aedrova_site.workspace_connections import GUEST
+
+    service, dot, user, _, _, _ = social
+    service.dots.identity.require.return_value = {"id": user, "workspace_role": "guest"}
+    with pytest.raises(Denied, match=GUEST):
+        service.channels("session", dot["workspace_id"], dot["id"])
+    with pytest.raises(Denied, match=GUEST):
+        select(social)
+
+
+def test_a_bud_that_lost_buffer_cannot_approve_or_publish_its_old_draft(social):
+    service, dot, _, _, _, _ = social
+    select(social)
+    row = draft(social)
+    dot["role"] = "Finance · Books"
+    with pytest.raises(Denied, match="Buffer is not for this Bud"):
+        service.decide("session", action(social, row), approve=True)
+    assert service.decide("session", action(social, row), approve=False)["state"] == "rejected"
+    with pytest.raises(Denied):
+        service.dispatch("session", action(social, row))
+    assert not writes(social)

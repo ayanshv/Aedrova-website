@@ -43,7 +43,7 @@ GITHUB_BLOCKED = {
     "name": "github.list_issues",
     "provider": "github",
     "reason": "not connected",
-    "fix": "Connect GitHub in this Bud's apps",
+    "fix": "Connect GitHub in workspace apps",
 }
 
 
@@ -185,8 +185,8 @@ def test_monitor_task_skips_fit_and_gets_only_read_tools(mon):
     # The goals are framed data and the first message is fixed text, never the goals.
     assert "Revenue, refunds and failed payments" not in json.dumps(first["input"])
     assert (
-        "- GitHub (acme/app): not available (not connected). Fix: Connect GitHub in this "
-        "Bud's apps." in first["instructions"]
+        "- GitHub (acme/app): not available (not connected). Fix: Connect GitHub in "
+        "workspace apps." in first["instructions"]
     )
     assert "- Notion (page-root): available" in first["instructions"]
     assert "- Stripe (acct_12345): available" in first["instructions"]
@@ -250,7 +250,7 @@ def test_unavailable_source_is_named_under_could_not_check(mon):
     env = mon
     page, _ = read("notion.read_page", "Page", {"title": "Roadmap"})
     refused, _ = read(
-        "stripe.balance", "Balance", error=Denied("Reconnect Stripe in this Bud's apps.")
+        "stripe.balance", "Balance", error=Denied("Reconnect Stripe in workspace apps.")
     )
     env.toolset.available += [(page, NOTION), (refused, STRIPE)]
     env.toolset.blocked.append(GITHUB_BLOCKED)
@@ -302,8 +302,8 @@ def test_unavailable_source_not_named_gets_its_reason_and_fix(mon):
     assert env.tasks.get(task["id"])["result"]["report"] == (
         report
         + "\n\nCould not check: Stripe (acct_12345)"
-        + "\nCould not check: GitHub (acme/app): not connected. Fix: Connect GitHub in this "
-        "Bud's apps."
+        + "\nCould not check: GitHub (acme/app): not connected. Fix: Connect GitHub in "
+        "workspace apps."
     )
 
 

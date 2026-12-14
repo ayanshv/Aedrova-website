@@ -25,7 +25,8 @@ from dataclasses import dataclass, field, replace
 
 import httpx
 
-from aedrova_site.bud_providers import CATALOG
+from aedrova_site.bud_providers import CATALOG, META, fits, is_browser, mcp_setup
+from aedrova_site.bud_roles import role_for
 from aedrova_site.store import Denied
 
 
@@ -43,6 +44,17 @@ class Tool:
     verify: Callable | None  # verify(client, token, resource, result) -> bool
     find: Callable | None  # find(client, token, resource, key, input=None) -> dict | None
     review: bool = False  # waits on provider app review: always blocked, never offered
+    # live(connections, row, client, memo) -> schema: the model-facing schema checked against
+    # the provider's live definition (hosted MCP); raises Drift or Denied when not usable.
+    live: Callable | None = None
+
+
+class Drift(Exception):
+    """A vendor tool is missing from the live list or its schema hash changed."""
+
+    def __init__(self, expected, actual):
+        super().__init__("changed")
+        self.expected, self.actual = expected, actual
 
 
 _TOOLS: dict[str, Tool] = {}
@@ -56,6 +68,8 @@ WRITE_FLAGS = {
     "notion": "notion_bud_writes",
     "stripe": "stripe_bud_writes",
     "vercel": "vercel_bud_writes",
+    "linear": "linear_bud_writes",
+    "supabase": "supabase_bud_writes",
 }
 
 
@@ -110,13 +124,13 @@ def _name(provider):
     return CATALOG[provider][0]
 
 
-def _state(tool, row, dot, now):
+def _state(tool, row, now):
     """Return None when usable, else (reason, fix)."""
     name = _name(tool.provider)
     if row["expires"] <= now:
-        return "expired", "Reconnect " + name + " in this Bud's apps"
-    if row["dot_version"] != dot["version"] or row["status"] not in {"Connected", "Error"}:
-        return "needs authorization", "Reconnect " + name + " in this Bud's apps"
+        return "expired", "Reconnect " + name + " in workspace apps"
+    if row["status"] not in {"Connected", "Error"}:
+        return "needs authorization", "Reconnect " + name + " in workspace apps"
     if not tool.scopes <= scopes(row):
         return "missing permission", "Reconnect " + name + " to allow actions"
     return None
@@ -127,6 +141,11 @@ class Toolset:
     connections: object
     available: list = field(default_factory=list)
     blocked: list = field(default_factory=list)
+    # (name, home) of browser tools this Bud may open; never functions, never read here.
+    browser: list = field(default_factory=list)
+    # True when vendor tool lists were not fetched (``toolset(live=False)``): good for showing
+    # which sources are ready, never for running a vendor tool.
+    unchecked: bool = False
 
     def functions(self):
         seen, result = set(), []
@@ -148,6 +167,8 @@ class Toolset:
     def resolve(self, name, input=None):
         """Return (tool, grant row) for a function call; Denied for anything not offered."""
         matches = [(tool, row) for tool, row in self.available if function_name(tool.name) == name]
+        if self.unchecked:
+            matches = [(tool, row) for tool, row in matches if tool.live is None]
         if not matches:
             raise Denied("This Bud cannot use the selected tool.")
         if len(matches) == 1:
@@ -227,17 +248,85 @@ def _background(connections, rows):
     return usable, app_only
 
 
-def toolset(connections, dot, user, *, session=None, run_token=None):
+def _switched_off(connections, dot):
+    """Providers this Bud has switched off for itself."""
+    workspace = getattr(connections, "workspace", None)
+    if workspace is None:
+        return set()
+    return workspace.off(dot["workspace_id"], dot["id"])
+
+
+def _blocked(tool, reason, fix):
+    return {"name": tool.name, "provider": tool.provider, "reason": reason, "fix": fix}
+
+
+def _checked(tool, connections, rows, client, memo):
+    """(usable rows, tool with the live schema, blocked entry) for a tool with ``live``."""
+    name = _name(tool.provider)
+    usable, schema, problem = [], None, None
+    for row in rows:
+        try:
+            schema = tool.live(connections, row, client, memo)
+        except Drift as drift:
+            problem = problem or {
+                **_blocked(tool, "changed by " + name + ", under review", DRIFT_FIX),
+                "drift": {"tool": tool.name, "expected": drift.expected, "actual": drift.actual},
+            }
+            continue
+        except Denied as error:
+            if str(error) == "Needs authorization":
+                entry = _blocked(
+                    tool, "needs authorization", "Reconnect " + name + " in workspace apps"
+                )
+            else:
+                entry = _blocked(tool, "temporarily unavailable", "Try again shortly")
+            problem = problem or entry
+            continue
+        usable.append(row)
+    if not usable:
+        return [], tool, problem
+    return usable, replace(tool, schema=schema), None
+
+
+DRIFT_FIX = "Aedrova will update this tool"
+
+
+def toolset(connections, dot, user, *, session=None, run_token=None, live=True):
     """Split every registered tool into available (bound to its grant) or blocked.
 
-    Without a session (the background worker) app-only live research is blocked."""
+    Connections belong to the workspace; a Bud gets a provider's tools only when its role
+    fits the provider and it has not switched the provider off. Without a session (the
+    background worker) app-only live research is blocked.
+
+    ``live=False`` never asks a vendor for its tool list: an MCP tool counts as available
+    when its connection is usable. Web requests that only show readiness use it, so a slow
+    vendor cannot hold them up; such a toolset never runs a vendor tool."""
     now = int(time.time())
     rows = sorted(connections.rows(dot, user, prune=False), key=lambda r: r["resource"])
     context = {"session": session, "run_token": run_token}
-    result = Toolset(connections)
+    result = Toolset(connections, unchecked=not live)
     config = getattr(getattr(connections, "dots", None), "config", None)
+    role = role_for(dot.get("role"))
+    off = _switched_off(connections, dot)
+    memo = {}  # live tool lists fetched during this call, by connection
     for tool in _TOOLS.values():
         if not offered(tool, config):
+            continue
+        name = _name(tool.provider)
+        if not fits(tool.provider, role):
+            result.blocked.append(
+                _blocked(tool, "not for this Bud", "Use a Bud whose role works with " + name)
+            )
+            continue
+        if tool.provider in off:
+            result.blocked.append(
+                _blocked(
+                    tool, "switched off for this Bud", "Switch " + name + " back on for this Bud"
+                )
+            )
+            continue
+        if mcp_setup(tool.provider, config):
+            result.blocked.append(_blocked(tool, "being set up", name + " will be available soon"))
             continue
         if tool.review:
             result.blocked.append(
@@ -256,7 +345,7 @@ def toolset(connections, dot, user, *, session=None, run_token=None):
                     "name": tool.name,
                     "provider": tool.provider,
                     "reason": "not connected",
-                    "fix": "Connect " + _name(tool.provider) + " in this Bud's apps",
+                    "fix": "Connect " + _name(tool.provider) + " in workspace apps",
                 }
             )
             continue
@@ -272,18 +361,48 @@ def toolset(connections, dot, user, *, session=None, run_token=None):
                     }
                 )
                 continue
-        states = [(_state(tool, row, dot, now), row) for row in candidates]
+        states = [(_state(tool, row, now), row) for row in candidates]
         usable = [row for state, row in states if state is None]
+        if usable and tool.live is not None and live:
+            # Offered only when the vendor's live definition still matches the reviewed one.
+            usable, tool, problem = _checked(tool, connections, usable, result.client, memo)
+            if not usable:
+                result.blocked.append(problem)
+                continue
+            if len(usable) > 1 and "resource" in (tool.schema.get("properties") or {}):
+                # Never overwrite a vendor argument with Aedrova's choice of connection.
+                result.blocked.append(
+                    _blocked(tool, "conflicts with Aedrova's resource choice", DRIFT_FIX)
+                )
+                continue
         if usable:
             resources = [row["resource"] for row in usable]
+            bound = {**context, "schema": tool.schema} if tool.live is not None else context
             for row in usable:
-                result.available.append((_bind(tool, connections, row, context, resources), row))
+                result.available.append((_bind(tool, connections, row, bound, resources), row))
             continue
         reason, fix = states[0][0]
         result.blocked.append(
             {"name": tool.name, "provider": tool.provider, "reason": reason, "fix": fix}
         )
+    result.browser = _browser_tools(rows, role, off, now)
     return result
+
+
+def _browser_tools(rows, role, off, now):
+    """Connected browser tools that fit the role and are on for this Bud, as (name, home).
+
+    Names and homes come from the catalog, never from a stored row."""
+    providers = {
+        row["provider"]
+        for row in rows
+        if is_browser(row["provider"])
+        and row["expires"] > now
+        and row["status"] == "Connected"
+        and fits(row["provider"], role)
+        and row["provider"] not in off
+    }
+    return [(CATALOG[key][0], META[key].home) for key in CATALOG if key in providers]
 
 
 _TYPES = {
@@ -293,13 +412,18 @@ _TYPES = {
     "boolean": lambda v: isinstance(v, bool),
     "object": lambda v: isinstance(v, dict),
     "array": lambda v: isinstance(v, list),
+    "null": lambda v: v is None,
 }
 
 
 def _check(schema, value, path):
     kind = schema.get("type")
-    if kind and not _TYPES[kind](value):
-        raise Denied("Tool input " + path + " must be " + kind + ".")
+    kinds = kind if isinstance(kind, list) else [kind] if kind else []
+    if any(not isinstance(k, str) or k not in _TYPES for k in kinds):
+        raise Denied("Tool input " + path + " has an unsupported type.")
+    if kinds and not any(_TYPES[k](value) for k in kinds):
+        raise Denied("Tool input " + path + " must be " + " or ".join(kinds) + ".")
+    kind = next((k for k in kinds if _TYPES[k](value)), None)
     if "enum" in schema and value not in schema["enum"]:
         raise Denied("Tool input " + path + " is not an allowed value.")
     if "maxLength" in schema and isinstance(value, str) and len(value) > schema["maxLength"]:

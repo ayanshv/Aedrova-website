@@ -83,7 +83,7 @@ redirect in Supabase. Do not silently tunnel or enable production release gates.
 |---|---|---|---|
 | Figma | https://www.figma.com/developers/apps — file_content:read only; private app for initial team testing, public apps require review | AEDROVA_FIGMA_BUD_CLIENT_ID / CLIENT_SECRET | http://127.0.0.1:8090/buds/oauth/figma/callback |
 | Notion | https://www.notion.so/profile/integrations — public integration, Read content only; authorize only the intended page | AEDROVA_NOTION_BUD_CLIENT_ID / CLIENT_SECRET | http://127.0.0.1:8090/buds/oauth/notion/callback |
-| Supabase | Organization Settings → OAuth Apps — Projects Read only; no secrets or database access | AEDROVA_SUPABASE_BUD_CLIENT_ID / CLIENT_SECRET | https://<approved-service>/buds/oauth/supabase/callback |
+| Supabase | None: signs in through the hosted MCP server (https://mcp.supabase.com/mcp) with dynamic registration, pinned to one project | none; AEDROVA_SUPABASE_BUD_CLIENT_ID and CLIENT_SECRET are no longer used | https://<approved-service>/buds/oauth/supabase/callback |
 
 The full variable names end in `_BUD_CLIENT_ID` and `_BUD_CLIENT_SECRET`; the
 example file `deploy/dots.env.example` contains every exact key. Fill complete

@@ -27,6 +27,16 @@ class Uncertain(Denied):
     """A change request was sent but its outcome is unknown; it may have been made."""
 
 
+class VendorError(Denied):
+    """A vendor's refusal. ``str()`` is Aedrova's fixed copy, so vendor text never steers what
+    Aedrova does; ``detail`` is the vendor's own text, shown to the model only as untrusted
+    data."""
+
+    def __init__(self, message, detail=""):
+        super().__init__(message)
+        self.detail = detail
+
+
 def checked_key(key):
     """The worker's idempotency key, restricted so it cannot break out of a marker."""
     if not isinstance(key, str) or not KEY.fullmatch(key):
@@ -40,13 +50,33 @@ def no_marker(*texts):
         raise Denied("Tool input cannot contain an Aedrova marker.")
 
 
-def send(client, name, method, url, *, headers, body=None, form=None, missing=None):
+def _message(response):
+    """The provider's ``message`` field from a bounded error body, or an empty string."""
+    payload = bytearray()
+    for block in response.iter_bytes():
+        payload.extend(block)
+        if len(payload) > LIMIT:
+            return ""
+    try:
+        message = json.loads(payload).get("message")
+    except (ValueError, AttributeError):
+        return ""
+    return " ".join(message.split()) if isinstance(message, str) else ""
+
+
+def send(client, name, method, url, *, headers, body=None, form=None, missing=None, refused=None):
     """One provider request; returns the decoded JSON body or raises Denied.
 
-    ``body`` is sent as JSON, ``form`` as a URL-encoded form (Stripe)."""
+    ``body`` is sent as JSON, ``form`` as a URL-encoded form (Stripe). ``refused`` maps a
+    status the provider uses for a clear refusal to a function of its error message that
+    returns what the user is told (text, or a ``Denied`` to raise); that answer means nothing
+    changed."""
     try:
         with client.stream(method, url, headers=headers, json=body, data=form) as response:
             status = response.status_code
+            if refused and status in refused:
+                answer = refused[status](_message(response))
+                raise answer if isinstance(answer, Denied) else Denied(answer)
             if status == 429 or (
                 status == 403
                 and (

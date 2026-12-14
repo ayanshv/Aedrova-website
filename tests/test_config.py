@@ -181,3 +181,18 @@ def test_other_custom_domains_are_still_refused():
 def test_staging_cannot_use_the_production_auth_custom_domain():
     with pytest.raises(ValueError, match="production Supabase"):
         staging_config(supabase_url="https://auth.aedrova.com").validate()
+
+
+def test_linear_and_supabase_mcp_flags_load_from_env_and_deploy_off(monkeypatch):
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    assert Config().linear_mcp is False and Config().supabase_mcp is False
+    monkeypatch.setenv("AEDROVA_LINEAR_MCP", "true")
+    monkeypatch.setenv("AEDROVA_SUPABASE_MCP", "true")
+    loaded = Config.load()
+    assert loaded.linear_mcp is True and loaded.supabase_mcp is True
+    render = (root / "render.yaml").read_text()
+    for key in ("AEDROVA_LINEAR_MCP", "AEDROVA_SUPABASE_MCP"):
+        assert render.count("- key: " + key + '\n        value: "false"') == 2
+        assert key + "=false" in (root / "deploy/dots.env.example").read_text()

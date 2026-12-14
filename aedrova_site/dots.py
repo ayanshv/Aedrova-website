@@ -308,10 +308,15 @@ class DotService:
                 },
             )
 
-    def dot(self, token, workspace, dot_id):
+    def dot(self, token, workspace, dot_id, *, guests=True):
+        """``guests=False`` refuses workspace guests, for routes that manage shared tools."""
         self.enabled()
         workspace, dot_id = identifier(workspace), identifier(dot_id)
         user = self.identity.require(token, workspace)
+        if not guests and user.get("workspace_role") == "guest":
+            from aedrova_site.workspace_connections import GUEST
+
+            raise Denied(GUEST)
         with self.store.tx() as db:
             db.execute(text("DELETE FROM dot_grants WHERE expires<:t"), {"t": int(time.time())})
             db.execute(
@@ -351,7 +356,8 @@ class DotService:
     def list(self, token, workspace):
         self.enabled()
         workspace = identifier(workspace)
-        user = self.identity.require(token, workspace)["id"]
+        member = self.identity.require(token, workspace)
+        user, guest = member["id"], member.get("workspace_role") == "guest"
         rows = self.identity.request(
             "/rest/v1/workspace_dots?"
             + urlencode(
@@ -379,8 +385,11 @@ class DotService:
                 permissions=provider.get("permissions", ""),
             )
             if hasattr(self, "connections"):
-                connections = self.connections.listing(row, user)
+                connections = self.connections.listing(row, user, guest=guest)
                 row["connections"] = connections
+                # Browser and MCP connections have no native tools to offer here, so they
+                # say nothing about this Bud's status or its older tools.
+                connections = [c for c in connections if c["tools"]]
                 if connections and status != "Connected":
                     row["tools"] = {}
                 for connection in connections:
@@ -663,30 +672,39 @@ class DotService:
                 text("DELETE FROM dot_evidence_cache WHERE dot=:d AND workspace=:w"),
                 {"d": dot_id, "w": workspace},
             )
-        token_connections = False
+        # Connections belong to the workspace and outlive a removed Bud; only its own
+        # tool switches go with it.
         if hasattr(self, "connections"):
             with self.store.tx() as db:
-                token_connections = bool(
-                    db.execute(
-                        text("SELECT count(*) FROM bud_connections WHERE dot=:d AND workspace=:w"),
-                        {"d": dot_id, "w": workspace},
-                    ).scalar()
-                )
                 db.execute(
-                    text("DELETE FROM bud_connections WHERE dot=:d AND workspace=:w"),
+                    text("DELETE FROM bud_tool_off WHERE dot=:d AND workspace=:w"),
                     {"d": dot_id, "w": workspace},
                 )
         if hasattr(self, "connections") and hasattr(self.connections, "social"):
+            from aedrova_site.workspace_connections import MIGRATION
+
             with self.store.tx() as db:
+                # Channel choices outlive a Bud; only this workspace's choices for a
+                # connection that is gone are pruned, and only once per-Bud grants have
+                # moved into workspace connections (before, that table is still empty).
+                migrated = db.execute(
+                    text("SELECT 1 FROM workspace_connection_migrations WHERE name=:n"),
+                    {"n": MIGRATION},
+                ).first()
+                if migrated:
+                    db.execute(
+                        text(
+                            "DELETE FROM social_channels WHERE connection NOT IN "
+                            "(SELECT id FROM workspace_connections) AND ("
+                            "connection IN (SELECT id FROM bud_connections WHERE workspace=:w) "
+                            "OR connection IN "
+                            "(SELECT connection FROM social_posts WHERE workspace=:w))"
+                        ),
+                        {"w": dot["workspace_id"]},
+                    )
                 db.execute(
                     text("DELETE FROM social_posts WHERE dot=:d AND workspace=:w"),
                     {"d": dot_id, "w": workspace},
-                )
-                db.execute(
-                    text(
-                        "DELETE FROM social_channels WHERE connection NOT IN "
-                        "(SELECT id FROM bud_connections)"
-                    )
                 )
         revoked = all(
             [
@@ -696,7 +714,6 @@ class DotService:
                 for secret in grants
             ]
         )
-        revoked = revoked and not token_connections
         self.audit(dot, user, "removed" if revoked else "removed_revoke_pending")
         return {"removed": True, "provider_revoked": revoked}
 

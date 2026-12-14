@@ -32,6 +32,7 @@ def connections(system):
 
     service = BudConnections(dots, transport=httpx.MockTransport(transport))
     dots.connections = service
+    dot["role"] = "Product · Plan the next release"  # fits Figma, GitHub, Notion and search
     yield service, dot, user
     service.close()
 
@@ -78,7 +79,7 @@ def write_tool(scopes=("file_content:write",)):
 
 def set_scopes(service, value):
     with service.store.tx() as db:
-        db.execute(text("UPDATE bud_connections SET scopes=:s"), {"s": value})
+        db.execute(text("UPDATE workspace_connections SET scopes=:s"), {"s": value})
 
 
 def test_every_catalog_read_is_registered():
@@ -133,17 +134,15 @@ def insert(service, dot, user, provider, resource, scopes=""):
     with service.store.tx() as db:
         db.execute(
             text(
-                "INSERT INTO bud_connections(id,dot,workspace,user_id,provider,resource,"
-                "dot_version,secret,expires,scopes) VALUES(:i,:d,:w,:u,:p,:r,:v,:s,:e,:sc)"
+                "INSERT INTO workspace_connections(id,workspace,provider,resource,"
+                "connected_by,kind,secret,expires,scopes) VALUES(:i,:w,:p,:r,:u,'token',:s,:e,:sc)"
             ),
             {
                 "i": str(uuid4()),
-                "d": dot["id"],
                 "w": dot["workspace_id"],
                 "u": user,
                 "p": provider,
                 "r": resource,
-                "v": dot["version"],
                 "s": service.store.cipher.encrypt(b"private-fixture-token").decode(),
                 "e": int(time.time()) + 3600,
                 "sc": scopes,
@@ -214,7 +213,7 @@ def test_unconnected_provider_tools_are_blocked_with_fix(connections):
         "name": "notion.read_page",
         "provider": "notion",
         "reason": "not connected",
-        "fix": "Connect Notion in this Bud's apps",
+        "fix": "Connect Notion in workspace apps",
     }
     offered = [t for t in tools() if registry.offered(t, service.dots.config)]
     assert set(blocked) == {t.name for t in offered}
@@ -225,21 +224,26 @@ def test_expired_connection_blocks(connections):
     service, dot, user = connections
     connect_figma(service, dot)
     with service.store.tx() as db:
-        db.execute(text("UPDATE bud_connections SET expires=:e"), {"e": int(time.time()) - 5})
+        db.execute(text("UPDATE workspace_connections SET expires=:e"), {"e": int(time.time()) - 5})
     result = toolset(service, dot, user)
     blocked = {b["name"]: b for b in result.blocked}
     assert blocked["figma.read_design"]["reason"] == "expired"
-    assert blocked["figma.read_design"]["fix"] == "Reconnect Figma in this Bud's apps"
+    assert blocked["figma.read_design"]["fix"] == "Reconnect Figma in workspace apps"
     assert all(tool.provider != "figma" for tool, _ in result.available)
 
 
-def test_changed_bud_settings_block_until_reauthorized(connections):
+def test_changed_bud_settings_keep_the_workspace_connection(connections):
     service, dot, user = connections
     connect_figma(service, dot)
-    dot = {**dot, "version": dot["version"] + 1}
+    changed = {**dot, "version": dot["version"] + 1}
+    assert "figma.read_design" in {
+        tool.name for tool, _ in toolset(service, changed, user).available
+    }
+    with service.store.tx() as db:
+        db.execute(text("UPDATE workspace_connections SET status='Needs authorization'"))
     blocked = {b["name"]: b for b in toolset(service, dot, user).blocked}
     assert blocked["figma.read_design"]["reason"] == "needs authorization"
-    assert blocked["figma.read_design"]["fix"] == "Reconnect Figma in this Bud's apps"
+    assert blocked["figma.read_design"]["fix"] == "Reconnect Figma in workspace apps"
 
 
 def test_write_tool_needs_scope(connections, isolated):
@@ -398,9 +402,14 @@ def test_scopes_column_is_added_to_existing_databases(system):
                 "e": int(time.time()) + 3600,
             },
         )
+
+    class Backend:  # the grant's maker is still a member and the Bud is unchanged
+        def bud_task_authority(self, **_):
+            return {"role": "member", "bud": {**dot, "version": 1}}
+
     for _ in range(2):
-        BudConnections(dots).close()
-    service = BudConnections(dots)
+        BudConnections(dots, functions=Backend()).close()
+    service = BudConnections(dots, functions=Backend())
     row = service.rows(dot, user)[0]
     service.close()
     assert row["scopes"] == "" and row["status"] == "Connected"
@@ -411,16 +420,14 @@ def add_search_grant(service, dot, user, kind):
     with service.store.tx() as db:
         db.execute(
             text(
-                "INSERT INTO bud_connections(id,dot,workspace,user_id,provider,resource,"
-                "dot_version,secret,expires) VALUES(:id,:d,:w,:u,'search','pricing trends',"
-                ":v,:s,:e)"
+                "INSERT INTO workspace_connections(id,workspace,provider,resource,"
+                "connected_by,kind,secret,expires) VALUES(:id,:w,'search','pricing trends',"
+                ":u,'token',:s,:e)"
             ),
             {
                 "id": str(uuid4()),
-                "d": dot["id"],
                 "w": dot["workspace_id"],
                 "u": user,
-                "v": dot["version"],
                 "s": service.store.cipher.encrypt(json.dumps(envelope).encode()).decode(),
                 "e": int(time.time()) + 3600,
             },
@@ -453,3 +460,52 @@ def test_reads_take_their_mode_from_access_without_decrypting_again(connections,
         output = tool.run(client, token, grant["resource"], {}, "key-1", mode=mode)
     assert output["records"]["name"] == "Product"
     assert len(decrypted) == 1  # access() only
+
+
+def test_tool_blocked_when_role_does_not_fit(connections):
+    service, dot, user = connections
+    insert(service, dot, user, "github", "owner/web")
+    finance = {**dot, "role": "Finance · Watch revenue and refunds"}
+    result = toolset(service, finance, user)
+    assert all(tool.provider != "github" for tool, _ in result.available)
+    github = [b for b in result.blocked if b["provider"] == "github"]
+    names = {t.name for t in tools() if t.provider == "github" and registry.offered(t, None)}
+    assert {b["name"] for b in github} == names and names
+    for blocked in github:
+        assert blocked["reason"] == "not for this Bud"
+        assert blocked["fix"] == "Use a Bud whose role works with GitHub"
+
+
+def test_tool_shared_by_two_fitting_buds(connections, monkeypatch):
+    service, dot, user = connections
+    monkeypatch.setattr(service.dots.config, "notion_bud_writes", True)  # test-only
+    insert(service, dot, user, "notion", str(uuid4()), scopes="aedrova:write")
+    for role in ("Designer · Shape the brand", "Product · Plan the next release"):
+        bud = {**dot, "id": str(uuid4()), "role": role}
+        available = {tool.name for tool, _ in toolset(service, bud, user).available}
+        assert {"notion.read_page", "notion.create_page"} <= available
+
+
+def test_switched_off_tool_blocked(connections):
+    service, dot, user = connections
+    insert(service, dot, user, "notion", str(uuid4()))
+    other = {**dot, "id": str(uuid4())}
+    service.workspace.set_off(dot["workspace_id"], dot["id"], "notion", True)
+    blocked = {b["name"]: b for b in toolset(service, dot, user).blocked}
+    assert blocked["notion.read_page"]["reason"] == "switched off for this Bud"
+    assert blocked["notion.read_page"]["fix"] == "Switch Notion back on for this Bud"
+    assert "notion.read_page" in {t.name for t, _ in toolset(service, other, user).available}
+    service.workspace.set_off(dot["workspace_id"], dot["id"], "notion", False)
+    assert "notion.read_page" in {t.name for t, _ in toolset(service, dot, user).available}
+
+
+def test_builder_gets_search_and_marketing_gets_figma(connections):
+    service, dot, user = connections
+    insert(service, dot, user, "search", "pricing trends")
+    insert(service, dot, user, "figma", "fileKey123")
+    builder = {**dot, "role": "Navigator · Ship the app"}
+    marketing = {**dot, "id": str(uuid4()), "role": "Marketing · Grow the audience"}
+    assert "search.read_search" in {
+        t.name for t, _ in toolset(service, builder, user, session="s", run_token="r").available
+    }
+    assert "figma.read_design" in {t.name for t, _ in toolset(service, marketing, user).available}

@@ -113,18 +113,20 @@ class SocialService:
     def scope(self, session, workspace, bud):
         if not self.dots.config.social_publishing_enabled:
             raise Denied("Social publishing is not enabled on this service yet.")
-        return self.dots.dot(session, str(workspace), str(bud))
+        # Guests may not use the workspace's shared publishing connection.
+        return self.dots.dot(session, str(workspace), str(bud), guests=False)
 
     def grant(self, dot, user, connection):
         grant = next(
             (r for r in self.connections.rows(dot, user) if r["id"] == str(connection)), None
         )
-        if (
-            not grant
-            or grant["provider"] not in self.adapters
-            or grant["dot_version"] != dot["version"]
-            or grant["status"] != "Connected"
-        ):
+        if not grant or grant["provider"] not in self.adapters:
+            raise Denied("Reconnect the publishing provider for this account and Bud.")
+        # The same role and switch-off rules as every other Bud tool.
+        refusal = self.connections.refusal(dot, grant["provider"])
+        if refusal:
+            raise Denied(refusal)
+        if grant["status"] != "Connected":
             raise Denied("Reconnect the publishing provider for this account and Bud.")
         grant, token, _ = self.connections.access(grant)
         return grant, token, self.adapters[grant["provider"]]
@@ -178,7 +180,9 @@ class SocialService:
         dot, user = self.scope(session, workspace, bud)
         items = []
         for row in self.connections.rows(dot, user):
-            if row["provider"] not in self.adapters:
+            if row["provider"] not in self.adapters or self.connections.refusal(
+                dot, row["provider"]
+            ):
                 continue
             grant, token, adapter = self.grant(dot, user, row["id"])
             selected = self.channel_selections(grant["id"])
@@ -237,7 +241,8 @@ class SocialService:
         suffix = " FOR UPDATE" if self.store.engine.dialect.name == "postgresql" else ""
         current = (
             db.execute(
-                text("SELECT * FROM bud_connections WHERE id=:i" + suffix), {"i": grant["id"]}
+                text("SELECT * FROM workspace_connections WHERE id=:i" + suffix),
+                {"i": grant["id"]},
             )
             .mappings()
             .first()
@@ -398,6 +403,10 @@ class SocialService:
 
     def decide(self, session, body, *, approve):
         dot, user = self.scope(session, body.workspace, body.dot)
+        # Rejecting is always allowed; approving needs a Bud that may still publish.
+        refusal = approve and self.connections.refusal(dot, "buffer")
+        if refusal:
+            raise Denied(refusal)
         with self.store.tx() as db:
             row = self.post(db, dot, user, body.id)
             if row["revision"] != body.revision or row["state"] not in {

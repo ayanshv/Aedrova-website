@@ -4,26 +4,52 @@ from pathlib import Path
 
 from fastapi.templating import Jinja2Templates
 
-from aedrova_site.bud_providers import CATALOG
+from aedrova_site.bud_providers import CATALOG, is_browser
 
 COPY = {
     "buffer": ("is linked to Buffer. Choose profiles in Social."),
     "github": "can now read your repository, issues, pull requests and deployments.",
-    "supabase": (
-        "can now check your project’s health and region. Database rows and keys stay private."
-    ),
+    "supabase": "can now read your project’s tables, migrations, logs and advisors.",
     "figma": "can now explore the structure and labels in your selected design file.",
     "notion": "can now read the page you shared and its content.",
     "stripe": "can now check your account’s available and pending balance.",
-    "instagram": "can now review your professional profile and recent posts.",
-    "tiktok": "can now review your authorized profile and recent public videos.",
     "search": "can now find web sources for your selected research topic.",
     "vercel": "can now check your project and recent deployments.",
+    "linear": "can now read your Linear teams, projects, issues and comments.",
 }
+COPY.update(
+    {
+        key: "can now open " + CATALOG[key][0] + " in your own browser on your computer."
+        for key in CATALOG
+        if is_browser(key)
+    }
+)
+
+
+def consent(provider):
+    """The line shown before a member connects a tool for the whole workspace."""
+    name = CATALOG[provider][0]
+    return "Connect " + name + " to this workspace. Buds that work with " + name + " can use it."
+
+
 TEMPLATES = Jinja2Templates(directory=Path(__file__).parent / "templates")
 
 
 def confirmation(request, provider, bud, *, selecting=False):
+    """``bud`` is None when a member connected the tool for the workspace, not from a Bud."""
+    if bud is None:
+        name = CATALOG[provider][0]
+        return TEMPLATES.TemplateResponse(
+            request=request,
+            name="bud-connected.html",
+            context={
+                "provider": name,
+                "bud_name": "",
+                "workspace_line": "Buds that work with " + name + " can use it.",
+                "selecting": selecting,
+                "publishing": provider == "buffer",
+            },
+        )
     looks = ("builder", "designer", "marketing", "finance", "research", "product")
     look = bud.get("appearance", "auto")
     if look not in looks:

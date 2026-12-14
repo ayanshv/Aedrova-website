@@ -10,6 +10,7 @@ from aedrova_site.bud_tools import (  # noqa: F401
     stripe,
     vercel,
 )
+from aedrova_site.bud_tools.mcp import linear, mapping, supabase  # noqa: F401
 from aedrova_site.bud_tools.registry import (
     Tool,
     Toolset,

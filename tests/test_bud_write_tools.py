@@ -552,6 +552,10 @@ def test_write_schemas_bound_every_model_input():
         "github.comment",
         "github.label",
         "github.close_issue",
+        "github.open_pull_request",
+        "github.comment_pull_request",
+        "github.request_review",
+        "github.merge_pull_request",
     }
 
     def bounded(schema, path):

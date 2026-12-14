@@ -3,7 +3,7 @@
 import base64
 import hashlib
 import json
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, call
 from urllib.parse import parse_qs, urlparse
 from uuid import uuid4
 
@@ -75,7 +75,7 @@ def test_real_read_required_encrypted_credentials_and_poll_bound_to_account(syst
     )
     assert oauth.status("session", state) == {"status": "connected", "connection": result["id"]}
     with oauth.store.tx() as db:
-        raw = str(db.execute(text("SELECT secret FROM bud_connections")).all())
+        raw = str(db.execute(text("SELECT secret FROM workspace_connections")).all())
         raw += str(db.execute(text("SELECT payload FROM bud_oauth")).all())
         assert "oauth-access-private" not in raw and "oauth-refresh-private" not in raw
     listing = oauth.connections.listing(dot, user)
@@ -85,9 +85,14 @@ def test_real_read_required_encrypted_credentials_and_poll_bound_to_account(syst
     oauth.dots.identity.require.return_value = {"id": str(uuid4())}
     with pytest.raises(Denied):
         oauth.status("other-account", state)
+    # The connection belongs to the workspace, so another member's Bud read uses it.
+    assert oauth.connections.execute(
+        "other-account", dot["workspace_id"], dot["id"], result["id"] + ".design"
+    )
+    oauth.dots.identity.require.side_effect = Denied("No membership")
     with pytest.raises(Denied):
         oauth.connections.execute(
-            "other-account", dot["workspace_id"], dot["id"], result["id"] + ".design"
+            "outsider", dot["workspace_id"], dot["id"], result["id"] + ".design"
         )
 
 
@@ -97,13 +102,10 @@ def test_real_read_required_encrypted_credentials_and_poll_bound_to_account(syst
         ("github", "owner/repo"),
         ("figma", "fileKey123"),
         ("notion", str(uuid4())),
-        ("supabase", "a" * 20),
     ],
 )
 def test_fixed_endpoints_provider_scopes_pkce_and_confidential_exchange(system, provider, resource):
     oauth, _, _, seen = system
-    if provider == "supabase":
-        oauth.config.origin = "https://connections.example.test"
     state, payload, target = started(system, provider, resource)
     parsed = urlparse(target)
     assert parsed.hostname == urlparse(PROVIDERS[provider][0]).hostname
@@ -130,8 +132,6 @@ def test_fixed_endpoints_provider_scopes_pkce_and_confidential_exchange(system, 
     assert body["redirect_uri"] == oauth.redirect(provider)
     if provider != "github":
         assert request.headers["authorization"].startswith("Basic ")
-    if provider == "supabase":
-        assert "scope" not in params
 
 
 def test_wrong_browser_provider_replay_and_expiry_are_blocked(system):
@@ -158,12 +158,10 @@ def test_wrong_aedrova_account_never_opens_provider(system):
     assert oauth.state(result["state"])[0]["status"] == "pending"
 
 
-@pytest.mark.parametrize("cause", ["version", "cancel", "provider", "membership", "during-read"])
+@pytest.mark.parametrize("cause", ["cancel", "provider", "membership", "during-read"])
 def test_failed_or_changed_authorization_never_creates_connection(system, cause):
     oauth, dot, _, _ = system
     state, payload, _ = started(system)
-    if cause == "version":
-        dot["version"] += 1
     if cause == "provider":
         oauth.connections.providers["figma"].execute.side_effect = Denied("Permission issue")
     if cause == "membership":
@@ -171,26 +169,26 @@ def test_failed_or_changed_authorization_never_creates_connection(system, cause)
     if cause == "during-read":
 
         def changed(*args, **kwargs):
-            dot["version"] += 1
+            oauth.dots.identity.require.side_effect = Denied("No membership")
             return {"records": []}
 
         oauth.connections.providers["figma"].execute.side_effect = changed
     with pytest.raises(Denied):
         oauth.callback("figma", state, payload["proof"], "code", denied=cause == "cancel")
     with oauth.store.tx() as db:
-        assert db.execute(text("SELECT count(*) FROM bud_connections")).scalar() == 0
+        assert db.execute(text("SELECT count(*) FROM workspace_connections")).scalar() == 0
     assert oauth.state(state)[0]["status"] == "failed"
 
 
 def expire_access(oauth, connection):
     with oauth.store.tx() as db:
         encrypted = db.execute(
-            text("SELECT secret FROM bud_connections WHERE id=:i"), {"i": connection}
+            text("SELECT secret FROM workspace_connections WHERE id=:i"), {"i": connection}
         ).scalar()
         envelope = json.loads(oauth.store.cipher.decrypt(encrypted.encode()))
         envelope["token_expires"] = 1
         db.execute(
-            text("UPDATE bud_connections SET secret=:s WHERE id=:i"),
+            text("UPDATE workspace_connections SET secret=:s WHERE id=:i"),
             dict(
                 i=connection, s=oauth.store.cipher.encrypt(json.dumps(envelope).encode()).decode()
             ),
@@ -234,7 +232,7 @@ def test_bad_token_responses_fail_closed_without_leaking_secrets(system, respons
         transport=httpx.MockTransport(lambda _: response), follow_redirects=False
     )
     with pytest.raises(Denied) as error:
-        oauth.token("supabase", code="code", verifier="verifier")
+        oauth.token("figma", code="code", verifier="verifier")
     assert "private-token" not in str(error.value)
 
 
@@ -335,6 +333,16 @@ def test_http_routes_google_handoff_cookie_proof_csrf_and_real_callback(tmp_path
             ).status_code
             == 403
         )
+        workspace_body = {k: v for k, v in body.items() if k != "dot"}
+        workspace_flow = client.post(
+            "/api/buds/oauth/start", json=workspace_body, headers={"x-csrf-token": "proof"}
+        ).json()
+        client.get(workspace_flow["url"], follow_redirects=False)
+        workspace_page = client.get(
+            "/buds/oauth/figma/callback", params={"state": workspace_flow["state"], "code": "c"}
+        )
+        assert workspace_page.status_code == 200 and "Figma is connected" in workspace_page.text
+        assert "Buds that work with Figma can use it." in workspace_page.text
         result = oauth.start("session", dot["workspace_id"], dot["id"], "figma", "fileKey123", 24)
         identity.user.return_value = {"id": "different-account"}
         mismatch = client.get(
@@ -421,7 +429,7 @@ def test_expired_grant_does_not_refresh_and_removal_during_read_withholds_eviden
     result, _ = complete(system)
     expire_access(oauth, result["id"])
     with oauth.store.tx() as db:
-        db.execute(text("UPDATE bud_connections SET expires=0"))
+        db.execute(text("UPDATE workspace_connections SET expires=0"))
     before = len(seen)
     with pytest.raises(Denied):
         oauth.connections.execute(
@@ -467,6 +475,7 @@ def test_every_provider_uses_shared_confirmation_and_escapes_bud_name(provider):
 
 def test_supabase_http_callback_is_blocked_before_creating_authorization(system):
     oauth, dot, _, seen = system
+    oauth.config.supabase_mcp = True
     assert not oauth.available("supabase")
     with pytest.raises(Denied, match="HTTPS callback"):
         oauth.start("session", dot["workspace_id"], dot["id"], "supabase", "a" * 20, 24)
@@ -476,66 +485,6 @@ def test_supabase_http_callback_is_blocked_before_creating_authorization(system)
     oauth.config.origin = "https://connections.example.test"
     assert oauth.available("supabase")
     assert oauth.redirect("supabase").startswith("https://")
-
-
-def test_tiktok_oauth_uses_client_key_and_resolves_authorized_account(system):
-    oauth, dot, user, _ = system
-    oauth.config.origin = "https://connections.example.com"
-    oauth.config.tiktok_bud_client_id = "tiktok-app"
-    oauth.config.tiktok_bud_client_secret = "tiktok-secret"
-    requests = []
-
-    def exchange(request):
-        requests.append(request)
-        return httpx.Response(
-            200,
-            json={
-                "access_token": "tiktok-access-private",
-                "refresh_token": "tiktok-refresh-private",
-                "expires_in": 86400,
-                "token_type": "Bearer",
-                "open_id": "account12345",
-                "scope": "user.info.basic,video.list",
-            },
-        )
-
-    oauth.client.close()
-    oauth.client = httpx.Client(transport=httpx.MockTransport(exchange))
-    oauth.connections.providers["tiktok"].execute = MagicMock(return_value={"records": {}})
-    state, payload, target = started(system, "tiktok", "me")
-    params = parse_qs(urlparse(target).query)
-    assert params["client_key"] == ["tiktok-app"]
-    assert "client_id" not in params
-    assert params["scope"] == ["user.info.basic,video.list"]
-    oauth.callback("tiktok", state, payload["proof"], "code")
-    body = parse_qs(requests[0].content.decode())
-    assert body["client_key"] == ["tiktok-app"]
-    assert body["client_secret"] == ["tiktok-secret"]
-    assert "authorization" not in requests[0].headers
-    assert oauth.connections.providers["tiktok"].execute.call_args.args[1] == "account12345"
-
-
-def test_tiktok_oauth_requires_https_and_rejects_broad_grants(system):
-    oauth, _, _, _ = system
-    oauth.config.tiktok_bud_client_id = "app"
-    oauth.config.tiktok_bud_client_secret = "secret"
-    oauth.config.origin = "http://localhost:8090"
-    assert "HTTPS" in oauth.setup_hint("tiktok")
-    oauth.client.close()
-    oauth.client = httpx.Client(
-        transport=httpx.MockTransport(
-            lambda request: httpx.Response(
-                200,
-                json={
-                    "access_token": "private-token",
-                    "open_id": "account12345",
-                    "scope": "user.info.basic,video.list,video.publish",
-                },
-            )
-        )
-    )
-    with pytest.raises(Denied, match="excessive permissions"):
-        oauth.token("tiktok", code="code", verifier="verifier")
 
 
 def test_sign_in_first_keeps_token_private_and_requires_verified_resource(system):
@@ -562,21 +511,22 @@ def test_sign_in_first_keeps_token_private_and_requires_verified_resource(system
 
 def test_discovered_resources_are_account_bound_and_not_arbitrary(system, monkeypatch):
     oauth, _, _, _ = system
-    oauth.config.origin = "https://connections.example.test"
+    page, other = str(uuid4()), str(uuid4())
     monkeypatch.setattr(
-        "aedrova_site.bud_oauth.resources", lambda *args: [{"id": "a" * 20, "name": "My app"}]
+        "aedrova_site.bud_oauth.resources", lambda *args: [{"id": page, "name": "My page"}]
     )
-    state, payload, _ = started(system, "supabase", "")
-    oauth.callback("supabase", state, payload["proof"], "code")
-    assert oauth.status("session", state)["resources"][0]["name"] == "My app"
+    state, payload, _ = started(system, "notion", "")
+    oauth.callback("notion", state, payload["proof"], "code")
+    assert oauth.status("session", state)["resources"][0]["name"] == "My page"
     with pytest.raises(Denied, match="authorized account"):
-        oauth.select("session", state, "b" * 20)
+        oauth.select("session", state, other)
     assert oauth.state(state)[0]["status"] == "choose_resource"
-    oauth.connections.providers["supabase"].execute = MagicMock(return_value={"records": {}})
-    oauth.select("session", state, "a" * 20)
-    oauth.connections.providers["supabase"].execute.assert_called_once_with(
-        "oauth-access-private", "a" * 20, "project", oauth=True
-    )
+    oauth.connections.providers["notion"].execute = MagicMock(return_value={"records": {}})
+    oauth.select("session", state, page)
+    # Every Notion tool is proven with one real read of the chosen page before saving.
+    assert oauth.connections.providers["notion"].execute.call_args_list == [
+        call("oauth-access-private", page, tool, oauth=True) for tool in ("page", "workspace")
+    ]
 
 
 def test_deferred_selection_failure_scrubs_tokens_and_cannot_claim_success(system):
@@ -611,7 +561,7 @@ def test_figma_refresh_uses_documented_endpoint_basic_auth_and_keeps_refresh_tok
     assert len(seen) == 1
 
 
-@pytest.mark.parametrize("provider", ["github", "tiktok"])
+@pytest.mark.parametrize("provider", ["github", "figma"])
 def test_revoked_refresh_returned_with_http_200_requires_reauthorization(system, provider):
     oauth, _, _, _ = system
     prefix = "github_dot" if provider == "github" else provider + "_bud"
@@ -630,18 +580,8 @@ def test_revoked_refresh_returned_with_http_200_requires_reauthorization(system,
         oauth.token(provider, refresh="revoked-refresh-private")
 
 
-def test_supabase_revoked_refresh_not_found_requires_reauthorization(system):
-    oauth, _, _, _ = system
-    oauth.config.supabase_bud_client_id = "client-id"
-    oauth.config.supabase_bud_client_secret = "client-secret"
-    oauth.client.close()
-    oauth.client = httpx.Client(
-        transport=httpx.MockTransport(
-            lambda request: httpx.Response(404, json={"message": "Token not found"})
-        )
-    )
-    with pytest.raises(Denied, match="^Needs authorization$"):
-        oauth.token("supabase", refresh="revoked-refresh-private")
+# Supabase's revoked refresh token (404 from its token endpoint) is covered in
+# test_mcp_supabase now that it signs in through its hosted MCP server.
 
 
 def test_granted_scopes_are_saved_on_the_connection(system):
@@ -665,3 +605,67 @@ def test_granted_scopes_are_saved_on_the_connection(system):
     [row] = oauth.connections.rows(dot, user)
     assert row["scopes"] == "file_content:read"
     assert oauth.connections.listing(dot, user)[0]["actions"] == "none"
+
+
+def test_bud_settings_change_does_not_cancel_workspace_authorization(system):
+    oauth, dot, user, _ = system
+    state, payload, _ = started(system)
+    dot["version"] += 1  # the Bud only decides where the desktop returns
+    result = oauth.callback("figma", state, payload["proof"], "code")
+    assert oauth.status("session", state) == {"status": "connected", "connection": result["id"]}
+
+
+def test_workspace_oauth_without_a_bud_connects_the_workspace(system):
+    from starlette.requests import Request
+
+    from aedrova_site.connection_confirmation import confirmation, consent
+
+    oauth, dot, user, _ = system
+    workspace = dot["workspace_id"]
+    started_flow = oauth.start("session", workspace, None, "figma", "fileKey123", 24)
+    target, payload = oauth.authorize(started_flow["state"], user)
+    assert payload["dot"] is None and payload["workspace"] == workspace
+    result = oauth.callback("figma", started_flow["state"], payload["proof"], "code")
+    [row] = oauth.connections.workspace.rows(workspace)
+    assert row["id"] == result["id"] and row["connected_by"] == user and row["kind"] == "oauth"
+    assert oauth.status("session", started_flow["state"]) == {
+        "status": "connected",
+        "connection": result["id"],
+    }
+    _, stored = oauth.state(started_flow["state"])
+    assert stored["dot"] is None and stored["workspace"] == workspace
+    assert "session" not in stored and "proof" not in stored
+    oauth.dots.identity.require.side_effect = Denied("No membership")
+    with pytest.raises(Denied):
+        oauth.status("outsider", started_flow["state"])
+    with pytest.raises(Denied):
+        oauth.start("outsider", workspace, None, "figma", "fileKey123", 24)
+    request = Request({"type": "http", "method": "GET", "path": "/", "headers": []})
+    html = confirmation(request, "figma", None).body.decode()
+    assert "Figma is connected</h1>" in html and consent("figma") not in html
+    assert "Buds that work with Figma can use it." in html
+    assert "connected-bud" not in html
+
+
+def test_consent_copy():
+    from aedrova_site.connection_confirmation import consent
+
+    assert (
+        consent("figma") == "Connect Figma to this workspace. Buds that work with Figma can use it."
+    )
+
+
+def test_api_key_provider_rejects_oauth(system, monkeypatch):
+    from aedrova_site.bud_providers import CATALOG, META, Meta
+
+    oauth, dot, _, seen = system
+    monkeypatch.setitem(
+        CATALOG, "keyed", ("Keyed", "Research", "Test lookups", "lookup", {"lookup": "Lookup"})
+    )
+    monkeypatch.setitem(META, "keyed", Meta("api_key", {"research": True}))
+    for bud in (dot["id"], None):
+        with pytest.raises(Denied, match="Keyed connects with your own API key"):
+            oauth.start("session", dot["workspace_id"], bud, "keyed", "", 24)
+    with oauth.store.tx() as db:
+        assert db.execute(text("SELECT count(*) FROM bud_oauth")).scalar() == 0
+    assert not seen

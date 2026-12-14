@@ -276,12 +276,12 @@ def env(tmp_path):
     with e.store.tx() as db:  # the assigner's Notion connection: app tools, none for the web
         db.execute(
             text(
-                "INSERT INTO bud_connections(id,dot,workspace,user_id,provider,resource,"
-                "dot_version,secret,expires,scopes) VALUES(:i,:d,:w,:u,'notion',:r,1,:s,:e,:sc)"
+                "INSERT INTO workspace_connections(id,workspace,provider,resource,"
+                "connected_by,kind,secret,expires,scopes) "
+                "VALUES(:i,:w,'notion',:r,:u,'token',:s,:e,:sc)"
             ),
             {
                 "i": str(uuid4()),
-                "d": e.compass,
                 "w": workspace,
                 "u": user,
                 "r": ROOT_PAGE,

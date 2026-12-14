@@ -14,7 +14,8 @@ def access(service, grant, *, force=False):
         suffix = " FOR UPDATE" if store.engine.dialect.name == "postgresql" else ""
         row = (
             db.execute(
-                text("SELECT * FROM bud_connections WHERE id=:i" + suffix), {"i": grant["id"]}
+                text("SELECT * FROM workspace_connections WHERE id=:i" + suffix),
+                {"i": grant["id"]},
             )
             .mappings()
             .first()
@@ -31,7 +32,7 @@ def access(service, grant, *, force=False):
 
         claimed = store.cipher.encrypt(json.dumps({**envelope, "refresh": ""}).encode()).decode()
         db.execute(
-            text("UPDATE bud_connections SET secret=:s,status='Refreshing' WHERE id=:i"),
+            text("UPDATE workspace_connections SET secret=:s,status='Refreshing' WHERE id=:i"),
             {"s": claimed, "i": row["id"]},
         )
     try:
@@ -40,7 +41,7 @@ def access(service, grant, *, force=False):
         with store.tx() as db:
             db.execute(
                 text(
-                    "UPDATE bud_connections SET status='Needs authorization' "
+                    "UPDATE workspace_connections SET status='Needs authorization' "
                     "WHERE id=:i AND secret=:s"
                 ),
                 {"i": grant["id"], "s": claimed},
@@ -50,7 +51,7 @@ def access(service, grant, *, force=False):
     with store.tx() as db:
         result = db.execute(
             text(
-                "UPDATE bud_connections SET secret=:s,status='Connected' "
+                "UPDATE workspace_connections SET secret=:s,status='Connected' "
                 "WHERE id=:i AND secret=:c AND expires>:t"
             ),
             {"s": encoded, "i": grant["id"], "c": claimed, "t": int(time.time())},

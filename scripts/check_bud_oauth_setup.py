@@ -3,7 +3,7 @@
 import json
 import os
 
-PROVIDERS = ("github", "figma", "notion", "supabase", "tiktok", "stripe", "instagram", "vercel")
+PROVIDERS = ("github", "figma", "notion", "supabase", "stripe", "vercel")
 
 
 def main():
@@ -16,9 +16,8 @@ def main():
         result[provider] = {
             "credentials_configured": bool(client_id and secret),
             "partial_configuration": bool(client_id) != bool(secret),
-            "https_required": provider in {"supabase", "tiktok", "stripe", "instagram", "vercel"},
-            "callback_ready": provider
-            not in {"supabase", "tiktok", "stripe", "instagram", "vercel"}
+            "https_required": provider in {"supabase", "stripe", "vercel"},
+            "callback_ready": provider not in {"supabase", "stripe", "vercel"}
             or origin.startswith("https://"),
             "callback": origin + "/buds/oauth/" + provider + "/callback",
         }

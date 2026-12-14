@@ -26,16 +26,16 @@ def env(task_env):  # noqa: F811
 
 
 def connect(e, user, provider="github", resource=REPO, **overrides):
-    """A current connection for ``user`` to the test Bud, as the connections API stores it."""
+    """A current workspace connection made by ``user``, as the connections API stores it.
+
+    The workspace keeps one connection per resource; a second connect leaves the first."""
     store = e.app.state.store
     values = {
         "id": str(uuid4()),
-        "dot": e.dot,
         "workspace": e.workspace,
         "user_id": user,
         "provider": provider,
         "resource": resource,
-        "dot_version": 3,
         "secret": store.cipher.encrypt(b"token-value").decode(),
         "expires": int(time.time()) + 3600,
         "status": "Connected",
@@ -45,9 +45,10 @@ def connect(e, user, provider="github", resource=REPO, **overrides):
     with store.tx() as db:
         db.execute(
             text(
-                "INSERT INTO bud_connections(id,dot,workspace,user_id,provider,resource,"
-                "dot_version,secret,expires,status,scopes) VALUES(:id,:dot,:workspace,:user_id,"
-                ":provider,:resource,:dot_version,:secret,:expires,:status,:scopes)"
+                "INSERT INTO workspace_connections(id,workspace,provider,resource,"
+                "connected_by,kind,secret,expires,status,scopes) VALUES(:id,:workspace,"
+                ":provider,:resource,:user_id,'token',:secret,:expires,:status,:scopes) "
+                "ON CONFLICT(workspace,provider,resource) DO NOTHING"
             ),
             values,
         )
@@ -133,11 +134,12 @@ def test_create_validates_time_tz_sources(env):
     extra = call(e, "POST", "/api/buds/monitors", e.member, json={**body(e), "owner": e.admin})
     assert extra.status_code == 422
 
-    # Only a source the caller has connected to this Bud right now can be chosen.
+    # Only a source connected in this workspace right now can be chosen.
     other = create(e, e.member, sources=[{"provider": "github", "resource": "someone/else"}])
     assert other.status_code == 422
-    assert "Connect GitHub in this Bud's apps" in other.json()["error"]
-    assert create(e, e.admin).status_code == 422  # the admin has no connections of their own
+    assert "Connect GitHub in workspace apps" in other.json()["error"]
+    # The connection belongs to the workspace, so the admin may use it too.
+    assert create(e, e.admin).status_code == 200
     assert listing(e, e.member) == []
 
     # One daily update per Bud per person.
@@ -148,8 +150,8 @@ def test_create_validates_time_tz_sources(env):
 
     # A source that later lapses is shown as unavailable with its plain fix.
     with e.app.state.store.tx() as db:
-        lapse = text("UPDATE bud_connections SET dot_version=2 WHERE user_id=:u")
-        db.execute(lapse, {"u": e.owner})
+        lapse = text("UPDATE workspace_connections SET status='Needs authorization'")
+        db.execute(lapse)
     [shown] = listing(e, e.owner)
     assert shown["sources"] == [
         {
@@ -157,7 +159,7 @@ def test_create_validates_time_tz_sources(env):
             "resource": REPO,
             "available": False,
             "reason": "needs authorization",
-            "fix": "Reconnect GitHub in this Bud's apps",
+            "fix": "Reconnect GitHub in workspace apps",
         }
     ]
 
@@ -262,7 +264,7 @@ def test_patch_recomputes_next_run_for_new_tz(env):
         e, "PATCH", path, e.owner, json={"sources": [{"provider": "notion", "resource": "x"}]}
     )
     assert unconnected.status_code == 422
-    assert "Connect Notion in this Bud's apps" in unconnected.json()["error"]
+    assert "Connect Notion in workspace apps" in unconnected.json()["error"]
     assert e.monitors.get(monitor["id"])["sources"] == [{"provider": "github", "resource": REPO}]
 
 
@@ -433,3 +435,27 @@ def test_view_says_whose_daily_update_it_is_and_when_it_last_ran(env):
     assert off.json()["monitor"]["mine"] is False
     [member_own] = listing(e, e.member)
     assert member_own["mine"] is True and member_own["last_local_date"] is None
+
+
+def test_view_checks_mcp_sources_by_connection_status_without_asking_the_vendor(env, monkeypatch):
+    from aedrova_site.bud_tools.mcp import client
+
+    e = env
+    e.app.state.config.linear_mcp = True
+    asked = []
+    monkeypatch.setattr(client.McpClient, "list_tools", lambda self: asked.append(1) or [])
+    connect(e, e.owner, provider="linear", resource="workspace")
+    monitor = made(e, sources=[{"provider": "linear", "resource": "workspace"}])
+    assert asked == []
+    assert monitor["sources"][0]["available"] is True
+    with e.app.state.store.tx() as db:
+        db.execute(
+            text(
+                "UPDATE workspace_connections SET status='Needs authorization' "
+                "WHERE provider='linear'"
+            )
+        )
+    [view] = listing(e, e.owner)
+    assert asked == []
+    assert view["sources"][0]["available"] is False
+    assert view["sources"][0]["reason"] == "needs authorization"

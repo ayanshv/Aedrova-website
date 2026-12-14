@@ -287,12 +287,13 @@ def env(tmp_path):
         with store.tx() as db:
             db.execute(
                 text(
-                    "INSERT INTO bud_connections(id,dot,workspace,user_id,provider,resource,"
-                    "dot_version,secret,expires,scopes) VALUES(:i,:d,:w,:u,:p,:r,1,:s,:e,:sc)"
+                    "INSERT INTO workspace_connections(id,workspace,provider,resource,"
+                    "connected_by,kind,secret,expires,scopes) "
+                    "VALUES(:i,:w,:p,:r,:u,'token',:s,:e,:sc) "
+                    "ON CONFLICT(workspace,provider,resource) DO NOTHING"
                 ),
                 {
                     "i": str(uuid4()),
-                    "d": dot,
                     "w": workspace,
                     "u": owner or user,
                     "p": provider,
@@ -674,7 +675,8 @@ def test_duplicate_topic_is_not_started_twice_until_the_first_task_ends(env):
         while meanwhile:  # another worker picks up a task while this one is running
             meanwhile.pop()()
         if "call_read" not in made:
-            return call("notion__read_page", {}, "call_read")
+            # Both pages are workspace connections, so each Bud names the one it reads.
+            return call("notion__read_page", {"resource": COMPETITOR_PAGE}, "call_read")
         return finish(notes_report(done["call_read"]))
 
     def finance(seen):
@@ -682,7 +684,7 @@ def test_duplicate_topic_is_not_started_twice_until_the_first_task_ends(env):
         if "call_assess" not in made:
             return assess("best_fit", "Pricing is finance work.", "Competitor pricing")
         if "call_read" not in made:
-            return call("notion__read_page", {}, "call_read")
+            return call("notion__read_page", {"resource": PRICING_PAGE}, "call_read")
         return finish(notes_report(done["call_read"]))
 
     model = TeamModel({scout: research, ledger: finance})

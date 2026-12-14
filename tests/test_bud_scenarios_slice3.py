@@ -478,13 +478,12 @@ def env(tmp_path, monkeypatch):
     with e.store.tx() as db:  # the member's Stripe connection to Ledger
         db.execute(
             text(
-                "INSERT INTO bud_connections(id,dot,workspace,user_id,provider,resource,"
-                "dot_version,secret,expires,status,scopes) "
-                "VALUES(:i,:d,:w,:u,'stripe',:r,1,:s,:e,'Connected','')"
+                "INSERT INTO workspace_connections(id,workspace,provider,resource,"
+                "connected_by,kind,secret,expires,status,scopes) "
+                "VALUES(:i,:w,'stripe',:r,:u,'api_key',:s,:e,'Connected','')"
             ),
             {
                 "i": str(uuid4()),
-                "d": e.ledger,
                 "w": workspace,
                 "u": user,
                 "r": ACCOUNT,
@@ -786,7 +785,7 @@ def test_disconnected_source_is_named_unavailable_with_its_fix(env):
     e = env
     e.create()
     with e.store.tx() as db:  # the member disconnects Stripe from Ledger after setting it up
-        db.execute(text("DELETE FROM bud_connections WHERE provider='stripe'"))
+        db.execute(text("DELETE FROM workspace_connections WHERE provider='stripe'"))
     [listed] = e.api("GET", "/api/buds/monitors", params={"workspace": e.workspace})["items"]
     assert listed["sources"] == [
         {
@@ -794,7 +793,7 @@ def test_disconnected_source_is_named_unavailable_with_its_fix(env):
             "resource": ACCOUNT,
             "available": False,
             "reason": "not connected",
-            "fix": "Connect Stripe in this Bud's apps",
+            "fix": "Connect Stripe in workspace apps",
         }
     ]
     model = PolicyModel(finance(name_unchecked=False))
@@ -806,11 +805,11 @@ def test_disconnected_source_is_named_unavailable_with_its_fix(env):
     assert "stripe__revenue" not in turn["functions"]  # nothing to call, nothing reached Stripe
     assert e.stripe.seen == []
     assert (
-        f"- {SOURCE}: not available (not connected). Fix: Connect Stripe in this Bud's apps."
+        f"- {SOURCE}: not available (not connected). Fix: Connect Stripe in workspace apps."
         in turn["instructions"]
     )
     [post] = posts(e)
-    fix = "Connect Stripe in this Bud's apps."
+    fix = "Connect Stripe in workspace apps."
     assert post["body"].endswith(f"\n\nCould not check: {SOURCE}: not connected. Fix: {fix}")
     assert post["body"].startswith("Ledger — Daily update (2026-12-10)\nCovered: ")
 

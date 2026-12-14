@@ -2,12 +2,15 @@
 
 import json
 import re
-from urllib.parse import quote, urlencode
+from dataclasses import dataclass
+from urllib.parse import quote, urlencode, urlsplit
 from uuid import UUID
 
 import httpx
 
 from aedrova_site.store import Denied
+
+RETIRED = frozenset({"instagram", "tiktok"})
 
 CATALOG = {
     "buffer": (
@@ -20,7 +23,7 @@ CATALOG = {
     "github": (
         "GitHub",
         "Code & delivery",
-        "Repository changes, issues and deployments",
+        "Repository changes, issues, pull requests and deployments",
         "owner/repository",
         {
             "repository": "Repository",
@@ -29,12 +32,13 @@ CATALOG = {
             "deployments": "Deployments",
         },
     ),
+    # Over Supabase's hosted MCP server, pinned to one project; no native reads.
     "supabase": (
         "Supabase",
         "Code & delivery",
-        "Project health and region; no rows, SQL or keys",
+        "Tables, migrations, logs and advisors for one project",
         "project reference",
-        {"project": "Project health"},
+        {},
     ),
     "figma": (
         "Figma",
@@ -57,20 +61,6 @@ CATALOG = {
         "acct_ account ID",
         {"balance": "Available and pending balance"},
     ),
-    "instagram": (
-        "Instagram",
-        "Marketing",
-        "Professional account profile and recent posts",
-        "Instagram user ID",
-        {"profile": "Profile", "posts": "Recent posts"},
-    ),
-    "tiktok": (
-        "TikTok",
-        "Marketing",
-        "Authorized profile and recent public videos",
-        "TikTok open_id",
-        {"profile": "Profile", "videos": "Recent videos"},
-    ),
     "search": (
         "Web search",
         "Research",
@@ -85,7 +75,222 @@ CATALOG = {
         "prj_ project ID",
         {"project": "Project", "deployments": "Deployments"},
     ),
+    # MCP providers list no native reads: their tools come from the vendor's MCP server.
+    "linear": (
+        "Linear",
+        "Product & planning",
+        "Teams, projects, issues and comments",
+        "Linear workspace",
+        {},
+    ),
+    # Browser providers have no public API: a Bud opens them in the person's own browser.
+    "adobe_cc": (
+        "Adobe Creative Cloud",
+        "Design & knowledge",
+        "Creative Cloud files and apps, opened in your browser",
+        "Opens in your browser",
+        {},
+    ),
+    "sketch": (
+        "Sketch",
+        "Design & knowledge",
+        "Sketch documents and workspaces, opened in your browser",
+        "Opens in your browser",
+        {},
+    ),
+    "loom": (
+        "Loom",
+        "Design & knowledge",
+        "Loom videos and comments, opened in your browser",
+        "Opens in your browser",
+        {},
+    ),
+    "linkedin": (
+        "LinkedIn",
+        "Marketing",
+        "Company pages, posts and profiles, opened in your browser",
+        "Opens in your browser",
+        {},
+    ),
+    "hootsuite": (
+        "Hootsuite",
+        "Marketing",
+        "Social scheduling and analytics, opened in your browser",
+        "Opens in your browser",
+        {},
+    ),
+    "gusto": (
+        "Gusto",
+        "Finance",
+        "Payroll, benefits and team details, opened in your browser",
+        "Opens in your browser",
+        {},
+    ),
+    "jirav": (
+        "Jirav",
+        "Finance",
+        "Budgets, forecasts and reports, opened in your browser",
+        "Opens in your browser",
+        {},
+    ),
+    "google_scholar": (
+        "Google Scholar",
+        "Research",
+        "Academic papers and citations, opened in your browser",
+        "Opens in your browser",
+        {},
+    ),
+    "pitchbook": (
+        "PitchBook",
+        "Research",
+        "Company, deal and investor data, opened in your browser",
+        "Opens in your browser",
+        {},
+    ),
+    "statista": (
+        "Statista",
+        "Research",
+        "Market statistics and reports, opened in your browser",
+        "Opens in your browser",
+        {},
+    ),
+    "g2": (
+        "G2",
+        "Research",
+        "Software reviews and comparisons, opened in your browser",
+        "Opens in your browser",
+        {},
+    ),
+    "similarweb": (
+        "Similarweb",
+        "Research",
+        "Website traffic and competitor insights, opened in your browser",
+        "Opens in your browser",
+        {},
+    ),
+    "exploding_topics": (
+        "Exploding Topics",
+        "Research",
+        "Rising trends and topics, opened in your browser",
+        "Opens in your browser",
+        {},
+    ),
+    "usertesting": (
+        "UserTesting",
+        "Product & planning",
+        "Usability tests and recordings, opened in your browser",
+        "Opens in your browser",
+        {},
+    ),
 }
+# The resource an MCP connection stores: the whole vendor account the member signed in to.
+MCP_RESOURCE = "workspace"
+# MCP providers pinned to one resource the member picks after sign-in, by its pattern.
+MCP_PINNED = {"supabase": r"[a-z]{20}"}
+# The resource a browser connection stores: the tool itself, used in the person's browser.
+BROWSER_RESOURCE = "browser"
+
+
+@dataclass(frozen=True)
+class Meta:
+    """How a provider connects and which Bud roles it fits.
+
+    ``roles`` maps a role key to whether the tool is recommended for it; a role that is not
+    listed cannot use the provider's tools at all."""
+
+    kind: str
+    roles: dict[str, bool]
+    home: str = ""
+    domains: tuple[str, ...] = ()
+
+
+META = {
+    "buffer": Meta("native", {"marketing": True, "product": False}),
+    "github": Meta("native", {"builder": True, "product": False}),
+    "supabase": Meta("mcp", {"builder": True, "product": False}),
+    "figma": Meta(
+        "native", {"designer": True, "product": False, "marketing": False, "builder": False}
+    ),
+    "notion": Meta(
+        "native",
+        {
+            "designer": True,
+            "research": True,
+            "product": True,
+            "builder": False,
+            "marketing": False,
+            "finance": False,
+        },
+    ),
+    "stripe": Meta("native", {"finance": True, "product": False, "marketing": False}),
+    "search": Meta(
+        "native",
+        {
+            "research": True,
+            "builder": False,
+            "designer": False,
+            "marketing": False,
+            "finance": False,
+            "product": False,
+        },
+    ),
+    "vercel": Meta("native", {"builder": True, "product": False}),
+    "linear": Meta("mcp", {"product": True, "builder": True}),
+}
+
+
+def _browser(home, *roles):
+    """A browser provider: recommended for each listed role, known by its home host and that
+    host's registrable parent (every home here is a plain two-label domain or a subdomain of
+    one)."""
+    host = urlsplit(home).hostname
+    parent = ".".join(host.split(".")[-2:])
+    domains = (host,) if host == parent else (host, parent)
+    return Meta("browser", {role: True for role in roles}, home, domains)
+
+
+META.update(
+    {
+        "adobe_cc": _browser("https://creativecloud.adobe.com", "designer"),
+        "sketch": _browser("https://www.sketch.com", "designer"),
+        "loom": _browser("https://www.loom.com", "designer", "product"),
+        "linkedin": _browser("https://www.linkedin.com", "marketing", "research"),
+        "hootsuite": _browser("https://hootsuite.com", "marketing"),
+        "gusto": _browser("https://app.gusto.com", "finance"),
+        "jirav": _browser("https://app.jirav.com", "finance"),
+        "google_scholar": _browser("https://scholar.google.com", "research"),
+        "pitchbook": _browser("https://my.pitchbook.com", "research"),
+        "statista": _browser("https://www.statista.com", "research"),
+        "g2": _browser("https://www.g2.com", "research", "marketing"),
+        "similarweb": _browser("https://pro.similarweb.com", "research", "marketing"),
+        "exploding_topics": _browser("https://explodingtopics.com", "research", "marketing"),
+        "usertesting": _browser("https://app.usertesting.com", "product"),
+    }
+)
+assert set(META) == set(CATALOG), "Every catalog provider needs a META entry"
+
+
+def is_browser(provider):
+    """True for a provider a Bud uses only in the person's own browser."""
+    meta = META.get(provider)
+    return meta is not None and meta.kind == "browser"
+
+
+def mcp_setup(provider, config):
+    """Copy for an MCP provider whose connection is still switched off, else "".
+
+    Each MCP provider has its own ``<provider>_mcp`` flag, default off."""
+    if META.get(provider) is None or META[provider].kind != "mcp":
+        return ""
+    if getattr(config, provider + "_mcp", False):
+        return ""
+    return CATALOG[provider][0] + " is being set up. It will be available soon."
+
+
+def fits(provider, role):
+    """True when a Bud with this role key may use the provider's tools."""
+    meta = META.get(provider)
+    return meta is not None and role in meta.roles
 
 
 NOTION_VERSION = "2026-03-11"
@@ -188,6 +393,22 @@ def notion_blocks(get, headers, block_id, state, depth=0):
 
 def descriptor(key):
     name, group, description, hint, tools = CATALOG[key]
+    if is_browser(key):
+        return {
+            "id": key,
+            "name": name,
+            "group": group,
+            "description": description,
+            "resource_hint": hint,
+            "tools": tools,
+            "auth": "None",
+            "permissions": (
+                "Buds open " + name + " in your own browser on your computer. "
+                "Aedrova stores no password or token."
+            ),
+            "configurable": True,
+            "available": True,
+        }
     return {
         "id": key,
         "name": name,
@@ -210,6 +431,19 @@ def validate_resource(provider, value):
     value = value.strip()
     if provider not in CATALOG or not value or len(value) > 200:
         raise Denied("Choose a supported tool and resource.")
+    meta = META.get(provider)
+    if meta is not None and meta.kind == "mcp":
+        if provider in MCP_PINNED:
+            if not re.fullmatch(MCP_PINNED[provider], value):
+                raise Denied("Choose a " + CATALOG[provider][0] + " project from your account.")
+            return value
+        if value != MCP_RESOURCE:
+            raise Denied("Connect " + CATALOG[provider][0] + " through account sign-in.")
+        return value
+    if meta is not None and meta.kind == "browser":
+        if value != BROWSER_RESOURCE:
+            raise Denied(CATALOG[provider][0] + " opens in your browser; it needs no resource.")
+        return value
     if provider == "search":
         if len(value) < 3 or any(ord(c) < 32 for c in value):
             raise Denied("Enter a research topic of 3–200 characters.")
@@ -222,11 +456,8 @@ def validate_resource(provider, value):
     patterns = {
         "buffer": r"[A-Za-z0-9_-]{1,120}",
         "github": r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}",
-        "supabase": r"[a-z]{20}",
         "figma": r"[A-Za-z0-9_-]{5,100}",
         "stripe": r"acct_[A-Za-z0-9]{5,100}",
-        "instagram": r"[0-9]{5,40}",
-        "tiktok": r"[A-Za-z0-9_-]{5,150}",
         "vercel": r"prj_[A-Za-z0-9]{5,100}",
     }
     if not re.fullmatch(patterns[provider], value) or ".." in value:
@@ -377,12 +608,6 @@ class ReadProvider:
             }
             source = "https://www.figma.com/design/" + resource
             coverage = "Top 20 pages and 20 top-level frames per page; no image analysis"
-        elif self.key == "supabase":
-            row = get("https://api.supabase.com/v1/projects/" + resource)
-            if row.get("id") != resource:
-                raise Denied("The project does not match the selected resource.")
-            records = {k: row.get(k) for k in ("id", "name", "region", "status", "created_at")}
-            source = "https://supabase.com/dashboard/project/" + resource
         elif self.key == "stripe":
             if not oauth and not token.startswith(("rk_live_", "rk_test_")):
                 raise Denied(
@@ -404,62 +629,6 @@ class ReadProvider:
             }
             source = "https://dashboard.stripe.com/balance"
             coverage = "Balance in minor currency units; not revenue, profit or accounting advice"
-        elif self.key == "instagram":
-            fields = (
-                ("id,user_id,username,media_count" if oauth else "id,username,media_count")
-                if tool == "profile"
-                else "id,caption,media_type,permalink,timestamp"
-            )
-            path = resource if tool == "profile" else resource + "/media"
-            row = get(
-                "https://graph.instagram.com/v25.0/"
-                + path
-                + "?"
-                + urlencode({"fields": fields, "limit": 10})
-            )
-            if (
-                tool == "profile"
-                and str((row.get("user_id") or row.get("id")) if oauth else row.get("id"))
-                != resource
-            ):
-                raise Denied("Instagram returned a different account.")
-            records = (
-                {k: row.get(k) for k in ("id", "username", "media_count")}
-                if tool == "profile"
-                else [
-                    {
-                        k: str(r.get(k, ""))[:1500]
-                        for k in ("id", "caption", "media_type", "permalink", "timestamp")
-                    }
-                    for r in row.get("data", [])[:10]
-                ]
-            )
-            source = "https://www.instagram.com/"
-            coverage = "Professional account only; up to 10 posts; no posting or messaging"
-        elif self.key == "tiktok":
-            profile = get("https://open.tiktokapis.com/v2/user/info/?fields=open_id,display_name")
-            if profile.get("error", {}).get("code") != "ok":
-                raise Denied("Needs authorization")
-            user = profile.get("data", {}).get("user", {})
-            if user.get("open_id") != resource:
-                raise Denied("TikTok returned a different account.")
-            records = {k: user.get(k) for k in ("open_id", "display_name")}
-            if tool == "videos":
-                row = get(
-                    "https://open.tiktokapis.com/v2/video/list/?fields=id,title,create_time,share_url",
-                    body={"max_count": 10},
-                )
-                if row.get("error", {}).get("code") != "ok":
-                    raise Denied("Permission issue")
-                records = [
-                    {
-                        k: str(r.get(k, ""))[:1500]
-                        for k in ("id", "title", "create_time", "share_url")
-                    }
-                    for r in row.get("data", {}).get("videos", [])[:10]
-                ]
-            source = "https://www.tiktok.com/"
-            coverage = "Up to 10 public videos; no posting or direct messages"
         elif self.key == "search":
             row = get(
                 "https://api.search.brave.com/res/v1/web/search?"
