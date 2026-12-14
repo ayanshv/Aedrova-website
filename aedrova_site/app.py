@@ -23,7 +23,15 @@ from pydantic import Field
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
-from aedrova_site import ai_provider, beta_gate, discovery, email_auth, openrouter, promotion
+from aedrova_site import (
+    ai_provider,
+    beta_gate,
+    discovery,
+    email_auth,
+    model_board,
+    openrouter,
+    promotion,
+)
 from aedrova_site.boundaries import BodyLimit, ResponseHeaders
 from aedrova_site.communications import unsubscribe
 from aedrova_site.config import Config
@@ -477,6 +485,11 @@ def create_app(config=None):
     @app.get("/alternatives/slack-and-teams")
     def slack_teams_alternative(request: Request):
         return page(request, "alternative-slack-teams", "Slack and Microsoft Teams alternative")
+
+    @app.get("/models")
+    def model_leaderboard(request: Request):
+        board = model_board.page_context(request.query_params)
+        return page(request, "models", "AI model leaderboard", board=board)
 
     @app.get("/about")
     def public_about(request: Request):

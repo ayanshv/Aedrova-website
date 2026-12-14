@@ -33,6 +33,11 @@ PUBLIC_PAGES = {
         "Aedrova is a team chat workspace with AI teammates and coding agents, built for "
         "founders and small software teams that want chat and AI-assisted building in one place.",
     ),
+    "/models": (
+        "AI model leaderboard 2026: compare GPT, Claude, Gemini and more | Aedrova",
+        "Compare 21 AI models from OpenAI, Anthropic, Google, DeepSeek, Qwen and more on "
+        "price, speed, context and benchmark scores, each linked to its original source.",
+    ),
     "/refunds": (
         "Aedrova refund policy",
         "Cancellation, refund requests and preserved consumer rights.",
@@ -159,6 +164,28 @@ def organization(*, include_founders=False):
     return brand
 
 
+def model_dataset(title, description):
+    """Describe the leaderboard as a dataset so search engines can show it as one."""
+    from aedrova_site import model_board
+
+    data = model_board.load()
+    labels = [row["label"] for row in model_board.MODELS.values() if row.get("available")]
+    return {
+        "@context": "https://schema.org",
+        "@type": "Dataset",
+        "name": title,
+        "description": description,
+        "url": CANONICAL + "/models",
+        "dateModified": data["updated"],
+        "isAccessibleForFree": True,
+        "creator": {"@type": "Organization", "name": "Aedrova", "url": CANONICAL},
+        "keywords": ["AI model leaderboard", "LLM comparison", "AI benchmarks", *labels],
+        "variableMeasured": [b["name"] for b in data["benchmarks"]]
+        + ["Price per million tokens", "Output speed", "Context window"],
+        "citation": sorted({b["url"] for b in data["benchmarks"]}),
+    }
+
+
 def metadata(config, path, fallback):
     title, description = PUBLIC_PAGES.get(path, (fallback + " · Aedrova", DESCRIPTION))
     indexable = public_deployment(config) and path in PUBLIC_PAGES
@@ -242,6 +269,8 @@ def metadata(config, path, fallback):
                 *people,
             ],
         }
+    if indexable and path == "/models":
+        graph = model_dataset(title, description)
     return {
         "title": title,
         "description": description,
@@ -290,6 +319,8 @@ def llms(config):
         "- [Team](" + CANONICAL + "/team): co-founders and team\n"
         "- [Slack and Teams alternative](" + CANONICAL + ALTERNATIVE + "): "
         "when Aedrova fits a small software team looking beyond Slack or Microsoft Teams\n"
+        "- [AI model leaderboard](" + CANONICAL + "/models): "
+        "price, speed and sourced benchmark scores for the models in Aedrova\n"
         "- [FAQ](" + CANONICAL + "/faq): Buds, building, access and pricing\n"
         "- [Plans](" + CANONICAL + "/plans): intended plans; availability is shown on the page\n"
         "- [Waitlist](" + CANONICAL + "/waitlist): launch updates\n"
