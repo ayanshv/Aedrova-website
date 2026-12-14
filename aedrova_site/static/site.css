@@ -766,7 +766,7 @@ input[type=checkbox]:disabled{opacity:.5;cursor:default}
 .models-page .bench-picker a:hover{color:var(--text);background:var(--soft)}
 .models-page .bench-picker a[aria-current=true]{color:var(--bg);background:var(--text);border-color:var(--text)}
 .models-section{margin-top:64px;scroll-margin-top:110px}
-.models-section h2,.models-sources h2{font-size:28px;line-height:1.2;margin-bottom:10px}
+.models-section h2{font-size:28px;line-height:1.2;margin-bottom:10px}
 .section-note{font-size:14px;line-height:1.7;color:var(--muted);max-width:70ch;margin-bottom:22px}
 .empty{font-size:14px;color:var(--muted);padding:22px;border:1px dashed var(--edge);border-radius:var(--radius-panel);max-width:70ch}
 .chart{margin:0;padding:18px 18px 10px;background:var(--surface);border:1px solid var(--edge);border-radius:var(--radius-panel)}
@@ -826,8 +826,6 @@ input[type=checkbox]:disabled{opacity:.5;cursor:default}
 .report-list time{font-size:13px;color:var(--muted);grid-row:span 2;padding-top:3px}
 .report-list h3{font-size:18px;margin:0}
 .report-list p{font-size:14px;line-height:1.7;margin:0;max-width:70ch}
-.models-sources{margin-top:72px;padding-top:28px;border-top:1px solid var(--edge)}
-.models-sources p{font-size:14px;line-height:1.75;color:var(--muted);max-width:72ch}
 @media(max-width:760px){
   .models-page{margin-top:30px}
   .models-pair{grid-template-columns:1fr;gap:0}
