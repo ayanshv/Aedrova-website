@@ -237,7 +237,7 @@ def test_support_and_policy_links_are_public_and_consistent(client):
         assert response.status_code == 200
         assert "tel:" not in response.text
         assert "contact@aedrova.com" in response.text
-        assert ("December 13, 2026" if path == "/privacy" else "October 21, 2026") in response.text
+        assert ("December 14, 2026" if path == "/privacy" else "October 21, 2026") in response.text
         assert "Business name: Aedrova." in response.text
         assert "do not represent it as a registered corporation" in response.text
         assert "Aedrova, Inc." not in response.text

@@ -113,4 +113,4 @@ def test_subprocessors_lists_the_services_the_deployed_backend_calls(client):
     for vendor in ("xAI", "DeepSeek", "Qwen", "Z.ai", "Moonshot AI", "Mistral", "MiniMax"):
         assert vendor in text, vendor
     assert "zero data retention" in text
-    assert "Updated December 13, 2026" in text
+    assert "Updated December 14, 2026" in text
