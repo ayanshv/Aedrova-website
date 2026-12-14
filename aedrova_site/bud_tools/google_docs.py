@@ -3,12 +3,14 @@
 Only files on the workspace's list are touched (see ``google.py``). A section is a heading
 paragraph up to the next heading of the same or higher level; Bud markdown supports ``#`` to
 ``###`` headings, paragraphs, ``-`` bullets and ``**bold**``. Edits to picked files wait for
-approval: the card shows the whole change, and its guard (a hash of the section's text) makes
-the write stop with ``Stale`` when the section changed after the preview.
+approval: the card shows the whole change, images and tables included, and its guard (a hash
+of the section's whole structure) makes the write stop with ``Stale`` when the section changed
+after the preview.
 """
 
+import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from aedrova_site.bud_tools import google
 from aedrova_site.bud_tools.google import CAP_TEXT, Bound
@@ -49,6 +51,7 @@ class Paragraph:
     bullet: bool
     start: int
     end: int
+    raw: dict = field(default_factory=dict, compare=False)  # the body element as Google sent it
 
     def line(self):
         if self.level:
@@ -56,12 +59,37 @@ class Paragraph:
         return ("- " if self.bullet else "") + self.text
 
 
+# What a card shows for content that is not plain text, so an approval names everything a
+# replacement deletes.
+OBJECTS = {
+    "inlineObjectElement": "[image]",
+    "horizontalRule": "[line]",
+    "pageBreak": "[page break]",
+    "columnBreak": "[column break]",
+    "footnoteReference": "[footnote]",
+    "equation": "[equation]",
+}
+
+
+def _element(e):
+    if not isinstance(e, dict):
+        return ""
+    if "textRun" in e:
+        return str((e["textRun"] or {}).get("content", ""))
+    if "autoText" in e:
+        return ""
+    if "richLink" in e:
+        title = ((e["richLink"] or {}).get("richLinkProperties") or {}).get("title")
+        return str(title) if title else "[link]"
+    if "person" in e:
+        props = (e["person"] or {}).get("personProperties") or {}
+        return str(props.get("name") or props.get("email") or "[person]")
+    return next((label for kind, label in OBJECTS.items() if kind in e), "[item]")
+
+
 def _text(paragraph):
-    elements = paragraph.get("elements") or ()
-    content = "".join(
-        str((e.get("textRun") or {}).get("content", "")) for e in elements if isinstance(e, dict)
-    )
-    return content.removesuffix("\n").replace("\x0b", " ")
+    content = "".join(_element(e) for e in paragraph.get("elements") or ())
+    return content.removesuffix("\n").replace("\x0b", " ").replace("\n", " ")
 
 
 def _level(paragraph):
@@ -77,26 +105,47 @@ def _table(table):
             parts = [_text(e["paragraph"]) for e in cell.get("content") or () if "paragraph" in e]
             cells.append(" ".join(p for p in parts if p))
         rows.append(" | ".join(cells))
-    return "\n".join(rows)
+    text = " / ".join(r for r in rows if r.strip(" |"))
+    return "[table]" + (" " + text if text else "")
 
 
 def paragraphs(doc):
-    """The body's paragraphs (a table counts as one) with their Docs indices."""
+    """The body's elements with their Docs indices: paragraphs, and a table, table of
+    contents or section break as one line each."""
     result = []
     for item in (doc.get("body") or {}).get("content") or ():
         if not isinstance(item, dict) or "startIndex" not in item:
-            continue
+            continue  # the section break that opens every body has no start index
+        level, bullet = 0, False
         if "paragraph" in item:
             p = item["paragraph"]
             text, level, bullet = _text(p), _level(p), "bullet" in p
         elif "table" in item:
-            text, level, bullet = _table(item["table"]), 0, False
+            text = _table(item["table"])
+        elif "tableOfContents" in item:
+            text = "[table of contents]"
+        elif "sectionBreak" in item:
+            text = "[section break]"
         else:
-            continue
-        result.append(Paragraph(level, text, bullet, item["startIndex"], item["endIndex"]))
+            text = "[item]"
+        result.append(Paragraph(level, text, bullet, item["startIndex"], item["endIndex"], item))
     if not result:
         raise Denied("Unsupported Google response.")
     return result
+
+
+def _plain(value):
+    """An element without its indices, which shift when text before it changes."""
+    if isinstance(value, dict):
+        return {k: _plain(v) for k, v in value.items() if k not in {"startIndex", "endIndex"}}
+    if isinstance(value, list):
+        return [_plain(v) for v in value]
+    return value
+
+
+def _guard(items):
+    """A hash of the elements' full structure: text, styles, images, tables and their ids."""
+    return google.guard(json.dumps([_plain(p.raw) for p in items], sort_keys=True))
 
 
 def _lines(items):
@@ -283,6 +332,11 @@ def read(ctx, client, token, resource, input, key):
     return result
 
 
+def _empty(items):
+    """True for a new document: one empty paragraph and nothing else."""
+    return len(items) == 1 and not items[0].text and not items[0].level
+
+
 def create(ctx, client, token, resource, input, key):
     folder = ctx.folder()
     title = input["title"].strip() or "Untitled"
@@ -300,17 +354,16 @@ def create(ctx, client, token, resource, input, key):
     if found is not None and (found.get("appProperties") or {}).get(google.EDIT_KEY) == key:
         return _result(file_id, title, key, made)
     doc = _get(ctx, client, token, file_id)
-    _write(ctx, client, token, file_id, doc, _append_requests(paragraphs(doc), new))
+    items = paragraphs(doc)
+    if found is None or _empty(items):  # a found doc with content was filled before a crash
+        _write(ctx, client, token, file_id, doc, _append_requests(items, new))
     with ctx.watching(file_id):
         google.mark(client, token, file_id, key)
     return _result(file_id, title, key, made)
 
 
-def _plan(ctx, client, token, input, section):
-    """(doc, requests, guard, excerpt, heading) for one edit of a listed doc."""
-    file_id = input["file_id"]
-    ctx.file(file_id, "docs")
-    doc = _get(ctx, client, token, file_id)
+def _plan(doc, input, section):
+    """(requests, guard, excerpt, heading) for one edit of a fetched doc."""
     items, new = paragraphs(doc), blocks(input["markdown"])
     if section:
         i, j = _section(items, input["section"])
@@ -322,14 +375,15 @@ def _plan(ctx, client, token, input, section):
         last = max((k for k, p in enumerate(items) if p.level), default=0)
         i, j, old = last, len(items), []
         requests, heading = _append_requests(items, new), None
-    current = google.guard("\n".join(_lines(items[i:j])))
     excerpt = google.marks(old, [b.line() for b in new])
-    return doc, requests, current, excerpt, heading
+    return requests, _guard(items[i:j]), excerpt, heading
 
 
 def _propose(section):
     def propose(ctx, client, token, resource, input):
-        doc, _, current, excerpt, heading = _plan(ctx, client, token, input, section)
+        ctx.file(input["file_id"], "docs")
+        doc = _get(ctx, client, token, input["file_id"])
+        _, current, excerpt, heading = _plan(doc, input, section)
         google.approvable(excerpt)
         title = str(doc.get("title", ""))
         return _card(input["file_id"], title, "proposed", heading=heading, excerpt=excerpt), current
@@ -337,22 +391,41 @@ def _propose(section):
     return propose
 
 
+def _settled(ctx, client, token, row, key):
+    """The doc when this key's write still has to be made, else the finished result.
+
+    A pending marker on a doc whose revision moved on means the write landed before the
+    worker stopped: it is only marked done, never written again."""
+    file_id = row["file_id"]
+    finished = _result(file_id, row["title"], key, _card(file_id, row["title"], "edited"))
+    with ctx.watching(file_id):
+        state = google.edit_state(client, token, file_id, key)
+    if state == "done":
+        return None, finished
+    doc = _get(ctx, client, token, file_id)
+    if state is not None and state != google.pending(key, doc["revisionId"]):
+        with ctx.watching(file_id):
+            google.mark(client, token, file_id, key)
+        return None, finished
+    return doc, None
+
+
 def _edit(section):
     def run(ctx, client, token, resource, input, key, guard=None):
         file_id = input["file_id"]
-        row = ctx.file(file_id, "docs")
-        with ctx.watching(file_id):
-            done = google.marked(client, token, file_id, key)
-        if done:
-            return _result(file_id, row["title"], key, _card(file_id, row["title"], "edited"))
+        doc, finished = _settled(ctx, client, token, ctx.file(file_id, "docs"), key)
+        if finished is not None:
+            return finished
         try:
-            doc, requests, current, excerpt, heading = _plan(ctx, client, token, input, section)
+            requests, current, excerpt, heading = _plan(doc, input, section)
         except Denied as error:
             if guard is not None and str(error) == NO_SECTION:
                 raise Stale() from None  # the section was renamed or removed since the card
             raise
         if guard is not None and guard != current:
             raise Stale()
+        with ctx.watching(file_id):
+            google.begin(client, token, file_id, key, doc["revisionId"])
         _write(ctx, client, token, file_id, doc, requests)
         with ctx.watching(file_id):
             google.mark(client, token, file_id, key)
@@ -369,20 +442,23 @@ def verify(ctx, client, token, resource, result):
 
 
 def find_edit(ctx, client, token, resource, key, input=None):
-    row = ctx.file((input or {}).get("file_id"), "docs")
-    with ctx.watching(row["file_id"]):
-        if not google.marked(client, token, row["file_id"], key):
-            return None
-    made = _card(row["file_id"], row["title"], "edited")
-    return _result(row["file_id"], row["title"], key, made)
+    """The finished result when this key's write landed (marking it done), else None."""
+    _, finished = _settled(ctx, client, token, ctx.file((input or {}).get("file_id"), "docs"), key)
+    return finished
 
 
 def find_created(ctx, client, token, resource, key, input=None):
+    """The doc this key created, once it holds its content (marking it done), else None."""
     found = google.created(client, token, key)
-    if found is None or (found.get("appProperties") or {}).get(google.EDIT_KEY) != key:
+    if found is None:
         return None
-    title = str(found.get("name", ""))
-    return _result(found["id"], title, key, _card(found["id"], title, "new"))
+    file_id, title = found["id"], str(found.get("name", ""))
+    if (found.get("appProperties") or {}).get(google.EDIT_KEY) != key:
+        if _empty(paragraphs(_get(ctx, client, token, file_id))):
+            return None
+        with ctx.watching(file_id):
+            google.mark(client, token, file_id, key)
+    return _result(file_id, title, key, _card(file_id, title, "new"))
 
 
 def _tool(name, title, description, properties, run, *, effect="write", risk="low",

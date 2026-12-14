@@ -7,9 +7,12 @@ from Google is refused before Google is asked.
 
 Idempotency lives in Drive ``appProperties``, which only Aedrova's own requests can set: a
 created file carries ``aedrova_create=<key>`` from the request that made it, and every write
-ends by setting ``aedrova_edit=<key>``. A retry that finds its key does nothing more. A crash
-after Google applied a change but before the marker was set can still repeat that one
-change; Docs, Slides and Sheets have no field that can carry the marker atomically.
+ends by setting ``aedrova_edit=<key>``. A retry that finds its key does nothing more.
+Because no Google file can carry the marker in the same request as the change, a write is
+two-phase: ``begin`` first sets ``aedrova_edit=pending(key, version)`` for the file's version
+the write is made against (the write itself requires that version). A retry that finds this
+key's pending marker on a file whose version moved on knows the write landed and only marks
+it done; one whose version is unchanged writes again.
 """
 
 import difflib
@@ -93,6 +96,39 @@ def mark(client, token, file_id, key):
         "PATCH",
         _drive(file_id, fields="id"),
         {"appProperties": {EDIT_KEY: checked_key(key)}},
+    )
+
+
+def _short(text):
+    return hashlib.sha256(text.encode()).hexdigest()[:24]
+
+
+def pending(key, version):
+    """The marker set just before a write: this key, and the file's version it was made on.
+    Hashed so key and value stay inside Drive's 124-byte property limit."""
+    return "pending:" + _short(checked_key(key)) + ":" + _short(str(version))
+
+
+def edit_state(client, token, file_id, key):
+    """ "done" when this key's write finished, the pending marker when this key began a write
+    but never confirmed it, else None."""
+    found = call(client, token, "GET", _drive(file_id, fields="appProperties"))
+    value = (found.get("appProperties") or {}).get(EDIT_KEY)
+    if value == checked_key(key):
+        return "done"
+    if isinstance(value, str) and value.startswith("pending:" + _short(key) + ":"):
+        return value
+    return None
+
+
+def begin(client, token, file_id, key, version):
+    """Record that this key is about to write to the file as it is at ``version``."""
+    call(
+        client,
+        token,
+        "PATCH",
+        _drive(file_id, fields="id"),
+        {"appProperties": {EDIT_KEY: pending(key, version)}},
     )
 
 

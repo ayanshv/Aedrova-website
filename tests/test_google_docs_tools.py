@@ -30,6 +30,9 @@ DRIVE = "https://www.googleapis.com/drive/v3/files"
 # ---------------------------------------------------------------- a small fake Google
 
 
+IMAGE = "\ue000"  # one index unit, as an inline image is in Docs
+
+
 class FakeDoc:
     """A document as characters; each newline carries its paragraph's style, as in Docs."""
 
@@ -37,7 +40,7 @@ class FakeDoc:
         self.title, self.revision, self.props = title, 1, dict(props or {})
         self.units = []
         for style, text, bullet in paragraphs:
-            self.units += [[c, None] for c in text]
+            self.units += [[c, "img-" + str(i) if c == IMAGE else None] for i, c in enumerate(text)]
             self.units.append(["\n", {"named": style, "bullet": bullet}])
         if not self.units:
             self.units.append(["\n", {"named": "NORMAL_TEXT", "bullet": False}])
@@ -55,13 +58,33 @@ class FakeDoc:
     def lines(self):
         return [(s["named"], t, s["bullet"]) for _, _, t, s in self.paragraphs()]
 
+    def _elements(self, start, end):
+        """Text runs, and an inline image for each IMAGE unit (its id rides in the unit)."""
+        result, run, at = [], "", start
+        for offset, (char, extra) in enumerate(self.units[start - 1 : end - 1]):
+            if char == IMAGE:
+                if run:
+                    result.append({"startIndex": at, "textRun": {"content": run}})
+                index = start + offset
+                result.append(
+                    {"startIndex": index, "inlineObjectElement": {"inlineObjectId": extra}}
+                )
+                run, at = "", index + 1
+            else:
+                run += char
+        result.append({"startIndex": at, "textRun": {"content": run}})
+        return result
+
     def json(self, file_id):
         content = [{"endIndex": 1, "sectionBreak": {}}]
-        for start, end, text, style in self.paragraphs():
+        for start, end, _, style in self.paragraphs():
+            if style["named"] == "TABLE":  # a one-cell table, for what a section may hold
+                cell = {"content": [{"paragraph": {"elements": self._elements(start, end)}}]}
+                table = {"tableRows": [{"tableCells": [cell]}]}
+                content.append({"startIndex": start, "endIndex": end, "table": table})
+                continue
             paragraph = {
-                "elements": [
-                    {"startIndex": start, "endIndex": end, "textRun": {"content": text + "\n"}}
-                ],
+                "elements": self._elements(start, end),
                 "paragraphStyle": {"namedStyleType": style["named"]},
             }
             if style["bullet"]:
@@ -108,6 +131,7 @@ class FakeGoogle:
     def __init__(self):
         self.docs, self.seen, self.writes, self.status = {}, [], [], {}
         self.created = 0
+        self.drop_done = None  # a key whose done-marker PATCH fails once, as in a crash
 
     def __call__(self, request):
         self.seen.append(request)
@@ -157,6 +181,10 @@ class FakeGoogle:
         if doc is None:
             return httpx.Response(404, json={"error": {"code": 404}})
         if method == "PATCH":
+            props = json.loads(request.content)["appProperties"]
+            if self.drop_done and props.get("aedrova_edit") == self.drop_done:
+                self.drop_done = None
+                return httpx.Response(500, json={"error": {"code": 500}})
             doc.props.update(json.loads(request.content)["appProperties"])
         return httpx.Response(
             200,
@@ -221,8 +249,17 @@ def run(tool, google, input, key=KEY, **extra):
         return tool.run(client, TOKEN, ME, validate(tool, input), key, **extra)
 
 
-def sha(text):
-    return hashlib.sha256(text.encode()).hexdigest()
+def section_guard(google, file_id, i, j):
+    """The guard over paragraphs i..j: their whole structure, without indices."""
+
+    def plain(value):
+        if isinstance(value, dict):
+            return {k: plain(v) for k, v in value.items() if k not in {"startIndex", "endIndex"}}
+        return [plain(v) for v in value] if isinstance(value, list) else value
+
+    content = google.docs[file_id].json(file_id)["body"]["content"][1:]
+    raw = json.dumps([plain(item) for item in content[i:j]], sort_keys=True)
+    return hashlib.sha256(raw.encode()).hexdigest()
 
 
 # ---------------------------------------------------------------- registration
@@ -473,7 +510,7 @@ def test_propose_replace_shows_the_whole_change_and_guards_the_section(files, go
     with google.client() as client:
         made, guard = tool.propose(client, TOKEN, ME, input)
 
-    assert guard == sha("## Goals\nShip it\n- One")
+    assert guard == section_guard(google, "d1", 2, 5)
     assert made == {
         "app": "docs",
         "file_id": "d1",
@@ -502,7 +539,7 @@ def test_propose_append_shows_the_added_text(files, google, bound):
         {"text": "## Next", "mark": "added"},
         {"text": "More", "mark": "added"},
     ]
-    assert guard == sha("## Risks\nLate")
+    assert guard == section_guard(google, "d1", 5, 7)
 
 
 def test_a_21000_character_change_is_refused(files, google, bound):
@@ -646,3 +683,154 @@ def test_text_indices_count_utf16_units(files, google, bound):
     insert = next(r["insertText"] for r in requests if "insertText" in r)
     start = insert["location"]["index"] + 1  # after the newline that opens the paragraph
     assert bold == [{"startIndex": start + 3, "endIndex": start + 5}]
+
+
+# ---------------------------------------------------------------- crash between write and marker
+
+
+def crash_after_write(google, tool, input):
+    """Run once with the done-marker PATCH failing, as if the worker died after the write."""
+    google.drop_done = KEY
+    with pytest.raises(Denied):
+        run(tool, google, input)
+    assert google.drop_done is None  # the write went through; only the marker was lost
+
+
+def test_create_retry_after_a_lost_marker_fills_the_doc_once(files, google, bound):
+    files.set_folder(WS, "folder-1", "Bud files", ME, "user-1")
+    create = bound("google_docs.create")
+    input = {"title": "Brief", "markdown": "# Brief\nHello"}
+    crash_after_write(google, create, input)
+
+    again = run(create, google, input)
+
+    assert again["file_id"] == "new-1" and google.created == 1 and len(google.writes) == 1
+    assert google.docs["new-1"].lines() == [
+        ("HEADING_1", "Brief", False),
+        ("NORMAL_TEXT", "Hello", False),
+    ]
+    assert google.docs["new-1"].props["aedrova_edit"] == KEY
+
+
+def test_create_find_after_a_lost_marker_marks_the_filled_doc(files, google, bound):
+    files.set_folder(WS, "folder-1", "Bud files", ME, "user-1")
+    create = bound("google_docs.create")
+    input = {"title": "Brief", "markdown": "Hello"}
+    crash_after_write(google, create, input)
+    with google.client() as client:
+        assert create.find(client, TOKEN, ME, KEY, input)["file_id"] == "new-1"
+        assert create.verify(client, TOKEN, ME, {"file_id": "new-1", "key": KEY}) is True
+
+
+def test_append_retry_after_a_lost_marker_appends_once(files, google, bound):
+    listed(files, google, origin="created")
+    append = bound("google_docs.append")
+    input = {"file_id": "d1", "markdown": "More"}
+    crash_after_write(google, append, input)
+
+    run(append, google, input)
+
+    assert len(google.writes) == 1
+    assert [t for _, t, _ in google.docs["d1"].lines()].count("More") == 1
+    assert google.docs["d1"].props["aedrova_edit"] == KEY
+
+
+def test_replace_retry_after_a_lost_marker_writes_once(files, google, bound):
+    listed(files, google, origin="created")
+    tool = bound("google_docs.replace_section")
+    input = {"file_id": "d1", "section": "Goals", "markdown": "Ship now"}
+    crash_after_write(google, tool, input)
+
+    run(tool, google, input)
+
+    assert len(google.writes) == 1
+    assert google.docs["d1"].lines()[2:4] == [
+        ("HEADING_2", "Goals", False),
+        ("NORMAL_TEXT", "Ship now", False),
+    ]
+
+
+def test_find_after_a_lost_marker_reports_the_landed_edit(files, google, bound):
+    listed(files, google, origin="created")
+    append = bound("google_docs.append")
+    input = {"file_id": "d1", "markdown": "More"}
+    crash_after_write(google, append, input)
+    with google.client() as client:
+        assert append.find(client, TOKEN, ME, KEY, input)["file_id"] == "d1"
+        assert append.verify(client, TOKEN, ME, {"file_id": "d1", "key": KEY}) is True
+    assert len(google.writes) == 1
+
+
+def test_a_write_that_never_landed_is_made_on_retry(files, google, bound):
+    listed(files, google, origin="created")
+    append = bound("google_docs.append")
+    input = {"file_id": "d1", "markdown": "More"}
+    google.status[":batchUpdate"] = 500
+    with pytest.raises(Denied):
+        run(append, google, input)
+    assert google.docs["d1"].props["aedrova_edit"].startswith("pending:")
+    del google.status[":batchUpdate"]
+
+    run(append, google, input)
+
+    assert len(google.writes) == 1 and google.docs["d1"].lines()[-1][1] == "More"
+
+
+# ---------------------------------------------------------------- what a replacement deletes
+
+
+def rich():
+    return FakeDoc(
+        "Plan",
+        [
+            ("HEADING_1", "Plan", False),
+            ("NORMAL_TEXT", "Intro text", False),
+            ("HEADING_2", "Goals", False),
+            ("NORMAL_TEXT", "See " + IMAGE, False),
+            ("NORMAL_TEXT", IMAGE, False),
+            ("TABLE", "Owner", False),
+            ("HEADING_2", "Risks", False),
+            ("NORMAL_TEXT", "Late", False),
+        ],
+    )
+
+
+def test_the_card_shows_images_and_tables_the_replacement_removes(files, google, bound):
+    listed(files, google, doc=rich())
+    input = {"file_id": "d1", "section": "Goals", "markdown": "Plain"}
+    with google.client() as client:
+        made, _ = bound("google_docs.replace_section").propose(client, TOKEN, ME, input)
+    assert made["excerpt"] == [
+        {"text": "See [image]", "mark": "removed"},
+        {"text": "[image]", "mark": "removed"},
+        {"text": "[table] Owner", "mark": "removed"},
+        {"text": "Plain", "mark": "added"},
+    ]
+
+
+def test_an_image_added_after_the_preview_makes_the_write_stale(files, google, bound):
+    listed(files, google)
+    tool = bound("google_docs.replace_section")
+    input = {"file_id": "d1", "section": "Goals", "markdown": "Plain"}
+    with google.client() as client:
+        _, guard = tool.propose(client, TOKEN, ME, input)
+    units = google.docs["d1"].units
+    units.insert(units.index(["S", None]), [IMAGE, "img-new"])  # text alone reads the same
+
+    with pytest.raises(Stale):
+        run(tool, google, input, guard=guard)
+    assert google.writes == []
+
+
+def test_text_added_before_the_section_does_not_make_it_stale(files, google, bound):
+    listed(files, google)
+    tool = bound("google_docs.replace_section")
+    input = {"file_id": "d1", "section": "Goals", "markdown": "Plain"}
+    with google.client() as client:
+        _, guard = tool.propose(client, TOKEN, ME, input)
+    units = google.docs["d1"].units
+    units[units.index(["I", None]) : units.index(["I", None])] = [["A", None], ["b", None]]
+
+    run(tool, google, input, guard=guard)
+
+    assert len(google.writes) == 1
