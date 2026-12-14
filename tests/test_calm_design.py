@@ -603,7 +603,7 @@ def test_the_headline_carries_real_tool_icons_and_says_what_is_planned(site):
     page = html(site)
 
     names = re.search(r'<h1 id="hero-heading" data-tools="([a-z,]+)"', page)[1].split(",")
-    assert len(names) == len(set(names)) == 25
+    assert len(names) == len(set(names)) == 24
     marks = "openai anthropic gemini grok qwen zai deepseek moonshot mistral minimax"
     assert set(marks.split()) <= set(names)
     for name in names:
@@ -620,7 +620,7 @@ AI_PROVIDERS = "openai anthropic gemini grok qwen zai deepseek moonshot mistral 
 def test_the_headline_leads_with_ai_providers_and_mixes_in_connections(site):
     page = html(site)
     names = re.search(r'<h1 id="hero-heading" data-tools="([a-z,]+)"', page)[1].split(",")
-    assert "instagram" not in names
+    assert "instagram" not in names and "tiktok" not in names
     # The three icons on first load are providers, and match the start of the cycle.
     shown = re.findall(
         r'class="tool-slot" aria-hidden="true">'
