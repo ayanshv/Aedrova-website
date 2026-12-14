@@ -13,9 +13,8 @@ import re
 from dataclasses import dataclass, field
 
 from aedrova_site.bud_tools import google
-from aedrova_site.bud_tools.google import CAP_TEXT, Bound
-from aedrova_site.bud_tools.http import Uncertain
-from aedrova_site.bud_tools.registry import Stale, Tool, register
+from aedrova_site.bud_tools.google import CAP_TEXT
+from aedrova_site.bud_tools.registry import Stale
 from aedrova_site.store import Denied
 
 API = "https://docs.googleapis.com/v1/documents/"
@@ -283,10 +282,8 @@ def _replace_requests(items, i, j, new):
 
 
 def _write(ctx, client, token, file_id, doc, requests):
-    if requests:
-        body = {"requests": requests, "writeControl": {"requiredRevisionId": doc["revisionId"]}}
-        with ctx.watching(file_id):
-            google.call(client, token, "POST", API + file_id + ":batchUpdate", body)
+    url = API + file_id + ":batchUpdate"
+    google.batch(ctx, client, token, url, file_id, doc["revisionId"], requests)
 
 
 # ---------------------------------------------------------------- tools
@@ -300,21 +297,7 @@ def _card(file_id, title, kind, **parts):
     return google.card("docs", file_id, title, _url(file_id), META, kind, **parts)
 
 
-def list_files(ctx, client, token, resource, input, key):
-    result = []
-    for row in ctx.files.list(ctx.workspace, "docs"):
-        try:
-            ctx.files.usable(ctx.workspace, row["file_id"], ctx.account)
-            status = "ready"
-        except Denied as error:
-            status = str(error)
-        result.append(
-            {"file_id": row["file_id"], "title": row["title"], "origin": row["origin"],
-             "status": status}
-        )  # fmt: skip
-    folder = ctx.files.folder(ctx.workspace)
-    usable = folder and folder.get("account") == ctx.account
-    return {"files": result, "folder": folder["name"] if usable else None}
+list_files = google.listing("docs")
 
 
 def read(ctx, client, token, resource, input, key):
@@ -339,24 +322,15 @@ def _empty(items):
 
 
 def create(ctx, client, token, resource, input, key):
-    folder = ctx.folder()
     title = input["title"].strip() or "Untitled"
     new = blocks(input["markdown"])
-    try:
-        found = google.created(client, token, key)
-        if found is None:
-            file_id = google.create(client, token, title, MIME, folder, key)
-        else:
-            file_id = found["id"]
-    except google.Gone:
-        raise Denied(google.NO_FOLDER) from None
-    ctx.files.add(ctx.workspace, file_id, "docs", title, "created", ctx.account, ctx.user)
+    file_id, done = google.made(ctx, client, token, key, title, MIME, "docs")
     made = _card(file_id, title, "new")
-    if found is not None and (found.get("appProperties") or {}).get(google.EDIT_KEY) == key:
+    if done:
         return _result(file_id, title, key, made)
     doc = _get(ctx, client, token, file_id)
     items = paragraphs(doc)
-    if found is None or _empty(items):  # a found doc with content was filled before a crash
+    if _empty(items):  # a doc with content was filled before a crash
         _write(ctx, client, token, file_id, doc, _append_requests(items, new))
     with ctx.watching(file_id):
         google.mark(client, token, file_id, key)
@@ -406,41 +380,16 @@ def _landed(doc, input, section):
 
 
 def _settled(ctx, client, token, row, key, input, section):
-    """The doc when this key's write still has to be made, else the finished result.
-
-    This key's pending marker on a doc whose revision moved on means the write may have
-    landed before the worker stopped, or someone else edited. It counts as landed (marked
-    done, never written again) only when the doc shows the change; otherwise it was not
-    made."""
+    """The doc when this key's write still has to be made, else the finished result."""
     file_id = row["file_id"]
-    finished = _result(file_id, row["title"], key, _card(file_id, row["title"], "edited"))
-    with ctx.watching(file_id):
-        state = google.edit_state(client, token, file_id, key)
-    if state == "done":
-        return None, finished
-    doc = _get(ctx, client, token, file_id)
-    moved = state is not None and state != google.pending(key, doc["revisionId"])
-    if moved and _landed(doc, input, section):
-        with ctx.watching(file_id):
-            google.mark(client, token, file_id, key)
-        return None, finished
+    doc = google.settled(
+        ctx, client, token, file_id, key,
+        lambda: _get(ctx, client, token, file_id),
+        lambda found: _landed(found, input, section),
+    )  # fmt: skip
+    if doc is None:
+        return None, _result(file_id, row["title"], key, _card(file_id, row["title"], "edited"))
     return doc, None
-
-
-def _refused(ctx, client, token, file_id, doc, requests):
-    """Write; when Google clearly refused, drop the pending marker so nothing reads the
-    refusal as a change that landed. An unclear outcome keeps it for the retry."""
-    try:
-        _write(ctx, client, token, file_id, doc, requests)
-    except Uncertain:
-        raise
-    except Denied:
-        try:
-            with ctx.watching(file_id):
-                google.clear(client, token, file_id)
-        except Denied:
-            pass  # the retry still needs proof in the doc before counting anything done
-        raise
 
 
 def _edit(section):
@@ -458,11 +407,8 @@ def _edit(section):
             raise
         if guard is not None and guard != current:
             raise Stale()
-        with ctx.watching(file_id):
-            google.begin(client, token, file_id, key, doc["revisionId"])
-        _refused(ctx, client, token, file_id, doc, requests)
-        with ctx.watching(file_id):
-            google.mark(client, token, file_id, key)
+        google.commit(ctx, client, token, file_id, key, doc["revisionId"],
+                      lambda: _write(ctx, client, token, file_id, doc, requests))  # fmt: skip
         title = str(doc.get("title", ""))
         made = _card(file_id, title, "edited", heading=heading, excerpt=google.bounded(excerpt))
         return _result(file_id, title, key, made)
@@ -470,9 +416,7 @@ def _edit(section):
     return run
 
 
-def verify(ctx, client, token, resource, result):
-    with ctx.watching(result["file_id"]):
-        return google.marked(client, token, result["file_id"], result["key"])
+verify = google.verify
 
 
 def _find(section):
@@ -498,29 +442,8 @@ def find_created(ctx, client, token, resource, key, input=None):
     return _result(file_id, title, key, _card(file_id, title, "new"))
 
 
-def _tool(name, title, description, properties, run, *, effect="write", risk="low",
-          required=None, verify=None, find=None, risk_for=None, propose=None):  # fmt: skip
-    return register(
-        Tool(
-            name="google_docs." + name,
-            provider="google_docs",
-            title=title,
-            description=description,
-            schema={
-                "type": "object",
-                "properties": properties,
-                "required": list(properties) if required is None else required,
-            },
-            effect=effect,
-            risk=risk,
-            scopes=google.SCOPES,
-            run=Bound(run),
-            verify=Bound(verify) if verify else None,
-            find=Bound(find) if find else None,
-            risk_for=risk_for,
-            propose=Bound(propose) if propose else None,
-        )
-    )
+def _tool(name, title, description, properties, run, **options):
+    return google.tool("google_docs", name, title, description, properties, run, **options)
 
 
 _tool(

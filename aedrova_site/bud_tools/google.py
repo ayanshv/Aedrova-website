@@ -23,7 +23,8 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from urllib.parse import urlencode
 
-from aedrova_site.bud_tools.http import checked_key, send
+from aedrova_site.bud_tools.http import Uncertain, checked_key, send
+from aedrova_site.bud_tools.registry import Tool, register
 from aedrova_site.google_files import NOT_LISTED, UNAVAILABLE
 from aedrova_site.store import Denied
 
@@ -299,3 +300,124 @@ def risk(app):
         return "low" if row["origin"] == "created" else "consequential"
 
     return Bound(judged)
+
+
+# ---------------------------------------------------------------- what every Google tool shares
+
+
+def listing(app):
+    """A ``list_files`` run: the workspace's files of one app with their state, and the Bud
+    folder. The list is Aedrova's own; Google is not asked."""
+
+    def list_files(ctx, client, token, resource, input, key):
+        result = []
+        for row in ctx.files.list(ctx.workspace, app):
+            try:
+                ctx.files.usable(ctx.workspace, row["file_id"], ctx.account)
+                status = "ready"
+            except Denied as error:
+                status = str(error)
+            result.append(
+                {"file_id": row["file_id"], "title": row["title"], "origin": row["origin"],
+                 "status": status}
+            )  # fmt: skip
+        folder = ctx.files.folder(ctx.workspace)
+        usable = folder and folder.get("account") == ctx.account
+        return {"files": result, "folder": folder["name"] if usable else None}
+
+    return list_files
+
+
+def verify(ctx, client, token, resource, result):
+    with ctx.watching(result["file_id"]):
+        return marked(client, token, result["file_id"], result["key"])
+
+
+def made(ctx, client, token, key, title, mime, app):
+    """(file id, done) for a create: the file this key already made, else a new one in the Bud
+    folder, listed as ``created``. ``done`` is True when an earlier run finished filling it."""
+    folder = ctx.folder()
+    try:
+        found = created(client, token, key)
+        file_id = create(client, token, title, mime, folder, key) if found is None else found["id"]
+    except Gone:
+        raise Denied(NO_FOLDER) from None
+    ctx.files.add(ctx.workspace, file_id, app, title, "created", ctx.account, ctx.user)
+    done = found is not None and (found.get("appProperties") or {}).get(EDIT_KEY) == key
+    return file_id, done
+
+
+def batch(ctx, client, token, url, file_id, revision, requests):
+    """One batchUpdate made against ``revision`` only (Docs and Slides share the shape)."""
+    if requests:
+        body = {"requests": requests, "writeControl": {"requiredRevisionId": revision}}
+        with ctx.watching(file_id):
+            call(client, token, "POST", url, body)
+
+
+def settled(ctx, client, token, file_id, key, fetch, landed):
+    """The file's content (from ``fetch``) when this key's write still has to be made, or None
+    when it is done.
+
+    This key's pending marker on a file whose revision moved on means the write may have
+    landed before the worker stopped, or someone else edited. It counts as landed (marked
+    done, never written again) only when ``landed(content)`` sees the change; otherwise it
+    was not made."""
+    with ctx.watching(file_id):
+        state = edit_state(client, token, file_id, key)
+    if state == "done":
+        return None
+    content = fetch()
+    moved = state is not None and state != pending(key, content["revisionId"])
+    if moved and landed(content):
+        with ctx.watching(file_id):
+            mark(client, token, file_id, key)
+        return None
+    return content
+
+
+def commit(ctx, client, token, file_id, key, revision, write):
+    """Begin, write, mark done. When Google clearly refused the write, drop the pending marker
+    so nothing reads the refusal as a change that landed; an unclear outcome keeps it for the
+    retry."""
+    with ctx.watching(file_id):
+        begin(client, token, file_id, key, revision)
+    try:
+        write()
+    except Uncertain:
+        raise
+    except Denied:
+        try:
+            with ctx.watching(file_id):
+                clear(client, token, file_id)
+        except Denied:
+            pass  # the retry still needs proof in the file before counting anything done
+        raise
+    with ctx.watching(file_id):
+        mark(client, token, file_id, key)
+
+
+def tool(provider, name, title, description, properties, run, *, effect="write", risk="low",
+         required=None, verify=None, find=None, risk_for=None, propose=None):  # fmt: skip
+    """Register one Google tool; every call is bound to the workspace's file list."""
+    return register(
+        Tool(
+            name=provider + "." + name,
+            provider=provider,
+            title=title,
+            description=description,
+            schema={
+                "type": "object",
+                "properties": properties,
+                "required": list(properties) if required is None else required,
+            },
+            effect=effect,
+            risk=risk,
+            scopes=SCOPES,
+            run=Bound(run),
+            verify=Bound(verify) if verify else None,
+            find=Bound(find) if find else None,
+            risk_for=risk_for,
+            propose=Bound(propose) if propose else None,
+        )
+    )
