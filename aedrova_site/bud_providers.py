@@ -500,7 +500,9 @@ def validate_resource(provider, value):
             return str(UUID(value))
         except ValueError:
             raise Denied("Use the page or team UUID, not its URL.") from None
+    provider = connection_provider(provider)
     patterns = {
+        "google": r"[A-Za-z0-9._%+'-]{1,64}@[A-Za-z0-9.-]{1,120}\.[A-Za-z]{2,24}",
         "buffer": r"[A-Za-z0-9_-]{1,120}",
         "github": r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}",
         "figma": r"[A-Za-z0-9_-]{5,100}",
