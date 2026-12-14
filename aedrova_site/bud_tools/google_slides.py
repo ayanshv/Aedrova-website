@@ -2,11 +2,11 @@
 
 Only files on the workspace's list are touched (see ``google.py``). A slide is read as its
 title placeholder, its body placeholder (the subtitle on a title slide) and everything else on
-it. ``update_slide`` makes a slide hold exactly the new title and bullets: the placeholders get
-the new text and every other element is removed. The approval card shows all of that, images
-and tables included, and its guard (a hash of the slide's elements, ids and text) makes the
-write stop with ``Stale`` when the slide changed after the preview. Added slides get object
-ids made from the write's key, so a retry can see whether they landed.
+it. ``update_slide`` changes only the title and body placeholders' text; everything else on
+the slide stays. The approval card shows the old and new title and body text, and its guard (a
+hash of the whole slide's elements, ids and text) makes the write stop with ``Stale`` when
+anything on the slide changed after the preview. Slides a write adds (a new deck's included)
+get object ids made from the write's key, so a retry can see whether they landed.
 """
 
 import hashlib
@@ -27,6 +27,7 @@ BODIES = ("BODY", "SUBTITLE")
 NO_SLIDE = "That slide isn't in the deck. Read the deck and use a slide number from it."
 NO_PLACEHOLDER = "That slide has no title and text box to fill. Add new slides instead."
 SLIDE_COUNT = "Give 1 to 30 slides."
+CHANGED = "Someone changed the new deck before Bud filled it, so Bud left it as it is."
 FILE_ID = {"type": "string", "maxLength": 200, "description": "Google Slides file id"}
 TITLE = {"type": "string", "maxLength": 300}
 BULLET_LIST = {
@@ -156,9 +157,14 @@ def _get(ctx, client, token, file_id):
         return google.call(client, token, "GET", API + google.path(file_id))
 
 
-def _empty(items):
-    """True for a deck no one has written in: no text and nothing but empty placeholders."""
-    return all(not s.heading() and not s.bullets() and not s.rest() for s in items)
+def _untouched(items):
+    """True for a deck as Drive makes it: one slide, no text, nothing but empty placeholders."""
+    return len(items) == 1 and not (items[0].heading() or items[0].bullets() or items[0].rest())
+
+
+def _filled(items, key):
+    """True when this key's slides are in the deck (a batch lands whole or not at all)."""
+    return _object(key, 0) in {s.id for s in items}
 
 
 # ---------------------------------------------------------------- writing slides
@@ -287,9 +293,11 @@ def create(ctx, client, token, resource, input, key):
         return _result(file_id, title, key, made)
     deck = _get(ctx, client, token, file_id)
     items = slides(deck)
-    if _empty(items):  # a deck with content was filled before a crash
+    if not _filled(items, key):  # else it was filled before a crash
+        if not _untouched(items):
+            raise Denied(CHANGED)  # someone worked in it first: fill and delete nothing
         requests = _added(key, 0, specs, title_first=True)
-        requests += [{"deleteObject": {"objectId": s.id}} for s in items]
+        requests.append({"deleteObject": {"objectId": items[0].id}})  # Drive's empty slide
         _write(ctx, client, token, file_id, deck, requests)
     with ctx.watching(file_id):
         google.mark(client, token, file_id, key)
@@ -304,7 +312,7 @@ def find_created(ctx, client, token, resource, key, input=None):
     file_id, title = found["id"], str(found.get("name", ""))
     items = slides(_get(ctx, client, token, file_id))
     if (found.get("appProperties") or {}).get(google.EDIT_KEY) != key:
-        if _empty(items):
+        if not _filled(items, key):
             return None
         with ctx.watching(file_id):
             google.mark(client, token, file_id, key)
@@ -330,10 +338,10 @@ def _update(deck, input, key):
     bullets = [b for b in bullets if b]
     if (title and s.title is None) or (bullets and s.body is None):
         raise Denied(NO_PLACEHOLDER)
-    requests = [{"deleteObject": {"objectId": e["objectId"]}} for e in s.others]
-    if s.title is not None:
+    requests = []  # only the two placeholders' text changes; nothing else on the slide
+    if s.title is not None and s.heading() != title:
         requests += _fill(s.title, [title] if title else [], bullets=False)
-    if s.body is not None:
+    if s.body is not None and s.bullets() != bullets:
         requests += _fill(s.body, bullets, bullets=_placeholder(s.body, ("BODY",)))
     # Titles take part in the diff as lines marked with a NUL, so a renamed slide shows the
     # old and new title next to its unchanged bullets; an unchanged title is left out.
@@ -341,7 +349,7 @@ def _update(deck, input, key):
     new = ["\0" + title] if title else []
     marks = [
         {"text": m["text"].removeprefix("\0"), "mark": m["mark"]}
-        for m in google.marks(old + s.bullets() + s.rest(), new + bullets)
+        for m in google.marks(old + s.bullets(), new + bullets)
         if not (m["text"].startswith("\0") and m["mark"] == "same")
     ]
     return Plan(requests, s.guard, [n], len(items), {"title": title, "bullets": marks})
@@ -477,7 +485,7 @@ _tool(
     "update_slide",
     "Edit Google Slides slide",
     "Rewrite one slide of a shared Google Slides deck so it holds this title and these"
-    " bullets. Anything else on the slide, such as images, is removed.",
+    " bullets. Only the title and body text change; images and other items stay.",
     {"file_id": FILE_ID, "slide": {"type": "integer", "minimum": 1, "maximum": 1000},
      "title": TITLE, "bullets": BULLET_LIST},
     _edit("update"),

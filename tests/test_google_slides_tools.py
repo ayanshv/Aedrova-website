@@ -281,6 +281,7 @@ def rich():
         thing("vid1", "video"),
         shape("box1"),
         shape("note1", "See notes"),
+        shape("num1", placeholder="SLIDE_NUMBER"),
     ]
     return deck
 
@@ -503,6 +504,35 @@ def test_create_finishes_a_deck_made_before_a_crash(files, google, bound):
     assert google.decks["new-0"].lines()[0] == ("Launch", ["Friday"])
 
 
+def test_create_never_fills_or_deletes_in_a_deck_someone_changed(files, google, bound):
+    files.set_folder(WS, "folder-1", "Bud files", ME, "user-1")
+    deck = FakeDeck("Launch", props={"aedrova_create": KEY})  # made, then the worker stopped
+    deck.slides.append({"id": "own", "elements": [shape("own_t", "Mine", "TITLE")]})
+    google.decks["new-0"] = deck
+    create = bound("google_slides.create")
+
+    with pytest.raises(Denied, match="Bud left it as it is"):
+        run(create, google, DECK)
+    with google.client() as client:
+        assert create.find(client, TOKEN, ME, KEY, DECK) is None
+        assert create.verify(client, TOKEN, ME, {"file_id": "new-0", "key": KEY}) is False
+
+    assert google.writes == [] and [s["id"] for s in deck.slides] == ["p", "own"]
+    assert "aedrova_edit" not in deck.props
+
+
+def test_a_filled_deck_of_blank_slides_is_found_by_its_slide_ids(files, google, bound):
+    files.set_folder(WS, "folder-1", "Bud files", ME, "user-1")
+    create = bound("google_slides.create")
+    blank = {"title": "Blank", "slides": [{"title": "", "bullets": []}] * 2}
+    crash_after_write(google, create, blank)
+    with google.client() as client:
+        found = create.find(client, TOKEN, ME, KEY, blank)
+    assert found["file_id"] == "new-1" and google.decks["new-1"].props["aedrova_edit"] == KEY
+    run(create, google, blank)
+    assert len(google.writes) == 1
+
+
 def crash_after_write(google, tool, input):
     """Run once with the done-marker PATCH failing, as if the worker died after the write."""
     google.drop_done = KEY
@@ -587,20 +617,27 @@ def test_propose_update_shows_a_title_change(files, google, bound):
     }
 
 
-def test_the_card_shows_everything_the_update_removes(files, google, bound):
-    listed(files, google, deck=rich())
-    made, _ = propose(bound("google_slides.update_slide"), google, UPDATE)
+def test_update_changes_only_title_and_body_and_the_card_shows_only_them(files, google, bound):
+    listed(files, google, origin="created", deck=rich())
+    tool = bound("google_slides.update_slide")
+    made, _ = propose(tool, google, UPDATE)
     assert made["slide"]["bullets"] == [
         {"text": "Ship it", "mark": "same"},
         {"text": "Grow", "mark": "removed"},
-        {"text": "[image]", "mark": "removed"},
-        {"text": "[table] Owner", "mark": "removed"},
-        {"text": "[chart]", "mark": "removed"},
-        {"text": "[video]", "mark": "removed"},
-        {"text": "[shape]", "mark": "removed"},
-        {"text": "See notes", "mark": "removed"},
         {"text": "Hire", "mark": "added"},
     ]
+
+    run(tool, google, UPDATE)
+
+    [(_, requests)] = google.writes
+    assert not [r for r in requests if "deleteObject" in r]
+    assert {next(iter(r.values()))["objectId"] for r in requests} == {"s2b"}
+    deck = google.decks["p1"]
+    assert [e["id"] for e in deck.slides[1]["elements"]] == [
+        "s2t", "s2b", "img1", "tbl1", "ch1", "vid1", "box1", "note1", "num1",
+    ]  # fmt: skip
+    assert deck.find("note1")["text"] == "See notes"
+    assert deck.lines()[1] == ("Goals", ["Ship it", "Hire"])
 
 
 def test_propose_add_slides_shows_the_new_slides(files, google, bound):
@@ -647,7 +684,7 @@ def test_update_slide_with_its_guard_rewrites_the_slide_marks_and_verifies(files
     deck = google.decks["p1"]
     assert deck.lines() == [("Pitch", ["Q1 plan"]), ("Aims", ["Ship it", "Hire"]),
                             ("Risks", ["Late"])]  # fmt: skip
-    assert [e["id"] for e in deck.slides[1]["elements"]] == ["s2t", "s2b"]  # the rest removed
+    assert len(deck.slides[1]["elements"]) == 9  # everything else stays
     assert deck.slides[1]["elements"][1]["bullets"] is True
     assert deck.props["aedrova_edit"] == KEY
     assert json.loads(batches(google)[0].content)["writeControl"] == {"requiredRevisionId": "rev-1"}
