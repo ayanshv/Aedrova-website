@@ -623,7 +623,8 @@ def test_the_headline_leads_with_ai_providers_and_mixes_in_connections(site):
     assert "instagram" not in names
     # The three icons on first load are providers, and match the start of the cycle.
     shown = re.findall(
-        r'class="tool-slot" aria-hidden="true"><img class="first" src="/static/tools/([a-z]+)\.svg"',
+        r'class="tool-slot" aria-hidden="true">'
+        r'<img class="first" src="/static/tools/([a-z]+)\.svg"',
         page,
     )
     assert shown == names[:3] and set(shown) <= set(AI_PROVIDERS)
