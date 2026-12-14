@@ -5,15 +5,19 @@ set the Bud folder. Other members may read the status and the file list. The bro
 access token only; the refresh token never leaves the server. All routes are 404 while
 ``google_docs_enabled`` is off."""
 
+import base64
+import re
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlparse
 from uuid import UUID
 
 import httpx
 from fastapi import HTTPException, Request
+from fastapi.responses import JSONResponse
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel, Field
 
+from aedrova_site.bud_tools.google import path as file_path
 from aedrova_site.store import Denied
 
 TEMPLATES = Jinja2Templates(directory=Path(__file__).parent / "templates")
@@ -25,6 +29,10 @@ APPS = {
     "application/vnd.google-apps.spreadsheet": "sheets",
 }
 FOLDER_NAME = "Aedrova"
+SLIDES = "https://slides.googleapis.com/v1/presentations"
+MAX_PREVIEW = 2 * 1024 * 1024
+# The bearer token goes only to hosts Google's own API handed back.
+PREVIEW_HOSTS = (".googleusercontent.com", ".google.com")
 # The Picker holds the token while a person browses Drive, so it must outlast that.
 MIN_TOKEN_SECONDS = 600
 PICKER_CSP = (
@@ -222,3 +230,84 @@ def install(app, connections, auth):
             "can_pick": user == row["connected_by"] or connections.is_admin(session, workspace),
             "folder": {"id": saved["folder_id"], "name": saved["name"]} if saved else None,
         }
+
+    def preview_host(url):
+        parts = urlparse(url) if isinstance(url, str) else None
+        host = (parts.hostname or "") if parts else ""
+        if not parts or parts.scheme != "https" or not host.endswith(PREVIEW_HOSTS):
+            raise HTTPException(404)
+
+    def google_json(token, url, **params):
+        response = drive(token, "GET", url, params=params)
+        if response.status_code != 200:
+            raise HTTPException(404)
+        try:
+            data = response.json()
+        except ValueError:
+            raise HTTPException(404) from None
+        return data if isinstance(data, dict) else {}
+
+    def fetch_image(token, url):
+        """The image bytes from a Google-hosted link, held in memory only, or 404."""
+        preview_host(url)
+        try:
+            with httpx.Client(
+                transport=connections.transport, timeout=15, follow_redirects=False, trust_env=False
+            ) as client:
+                with client.stream(
+                    "GET", url, headers={"Authorization": "Bearer " + token}
+                ) as response:
+                    mime = response.headers.get("content-type", "").split(";")[0].strip()
+                    if response.status_code != 200 or not mime.startswith("image/"):
+                        raise HTTPException(404)
+                    data = bytearray()
+                    for chunk in response.iter_bytes():
+                        data += chunk
+                        if len(data) > MAX_PREVIEW:
+                            raise HTTPException(404)
+        except httpx.HTTPError:
+            raise HTTPException(404) from None
+        if not data:
+            raise HTTPException(404)
+        return mime, bytes(data)
+
+    @app.get("/api/buds/google/preview")
+    def preview(request: Request, workspace: UUID, file: str, slide: str | None = None):
+        session = auth(request)
+        enabled()
+        workspace, _ = connections.member(session, str(workspace))
+        row = connection(workspace)
+        if not row:
+            raise HTTPException(404)
+        found = files.usable(workspace, file, row["resource"])
+        app_name = found["app"]
+        if app_name not in ("docs", "slides"):
+            raise HTTPException(404)
+        _, access, _ = connections.access(row, fresh=60)
+        file_id = file_path(file)
+        if app_name == "docs":
+            link = google_json(access, DRIVE + "/" + file_id, fields="thumbnailLink").get(
+                "thumbnailLink"
+            )
+            preview_host(link)
+            link = re.sub(r"=s\d+(-\w+)*$", "", link) + "=s800"
+        else:
+            number = int(slide) if slide and slide.isdecimal() else 0
+            pages = google_json(access, SLIDES + "/" + file_id, fields="slides.objectId").get(
+                "slides"
+            )
+            pages = pages if isinstance(pages, list) else []
+            if not 1 <= number <= len(pages):
+                raise HTTPException(404)
+            page = file_path(str(pages[number - 1].get("objectId", "")))
+            thumb = google_json(
+                access,
+                f"{SLIDES}/{file_id}/pages/{page}/thumbnail",
+                **{"thumbnailProperties.thumbnailSize": "MEDIUM"},
+            )
+            link = thumb.get("contentUrl")
+        mime, data = fetch_image(access, link)
+        return JSONResponse(
+            {"mime": mime, "data": base64.b64encode(data).decode()},
+            headers={"Cache-Control": "no-store"},
+        )
