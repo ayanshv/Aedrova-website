@@ -268,7 +268,8 @@ def _append_requests(items, new):
     return _insert(last.end - 1, new, opening=bool(last.text or last.level), closing=False)
 
 
-def _replace_requests(items, i, j, new):
+def _rewrite(items, i, j, new):
+    """Requests that delete the whole section body and insert ``new`` in its place."""
     heading, end = items[i], items[-1].end
     body_end = items[j].start if j < len(items) else end - 1
     if heading.end > body_end:  # the heading is the document's last paragraph
@@ -279,6 +280,69 @@ def _replace_requests(items, i, j, new):
             {"deleteContentRange": {"range": {"startIndex": heading.end, "endIndex": body_end}}}
         )
     return requests + _insert(heading.end, new, closing=j < len(items))
+
+
+def _cleared(at):
+    """Requests that make the emptied paragraph at ``at`` a plain one."""
+    span = {"startIndex": at, "endIndex": at + 1}
+    return [
+        {
+            "updateParagraphStyle": {
+                "range": span,
+                "paragraphStyle": {"namedStyleType": "NORMAL_TEXT"},
+                "fields": "namedStyleType",
+            }
+        },
+        {"deleteParagraphBullets": {"range": span}},
+    ]
+
+
+def _replace_requests(items, i, j, new):
+    """Requests that make the section body read ``new``, rewriting only the lines the card
+    marks removed or added: unchanged paragraphs keep their links, styles and comments.
+
+    Edits run from the end of the section backwards, so every index read from the fetched
+    doc stays valid. Two newlines are never deleted: the body's last one, and one right before
+    a table, table of contents or section break that stays; that paragraph is emptied and
+    takes the inserted text instead."""
+    lines = [p for p in items[i + 1 : j] if p.level or p.text.strip()]
+    ops = google.diff([p.line() for p in lines], [b.line() for b in new])
+    if not any(op == "equal" for op, *_ in ops):
+        return _rewrite(items, i, j, new)
+    limit = items[-1].end - 1  # the body's last newline
+    starts = {p.start: p for p in items}
+
+    def fixed(at):  # text can't end right before this index without merging into it
+        after = starts.get(at)
+        return at > limit or (after is not None and "paragraph" not in after.raw)
+
+    requests = []
+    for op, a, b, c, d in reversed(ops):
+        if op == "equal":
+            continue
+        added = new[c:d]
+        if a == b:  # only added lines: insert them before line a, or after the last line
+            at = lines[a].start if a < len(lines) else lines[a - 1].end
+            if fixed(at):
+                requests += _insert(at - 1, added, opening=True, closing=False)
+            else:
+                requests += _insert(at, added)
+            continue
+        start, end = lines[a].start, lines[b - 1].end
+        keep = fixed(end)
+        if keep:
+            end -= 1
+        if start < end:
+            requests.append(
+                {"deleteContentRange": {"range": {"startIndex": start, "endIndex": end}}}
+            )
+        if not keep:
+            requests += _insert(start, added)
+        elif added:
+            requests += _insert(start, added, closing=False)
+        else:
+            requests += _cleared(start)
+    return requests
 
 
 def _write(ctx, client, token, file_id, doc, requests):

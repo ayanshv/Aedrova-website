@@ -189,11 +189,16 @@ def card(app, file_id, title, url, meta, kind, **parts):
     }
 
 
+def diff(old, new):
+    """The line diff of a change as (op, a, b, c, d) opcodes: the one the approval card shows
+    and the one a write follows, so a write rewrites only the lines the card marks."""
+    return difflib.SequenceMatcher(None, old, new, autojunk=False).get_opcodes()
+
+
 def marks(old, new):
     """The lines of a change marked same, added or removed, in document order."""
     result = []
-    matcher = difflib.SequenceMatcher(None, old, new, autojunk=False)
-    for op, a, b, c, d in matcher.get_opcodes():
+    for op, a, b, c, d in diff(old, new):
         if op == "equal":
             result += [{"text": line, "mark": "same"} for line in old[a:b]]
             continue
