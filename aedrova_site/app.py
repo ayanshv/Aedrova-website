@@ -420,6 +420,9 @@ def create_app(config=None):
     from aedrova_site.dots import install as install_dots
 
     install_dots(app, config, store, identity, auth)
+    from aedrova_site.google_picker import install as install_google_picker
+
+    install_google_picker(app, app.state.dots.connections, auth)
     from aedrova_site.bud_tasks.api import install as install_bud_tasks
 
     install_bud_tasks(app, config, store, identity, auth)

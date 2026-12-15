@@ -100,7 +100,10 @@ def test_all_private_routes_reject_anonymous_schema_valid_requests(tmp_path):
                 if body_schema:
                     kwargs["json"] = sample(body_schema, components)
                 response = client.request(method, path, **kwargs)
-                assert response.status_code == 403, (
+                # The Google picker page is 404 while its flag is off, before sign-in is
+                # checked; with the flag on a signed-out visitor gets a 401 sign-in page.
+                expected = 404 if path == "/buds/google/picker" else 403
+                assert response.status_code == expected, (
                     method,
                     path,
                     response.status_code,

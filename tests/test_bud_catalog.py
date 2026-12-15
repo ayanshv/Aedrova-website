@@ -17,6 +17,8 @@ def test_every_catalog_provider_has_meta():
     for key, meta in META.items():
         assert isinstance(meta, Meta), key
         assert meta.kind
+        if key == "google":  # the shared connection has no roles of its own
+            continue
         assert meta.roles and set(meta.roles) <= ROLE_KEYS, key
     assert META["github"].roles == {"builder": True, "product": False}
     assert META["notion"].roles == {

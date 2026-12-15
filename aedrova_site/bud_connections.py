@@ -19,12 +19,14 @@ from aedrova_site.bud_providers import (
     descriptor,
     fits,
     is_browser,
+    is_google,
     mcp_setup,
     validate_resource,
 )
 from aedrova_site.bud_roles import role_for
 from aedrova_site.bud_tools import actions
 from aedrova_site.bud_tools.mcp.auth import InvalidClient
+from aedrova_site.google_files import GoogleFiles
 from aedrova_site.store import Denied
 from aedrova_site.workspace_connections import GUEST, WorkspaceConnections
 
@@ -91,6 +93,7 @@ class BudConnections:
         self.workspace = WorkspaceConnections(
             self.store, functions=functions, supabase_mcp=dots.config.supabase_mcp
         )
+        self.google_files = GoogleFiles(self.store)
 
     def close(self):
         self.research.client.close()
@@ -180,6 +183,10 @@ class BudConnections:
         ]
 
     def shows_in_catalog(self, provider):
+        if provider == "google":
+            return False
+        if is_google(provider):
+            return self.dots.config.google_docs_enabled
         if provider == "buffer":
             return self.dots.config.social_publishing_enabled
         return not (self.dots.config.buffer_primary_social and provider in DIRECT_SOCIAL)
@@ -395,8 +402,10 @@ class BudConnections:
             return None
         return json.loads(secret).get("kind")
 
-    def access(self, grant, *, force=False):
-        """Serialize token rotation without ever recreating a disconnected grant."""
+    def access(self, grant, *, force=False, fresh=60):
+        """Serialize token rotation without ever recreating a disconnected grant.
+
+        ``fresh`` is how many seconds an unexpired access token must still have left."""
         if is_browser(grant["provider"]):
             raise Denied("This Bud cannot use the selected tool.")  # nothing to decrypt
         if grant["provider"] == "buffer":
@@ -417,7 +426,7 @@ class BudConnections:
             if force or not self.dots.config.search_bud_key:
                 raise Denied("Aedrova Search is unavailable. Try again later.")
             return grant, self.dots.config.search_bud_key, envelope
-        if not force and envelope["token_expires"] > int(time.time()) + 60:
+        if not force and envelope["token_expires"] > int(time.time()) + fresh:
             return grant, envelope["access"], envelope if grant["provider"] == "vercel" else True
 
         stale = None  # an MCP registration to forget once the row lock is released
@@ -487,6 +496,14 @@ class BudConnections:
         if refreshed is None:
             raise Denied("Needs authorization")
         return grant, refreshed["access"], refreshed if grant["provider"] == "vercel" else True
+
+    def long_lived_access(self, grant, seconds=600):
+        """An access token with at least ``seconds`` left, and how many seconds it really has.
+
+        For a browser that holds the token while a person works; the refresh token stays here."""
+        grant, token, _ = self.access(grant, fresh=seconds)
+        envelope = json.loads(self.store.cipher.decrypt(grant["secret"].encode()).decode())
+        return token, max(0, int(envelope["token_expires"]) - int(time.time()))
 
     def disconnect(self, session, workspace, dot_id, connection_id):
         """Per-Bud entry point kept for older desktops."""

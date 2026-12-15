@@ -83,6 +83,35 @@ CATALOG = {
         "Linear workspace",
         {},
     ),
+    # Google's three apps share one "google" connection, which is never shown in the gallery.
+    "google": (
+        "Google",
+        "Design & knowledge",
+        "One Google sign-in for Docs, Slides and Sheets",
+        "Google account",
+        {},
+    ),
+    "google_docs": (
+        "Google Docs",
+        "Design & knowledge",
+        "Files you pick or Buds create. Nothing else in your Drive.",
+        "Google account",
+        {},
+    ),
+    "google_slides": (
+        "Google Slides",
+        "Design & knowledge",
+        "Files you pick or Buds create. Nothing else in your Drive.",
+        "Google account",
+        {},
+    ),
+    "google_sheets": (
+        "Google Sheets",
+        "Finance",
+        "Files you pick or Buds create. Nothing else in your Drive.",
+        "Google account",
+        {},
+    ),
     # Browser providers have no public API: a Bud opens them in the person's own browser.
     "adobe_cc": (
         "Adobe Creative Cloud",
@@ -236,6 +265,10 @@ META = {
     ),
     "vercel": Meta("native", {"builder": True, "product": False}),
     "linear": Meta("mcp", {"product": True, "builder": True}),
+    "google": Meta("native", {}),
+    "google_docs": Meta("native", {"product": True, "research": True, "marketing": True}),
+    "google_slides": Meta("native", {"product": True, "marketing": True}),
+    "google_sheets": Meta("native", {"finance": True, "product": True, "marketing": True}),
 }
 
 
@@ -268,6 +301,20 @@ META.update(
     }
 )
 assert set(META) == set(CATALOG), "Every catalog provider needs a META entry"
+
+
+# The apps a Bud uses; they all run over the single "google" connection row.
+GOOGLE_APPS = ("google_docs", "google_slides", "google_sheets")
+
+
+def connection_provider(provider):
+    """The provider whose stored connection a tool uses: "google" for each Google app."""
+    return "google" if provider in GOOGLE_APPS else provider
+
+
+def is_google(provider):
+    """True for a Google app or the shared Google connection."""
+    return provider == "google" or provider in GOOGLE_APPS
 
 
 def is_browser(provider):
@@ -453,7 +500,9 @@ def validate_resource(provider, value):
             return str(UUID(value))
         except ValueError:
             raise Denied("Use the page or team UUID, not its URL.") from None
+    provider = connection_provider(provider)
     patterns = {
+        "google": r"[A-Za-z0-9._%+'-]{1,64}@[A-Za-z0-9.-]{1,120}\.[A-Za-z]{2,24}",
         "buffer": r"[A-Za-z0-9_-]{1,120}",
         "github": r"[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}",
         "figma": r"[A-Za-z0-9_-]{5,100}",

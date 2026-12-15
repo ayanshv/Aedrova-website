@@ -183,7 +183,14 @@ def _step(row):
         return None
     step = dict(row)
     step["input"] = json.loads(step["input"]) if step.get("input") else None
+    step["card"] = json.loads(step["card"]) if step.get("card") else None
     return step
+
+
+def _approval_row(row):
+    approval = dict(row)
+    approval["card"] = json.loads(approval["card"]) if approval.get("card") else None
+    return approval
 
 
 class TaskStore:
@@ -220,6 +227,12 @@ class TaskStore:
                 db.execute(text("ALTER TABLE bud_task_steps ADD COLUMN input TEXT"))
             if "call_id" not in steps:
                 db.execute(text("ALTER TABLE bud_task_steps ADD COLUMN call_id TEXT"))
+            if "card" not in steps:  # a file card the desktop shows with the step
+                db.execute(text("ALTER TABLE bud_task_steps ADD COLUMN card TEXT"))
+            approvals = {column["name"] for column in inspect(db).get_columns("bud_approvals")}
+            for name in ("card", "guard"):  # the card shown and the guard the yes runs with
+                if name not in approvals:
+                    db.execute(text(f"ALTER TABLE bud_approvals ADD COLUMN {name} TEXT"))
 
     @property
     def postgres(self):
@@ -555,9 +568,12 @@ class TaskStore:
         )
         return _step(row)
 
-    def finish_step(self, step_id, state, *, external_ref=None, summary="", worker_id=None):
+    def finish_step(
+        self, step_id, state, *, external_ref=None, summary="", worker_id=None, card=None
+    ):
         if state not in ("done", "failed"):
             raise ValueError(f"A step can only finish as done or failed, not {state}.")
+        stored = None if card is None else _json(card)
         with self.store.tx() as db:
             if worker_id is not None:
                 step = self._step(db, step_id)
@@ -567,13 +583,15 @@ class TaskStore:
             changed = db.execute(
                 text(
                     "UPDATE bud_task_steps SET state=:state, external_ref=:ref, "
-                    "summary=:summary, updated=:now WHERE id=:id AND state='started'"
+                    "summary=:summary, card=:card, updated=:now "
+                    "WHERE id=:id AND state='started'"
                 ),
                 {
                     "id": step_id,
                     "state": state,
                     "ref": external_ref,
                     "summary": summary,
+                    "card": stored,
                     "now": self.now(),
                 },
             ).rowcount
@@ -668,24 +686,32 @@ class TaskStore:
         )
         if row is None:
             raise LookupError("That approval no longer exists.")
-        return dict(row)
+        return _approval_row(row)
 
-    def request_approval(self, task_id, step_seq, preview, *, worker_id=None, approval_id=None):
+    def request_approval(
+        self, task_id, step_seq, preview, *, worker_id=None, approval_id=None, card=None, guard=None
+    ):
+        """Ask for a decision. ``preview`` is the text every desktop shows; ``card`` (JSON,
+        credentials refused) is the richer view newer desktops show, and ``guard`` is what the
+        approved call runs with."""
         approval_id = approval_id or str(uuid4())
+        stored = None if card is None else _json(card)
         with self.store.tx() as db:
             task = self._get(db, task_id, lock=True)
             self._fence(task, worker_id)
             self._move(db, task, "awaiting_approval", attempts=0)
             db.execute(
                 text(
-                    "INSERT INTO bud_approvals (id, task, step, preview, state, created) "
-                    "VALUES (:id, :task, :step, :preview, 'pending', :now)"
+                    "INSERT INTO bud_approvals (id, task, step, preview, state, created, card, "
+                    "guard) VALUES (:id, :task, :step, :preview, 'pending', :now, :card, :guard)"
                 ),
                 {
                     "id": approval_id,
                     "task": task_id,
                     "step": step_seq,
                     "preview": preview,
+                    "card": stored,
+                    "guard": guard,
                     "now": self.now(),
                 },
             )
@@ -725,7 +751,7 @@ class TaskStore:
                 .mappings()
                 .first()
             )
-            return dict(row) if row else None
+            return _approval_row(row) if row else None
 
     def cancel(self, task_id, user, *, is_admin=False):
         """Cancel the task and its unfinished delegated parts, with their pending approvals."""

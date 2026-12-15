@@ -25,7 +25,15 @@ from dataclasses import dataclass, field, replace
 
 import httpx
 
-from aedrova_site.bud_providers import CATALOG, META, fits, is_browser, mcp_setup
+from aedrova_site.bud_providers import (
+    CATALOG,
+    META,
+    connection_provider,
+    fits,
+    is_browser,
+    is_google,
+    mcp_setup,
+)
 from aedrova_site.bud_roles import role_for
 from aedrova_site.store import Denied
 
@@ -47,6 +55,16 @@ class Tool:
     # live(connections, row, client, memo) -> schema: the model-facing schema checked against
     # the provider's live definition (hosted MCP); raises Drift or Denied when not usable.
     live: Callable | None = None
+    # risk_for(workspace, input) -> "low" | "consequential": the risk of this one call, decided
+    # on the server (for example from the workspace's file list). Any other answer means ask.
+    risk_for: Callable | None = None
+    # propose(client, token, resource, input) -> (card, guard): what the approval shows and a
+    # guard for run(..., guard=guard), which raises Stale when the item moved on since.
+    propose: Callable | None = None
+
+
+class Stale(Exception):
+    """The item changed after its approval card was made; nothing was written."""
 
 
 class Drift(Exception):
@@ -95,7 +113,10 @@ def scopes(row):
 
 
 def offered(tool, config):
-    """False for a write tool whose provider's write access is switched off."""
+    """False for a write tool whose provider's write access is switched off, and for every
+    Google tool while the Google flag is off. Google writes need only that main flag."""
+    if is_google(tool.provider):
+        return bool(getattr(config, "google_docs_enabled", False))
     flag = WRITE_FLAGS.get(tool.provider)
     return not (tool.effect == "write" and flag and not getattr(config, flag, False))
 
@@ -199,6 +220,8 @@ def _bind(tool, connections, row, context, resources):
         tool,
         verify=_bound(tool.verify, connections, row, context),
         find=_bound(tool.find, connections, row, context),
+        risk_for=_bound(tool.risk_for, connections, row, context),
+        propose=_bound(tool.propose, connections, row, context),
     )
     if len(resources) < 2:
         return replace(tool, run=run)
@@ -223,6 +246,19 @@ def _bind(tool, connections, row, context, resources):
             return find(client, token, resource, key, _without_resource(input))
 
         tool = replace(tool, find=located)
+    risk_for, propose = tool.risk_for, tool.propose
+    if risk_for is not None:
+
+        def judged(workspace, input):
+            return risk_for(workspace, _without_resource(input))
+
+        tool = replace(tool, risk_for=judged)
+    if propose is not None:
+
+        def proposed(client, token, resource, input):
+            return propose(client, token, resource, _without_resource(input))
+
+        tool = replace(tool, propose=proposed)
     return replace(tool, schema=schema, run=chosen)
 
 
@@ -338,7 +374,7 @@ def toolset(connections, dot, user, *, session=None, run_token=None, live=True):
                 }
             )
             continue
-        candidates = [r for r in rows if r["provider"] == tool.provider]
+        candidates = [r for r in rows if r["provider"] == connection_provider(tool.provider)]
         if not candidates:
             result.blocked.append(
                 {

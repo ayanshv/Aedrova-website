@@ -44,8 +44,8 @@ TASK_FIELDS = (
     "created",
     "updated",
 )
-STEP_FIELDS = ("seq", "tool", "state", "summary", "external_ref")
-APPROVAL_FIELDS = ("id", "step", "preview", "state", "created")
+STEP_FIELDS = ("seq", "tool", "state", "summary", "external_ref", "card")
+APPROVAL_FIELDS = ("id", "step", "preview", "state", "created", "card")
 CHILD_FIELDS = ("id", "dot", "title", "state")
 HANDOFF_GONE = "That Bud is no longer in this workspace."
 HANDOFF_UNCHECKED = "Could not check this Bud right now."
@@ -225,7 +225,10 @@ def install(app, config, store, identity, auth):
     @app.get("/api/buds/features")
     def features(request: Request):
         identity.user(auth(request))
-        return {"tasks": bool(config.bud_tasks_enabled)}
+        return {
+            "tasks": bool(config.bud_tasks_enabled),
+            "google_docs": bool(config.google_docs_enabled),
+        }
 
     @app.post("/api/buds/tasks")
     def assign(request: Request, body: TaskBody):

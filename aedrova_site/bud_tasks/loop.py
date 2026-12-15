@@ -47,6 +47,13 @@ Resume design (approval or crash):
 - A consequential call saves ``approvals[call_id] = {id, name, input}`` before the approval is
   requested with that id. After approval the next run executes exactly that stored call,
   without asking the model; after a rejection the model is told the action was declined.
+- Risk is decided per call on the server: a tool's ``risk_for(workspace, input)`` overrides its
+  static ``risk``, and any answer other than "low" or "consequential" means ask. A consequential
+  call to a tool with ``propose`` also saves the ``card`` and ``guard`` it returned on the record
+  and the approval (the text ``preview`` stays for older desktops). After a yes the call runs
+  with ``guard=``; when the tool raises ``Stale`` (the item changed after the card) its step
+  fails with ``CHANGED_STEP``, nothing is written, and a fresh proposal replaces the record
+  under a new approval id. A resumed call whose latest step is that failure follows the record.
 """
 
 import json
@@ -85,9 +92,10 @@ from aedrova_site.bud_tasks.store import (
     TERMINAL,
     TOPIC_LIMIT,
     LeaseLost,
+    _json,
 )
 from aedrova_site.bud_tools.http import Uncertain
-from aedrova_site.bud_tools.registry import Toolset, validate
+from aedrova_site.bud_tools.registry import Stale, Toolset, validate
 from aedrova_site.credential_patterns import credential_rules
 from aedrova_site.store import Denied
 from aedrova_site.store_errors import BudgetExhausted, RunBusy, ShortOfBudget
@@ -108,6 +116,9 @@ UNCONFIRMED = (
 NOT_COMPLETED = "The previous attempt did not complete."
 NOT_CONFIRMED = "Could not be confirmed."
 DECLINED_STEP = "Declined"
+CHANGED_STEP = "It changed after the preview, so nothing was written."
+UNPREPARED = "This change could not be prepared for approval."
+RISKS = ("low", "consequential")
 STILL_UNAVAILABLE = "The AI service was unavailable. Try again later."
 GENERAL_UNREACHABLE = "#general could not be reached, so this update was not posted."
 RETRY_BACKOFF = (60, 300, 900)  # seconds before the 1st, 2nd and 3rd retry
@@ -503,6 +514,11 @@ def _ref(result):
         if result.get(key):
             return str(result[key])
     return None
+
+
+def _changed(step):
+    """True for a step that stopped because its item changed after the approval card."""
+    return step["state"] == "failed" and step["summary"] == CHANGED_STEP
 
 
 def _failed(error):
@@ -1296,9 +1312,25 @@ class _Run:
             return {"responsibilities": "", "style": "ask_consequential"}
         return self.deps.bud_profiles.get(self.task["workspace"], self.task["dot"])
 
-    def _needs_approval(self, tool):
-        """Consequential actions always wait; ask_writes adds every write, whatever its risk."""
-        if tool.risk == "consequential":
+    def _risk(self, tool, clean):
+        """This call's risk: ``risk_for`` when the tool has one, else the tool's own risk.
+
+        Only an exact "low" or "consequential" counts; anything else, including a check that
+        broke, is treated as consequential. A Denied from ``risk_for`` refuses the call."""
+        if tool.risk_for is None:
+            return tool.risk
+        try:
+            risk = tool.risk_for(self.task["workspace"], clean)
+        except Denied:
+            raise
+        except Exception as error:
+            LOG.warning("Bud task %s: risk check failed (%s), asking", self.id, _kind(error))
+            return "consequential"
+        return risk if isinstance(risk, str) and risk in RISKS else "consequential"
+
+    def _needs_approval(self, tool, clean, risk=None):
+        """Consequential calls always wait; ask_writes adds every write, whatever its risk."""
+        if (risk or self._risk(tool, clean)) == "consequential":
             return True
         return tool.effect == "write" and self._asks_writes()
 
@@ -1840,11 +1872,13 @@ class _Run:
                 return "Not done: " + str(error)
             return getattr(self, "_builtin_" + name)(args)
         step = self.tasks.step_for_call(self.id, call_id)
+        approval = self.conversation["approvals"].get(call_id)
+        if step is not None and approval is not None and _changed(step):
+            return self._approved(call_id, approval)  # asked again after the item changed
         if step is not None:
             resource = (step["input"] or {}).get("resource")
             self._note_source(step["tool"], resource, step["state"] == "done")
             return self._step_output(step)
-        approval = self.conversation["approvals"].get(call_id)
         if approval is not None:
             return self._approved(call_id, approval)
         try:
@@ -1852,14 +1886,20 @@ class _Run:
             clean = validate(tool, args)
         except Denied as error:
             return "Not done: " + str(error)
-        if self._needs_approval(tool):
-            self.conversation["approvals"][call_id] = {
-                "id": str(uuid4()),
-                "name": name,
-                "input": clean,
-            }
+        try:
+            risk = self._risk(tool, clean)
+        except Denied as error:
+            return _failed(error)
+        if self._needs_approval(tool, clean, risk):
+            record = {"id": str(uuid4()), "name": name, "input": clean}
+            if risk == "consequential" and tool.propose is not None:
+                proposal, failure = self._propose(tool, row, clean)
+                if failure is not None:
+                    return failure
+                record.update(proposal)
+            self.conversation["approvals"][call_id] = record
             self._save()
-            self._ask(self.conversation["approvals"][call_id], tool)
+            self._ask(record, tool)
         return self._execute(tool, row, clean, call_id)
 
     # ------------------------------------------------------------------ browser
@@ -2064,9 +2104,46 @@ class _Run:
             preview if preview is not None else self._preview(tool, approval["input"]),
             worker_id=self.worker,
             approval_id=approval["id"],
+            card=approval.get("card"),
+            guard=approval.get("guard"),
         )
         self._close()
         raise _Stop("awaiting_approval")
+
+    def _propose(self, tool, row, clean):
+        """Return ({card, guard}, None) for the approval, or (None, text for the model) when
+        the tool refused, for example a change too large to show."""
+        self._authorized()
+        grant, token, _ = self._access(row)
+        try:
+            with self.toolset.client() as client:
+                proposal = tool.propose(client, token, grant["resource"], clean)
+            if not (isinstance(proposal, tuple) and len(proposal) == 2):
+                raise Denied(UNPREPARED)
+            card, guard = proposal
+            if not isinstance(card, dict) or not isinstance(guard, str) or not guard:
+                raise Denied(UNPREPARED)
+            _json(card)  # a card is task data: credentials are refused, never stored
+        except Denied as error:
+            if str(error).startswith("Reconnect "):
+                self._end("blocked", str(error))
+            return None, _failed(error)
+        return {"card": card, "guard": guard}, None
+
+    def _ask_again(self, tool, row, call_id, record) -> str:
+        """The item changed after its card: ask again with a fresh card; nothing was written.
+        When a fresh card cannot be made, the call ends with that failure."""
+        proposal, failure = (None, _failed(Denied(CHANGED_STEP)))
+        if tool.propose is not None and record is not None:
+            proposal, failure = self._propose(tool, row, record["input"])
+        if failure is not None:
+            self.conversation["approvals"].pop(call_id, None)
+            self._save()
+            return failure
+        fresh = {**record, "id": str(uuid4()), **proposal}
+        self.conversation["approvals"][call_id] = fresh
+        self._save()
+        self._ask(fresh, tool)
 
     def _approved(self, call_id, record):
         try:
@@ -2088,7 +2165,7 @@ class _Run:
                 step["id"], "failed", summary=DECLINED_STEP, worker_id=self.worker
             )
             return DECLINED
-        return self._execute(tool, row, record["input"], call_id)
+        return self._execute(tool, row, record["input"], call_id, record=record)
 
     # ------------------------------------------------------------------ tool steps
 
@@ -2098,7 +2175,8 @@ class _Run:
         except Denied as error:
             self._end("blocked", str(error))
 
-    def _execute(self, tool, row, clean, call_id):
+    def _execute(self, tool, row, clean, call_id, *, record=None):
+        """Run one tool step. An approved ``record`` with a guard runs with ``guard=``."""
         self._authorized()
         if self.monitor is not None:  # one source failing never ends a daily update
             try:
@@ -2109,6 +2187,9 @@ class _Run:
         else:
             grant, token, mode = self._access(row)
         extra = {"mode": mode} if getattr(tool.run, "takes_mode", False) else {}
+        guard = (record or {}).get("guard")
+        if guard is not None:
+            extra["guard"] = guard
         try:
             step = self.tasks.start_step(
                 self.id, tool.name, clean, worker_id=self.worker, call_id=call_id
@@ -2119,6 +2200,8 @@ class _Run:
         with self.toolset.client() as client:
             try:
                 result = tool.run(client, token, resource, clean, key, **extra)
+            except Stale:
+                result = Stale
             except Denied as error:
                 result = self._find(tool, client, token, resource, key, clean)
                 if result is None and tool.effect == "write" and isinstance(error, Uncertain):
@@ -2140,7 +2223,13 @@ class _Run:
                     step["id"], "failed", summary=NOT_CONFIRMED, worker_id=self.worker
                 )
                 raise
-            verified = self._verify(tool, client, token, resource, result)
+            if result is not Stale:
+                verified = self._verify(tool, client, token, resource, result)
+        if result is Stale:
+            self.tasks.finish_step(
+                step["id"], "failed", summary=CHANGED_STEP, worker_id=self.worker
+            )
+            return self._ask_again(tool, row, call_id, record)
         if self._settle(tool, step, result, verified):
             self._note_source(tool.name, row["resource"], True)
             return "Done and confirmed. Result:\n" + UNTRUSTED + _payload(result)
@@ -2170,13 +2259,18 @@ class _Run:
             )
             return False
         ref = _ref(result)
-        self.tasks.finish_step(
-            step["id"],
-            "done",
-            external_ref=ref,
-            summary=tool.title + (": " + ref if ref else ""),
-            worker_id=self.worker,
-        )
+        card = result.get("card") if isinstance(result, dict) else None
+        done = {
+            "external_ref": ref,
+            "summary": tool.title + (": " + ref if ref else ""),
+            "worker_id": self.worker,
+        }
+        try:
+            self.tasks.finish_step(
+                step["id"], "done", card=card if isinstance(card, dict) else None, **done
+            )
+        except Denied:  # a card with a credential is not stored; the step still finishes
+            self.tasks.finish_step(step["id"], "done", **done)
         if tool.effect == "write":
             self._record(
                 "action",
@@ -2205,12 +2299,16 @@ class _Run:
             grant, token, _ = self._access(row)
             with self.toolset.client() as client:
                 key = step["idempotency_key"]
-                found = self._find(tool, client, token, grant["resource"], key, step["input"])
-                if found is not None:
+                try:
+                    found = tool.find(client, token, grant["resource"], key, step["input"])
+                except Denied:  # the look failed or could not tell: never invite a retry
+                    found, summary = Denied, NOT_CONFIRMED
+                if found is not None and found is not Denied:
                     verified = self._verify(tool, client, token, grant["resource"], found)
                     self._settle(tool, step, found, verified)
                     return
-                summary = NOT_COMPLETED  # looked for by its key and not there
+                if found is None:
+                    summary = NOT_COMPLETED  # looked for by its key and proved not there
         self.tasks.finish_step(step["id"], "failed", summary=summary, worker_id=self.worker)
 
     def _step_output(self, step):
