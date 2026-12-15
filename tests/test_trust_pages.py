@@ -149,19 +149,20 @@ def test_privacy_and_subprocessors_name_google_docs_slides_and_sheets(client):
         assert "Updated December 14, 2026" in text, path
 
 
-def test_google_tool_icons_are_plain_placeholders_until_the_owner_approves_official_ones():
+def test_google_tool_icons_are_svgs_embedding_a_png():
     from pathlib import Path
 
     tools = Path(__file__).resolve().parents[1] / "aedrova_site" / "static" / "tools"
-    for name in ("google-docs", "google-slides", "google-sheets"):
+    for name in ("google-docs", "google-slides", "google-sheets", "googledrive"):
         svg = (tools / (name + ".svg")).read_text()
-        assert svg.lstrip().startswith("<svg") and "<rect" in svg
-    assert "Google's brand terms" in (tools / "LICENSE.md").read_text()
+        assert svg.lstrip().startswith("<svg"), name
+        assert "<image" in svg and "data:image/png;base64," in svg, name
 
 
-@pytest.mark.xfail(reason="Official Google icons pending owner approval", strict=True)
-def test_google_tool_icons_are_the_official_ones():
+def test_google_drive_attribution_is_in_the_license_and_the_trust_page():
     from pathlib import Path
 
-    tools = Path(__file__).resolve().parents[1] / "aedrova_site" / "static" / "tools"
-    assert "official Google icon" in (tools / "google-docs.svg").read_text()
+    root = Path(__file__).resolve().parents[1]
+    sentence = "Google Drive is a trademark of Google Inc. Use of this trademark is subject to Google Permissions."
+    assert sentence in (root / "aedrova_site" / "static" / "tools" / "LICENSE.md").read_text()
+    assert sentence in (root / "aedrova_site" / "templates" / "trust.html").read_text()

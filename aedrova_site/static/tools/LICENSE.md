@@ -2,4 +2,6 @@ Tool marks from Simple Icons 14.15.0 (CC0), https://github.com/simple-icons/simp
 
 AI provider marks adapted from @lobehub/icons-static-svg 1.107.0 (MIT). See ../models/LICENSE.
 
-The Google Docs, Slides and Sheets files are Aedrova's own plain placeholders until the official icons are approved. The official marks belong to Google and follow Google's brand terms (https://about.google/brand-resource-center/). They identify integrations, not endorsements.
+The Google Docs, Sheets and Slides icons are the versions supplied by the owner. The Drive logo is Google's official logo, used under the Google Drive API branding guidelines. The official marks belong to Google and follow Google's brand terms (https://about.google/brand-resource-center/). They identify integrations, not endorsements.
+
+Google Drive is a trademark of Google Inc. Use of this trademark is subject to Google Permissions.
