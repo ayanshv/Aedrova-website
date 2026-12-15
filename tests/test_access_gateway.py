@@ -208,7 +208,7 @@ def test_waitlist_ai_pilot_only_funds_and_runs_in_the_configured_workspace(tmp_p
         assert start(client, sibling, "pilot-denied-attempt").status_code == 403
         assert client.post(f"/api/free/{pilot}", headers=headers).status_code == 200
         root_pilot = identity.billing_context
-        identity.billing_context = lambda *_args: {"billing_workspace": sibling}
+        identity.billing_context = lambda *_args, **_kwargs: {"billing_workspace": sibling}
         assert start(client, pilot, "pilot-inherited-attempt").status_code == 403
         identity.billing_context = root_pilot
         run = start(client, pilot, "pilot-allowed-attempt")

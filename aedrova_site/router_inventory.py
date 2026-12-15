@@ -1,5 +1,6 @@
 """Read public metadata only. Never grant new inference permissions."""
 
+import threading
 import time
 from decimal import Decimal, DecimalException
 from threading import Lock
@@ -50,10 +51,21 @@ def sync(rows, data):
 
 
 def refresh(rows):
-    """Refresh on the first catalog check after one hour, once per worker."""
-    global _due
+    """Refresh on the first catalog check after one hour, once per worker.
+
+    The fetch runs on its own thread: the request that notices the catalog is due goes on
+    with the current one instead of waiting up to four seconds for openrouter.ai.
+    """
     if time.monotonic() < _due or not _lock.acquire(blocking=False):
         return
+    thread = threading.Thread(target=_refresh, args=(rows,), name="router-catalog", daemon=True)
+    thread.start()
+    return thread
+
+
+def _refresh(rows):
+    """Called with _lock held; releases it."""
+    global _due
     try:
         if time.monotonic() < _due:
             return

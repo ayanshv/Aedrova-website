@@ -127,6 +127,49 @@ def profiles(config, store, workspace):
     return result
 
 
+# Auto's effort for a reply, by what the desktop says the reply needs. Reasoning comes before
+# the first visible word, so a greeting or a quick explanation answered at High effort makes
+# the person wait for thinking the answer never needed. Builds keep build_effort below.
+REPLY_EFFORT = {"general": "low", "context": "medium", "research": "medium"}
+
+
+def nearest_effort(efforts, target):
+    """The strongest approved effort at or below `target`, else the lightest approved one."""
+    allowed = [e for e in EFFORTS if e in efforts]
+    if not allowed:
+        return None
+    below = [e for e in allowed if EFFORTS.index(e) <= EFFORTS.index(target)]
+    return below[-1] if below else allowed[0]
+
+
+def run_effort(model, run, requested=None):
+    """The reasoning effort for one model request on a run.
+
+    A person's own pick for the run always applies. Otherwise builds use the model's build
+    effort and replies use REPLY_EFFORT for their kind. A request may ask for less than that
+    (the desktop's step checklist and Bud tool choice do), never for more: lowering effort
+    only lowers cost, so it needs no new approval.
+    """
+    efforts = list(model.get("reasoning_efforts") or ())
+    if not efforts:
+        return None
+    chosen = run.get("effort")
+    if not chosen:
+        kind = run.get("task_kind") or "general"
+        if run.get("workflow") == "build" or kind not in REPLY_EFFORT:
+            chosen = model.get("build_reasoning_effort") or build_effort(efforts)
+        else:
+            chosen = nearest_effort(efforts, REPLY_EFFORT[kind])
+    if (
+        isinstance(requested, str)
+        and requested in efforts
+        and chosen in EFFORTS
+        and EFFORTS.index(requested) < EFFORTS.index(chosen)
+    ):
+        return requested
+    return chosen
+
+
 def build_effort(efforts):
     """Auto builds use the strongest approved effort up to High; Extra high stays manual."""
     ceiling = EFFORTS.index(AUTO_BUILD_CEILING)

@@ -227,7 +227,7 @@ def test_refresh_retires_missing_models_and_never_auto_approves_new_ids(monkeypa
     )
     monkeypatch.setattr(router_inventory, "_due", 0)
     monkeypatch.setattr(router_inventory.httpx, "get", lambda *a, **kw: response)
-    router_inventory.refresh(rows)
+    router_inventory.refresh(rows).join()  # the fetch runs off the request's thread
     assert rows[SOL]["input_rate"] == 3000000
     assert not rows[ASTRA]["available"]
     assert "openai/unreviewed" not in rows
@@ -337,3 +337,78 @@ def test_auto_builds_never_default_to_extra_high(app):
     assert models[ASTRA]["build_reasoning_effort"] == "medium"
     assert models[router.HAIKU]["build_reasoning_effort"] == "xhigh"
     assert "build_reasoning_effort" not in models[GOOGLE]
+
+
+def test_auto_reply_effort_follows_the_kind_of_reply():
+    model = {
+        "reasoning_efforts": ["low", "medium", "high", "xhigh"],
+        "build_reasoning_effort": "high",
+    }
+    effort = router.run_effort
+    # Reasoning comes before the first word: a plain reply should not think at High.
+    assert effort(model, {"task_kind": "general"}) == "low"
+    assert effort(model, {}) == "low"
+    assert effort(model, {"task_kind": "context"}) == "medium"
+    assert effort(model, {"task_kind": "research"}) == "medium"
+    # Builds and other agent work keep the build effort.
+    assert effort(model, {"workflow": "build", "task_kind": "general"}) == "high"
+    assert effort(model, {"task_kind": "engineering"}) == "high"
+    # A person's own pick always applies.
+    assert effort(model, {"task_kind": "general", "effort": "xhigh"}) == "xhigh"
+    # A request may ask for less (the step checklist, choosing Bud tools), never for more.
+    assert effort(model, {"workflow": "build"}, "low") == "low"
+    assert effort(model, {"task_kind": "general"}, "xhigh") == "low"
+    assert effort(model, {"task_kind": "context", "effort": "high"}, "low") == "low"
+    assert effort(model, {"task_kind": "context"}, "max") == "medium"
+    assert effort(model, {"task_kind": "context"}, {"effort": "low"}) == "medium"
+
+
+def test_auto_reply_effort_uses_only_approved_levels():
+    assert router.run_effort({"reasoning_efforts": ["high", "xhigh"]}, {}) == "high"
+    assert (
+        router.run_effort({"reasoning_efforts": ["low", "high"]}, {"task_kind": "context"}) == "low"
+    )
+    assert router.run_effort({"reasoning_efforts": []}, {}) is None
+    assert router.run_effort({}, {"workflow": "build"}) is None
+
+
+def test_context_replies_use_the_balanced_tier(app):
+    context = run(app, model="auto", task_kind="context")
+    app.post(f"/api/runs/{context['id']}/close", headers=CSRF)
+    research = run(app, model="auto", task_kind="research", request_id="research-request-0001")
+    assert context["model_capabilities"]["task_kind"] == "context"
+    assert not context["model_capabilities"]["quality_reply"]
+    assert research["model_capabilities"]["quality_reply"]
+
+
+def test_auto_reply_and_checklist_effort_reach_the_provider(app, monkeypatch):
+    result = {"status": "completed", "usage": {"input_tokens": 1, "output_tokens": 1, "cost": 0}}
+    event = {"type": "response.completed", "response": result}
+    calls = upstream(monkeypatch, ("data: " + json.dumps(event) + "\n\n").encode())
+
+    def sent(access, **extra):
+        headers = {"Authorization": "Bearer " + access["token"]}
+        body = {"input": "hello " + str(len(calls)), "stream": True, **extra}
+        assert "response.completed" in app.post(PATH, headers=headers, json=body).text
+        return json.loads(calls[-1][1]["content"]).get("reasoning")
+
+    reply = run(app, model="auto")
+    # The Balanced route here approves medium and high; a plain reply takes the lightest.
+    assert sent(reply) == {"effort": "medium"}
+    assert sent(reply, reasoning={"effort": "high"}) == {"effort": "medium"}
+    app.post(f"/api/runs/{reply['id']}/close", headers=CSRF)
+    build = run(app, model="auto", workflow="build", request_id="build-request-000001")
+    assert sent(build) == {"effort": "high"}
+    # Only approved levels exist: this route approves High alone, so nothing goes lower.
+    assert sent(build, reasoning={"effort": "medium"}) == {"effort": "high"}
+    app.post(f"/api/runs/{build['id']}/close", headers=CSRF)
+    picked = run(
+        app,
+        model="or-" + SOL.replace("/", "."),
+        workflow="build",
+        effort="high",
+        request_id="picked-request-00001",
+    )
+    assert sent(picked) == {"effort": "high"}
+    # The step checklist asks for less on the build's own run, and gets it.
+    assert sent(picked, reasoning={"effort": "medium"}) == {"effort": "medium"}
