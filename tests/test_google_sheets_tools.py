@@ -910,7 +910,8 @@ def test_a_refused_write_then_a_human_edit_is_never_reported_done(files, google,
     human_edit(google, name)
 
     with google.client() as client:
-        assert tool.find(client, TOKEN, ME, KEY, input) is None
+        with pytest.raises(Uncertain):  # resuming cannot prove it was not made
+            tool.find(client, TOKEN, ME, KEY, input)
         assert tool.verify(client, TOKEN, ME, {"file_id": "s1", "key": KEY}) is False
     assert google.writes == []
 
@@ -927,7 +928,8 @@ def test_an_unclear_write_with_our_change_absent_is_not_counted(files, google, b
     human_edit(google, name)  # the target moved, but not because of us
 
     with google.client() as client:
-        assert tool.find(client, TOKEN, ME, KEY, input) is None
+        with pytest.raises(Uncertain):  # resuming cannot prove it was not made
+            tool.find(client, TOKEN, ME, KEY, input)
         assert tool.verify(client, TOKEN, ME, {"file_id": "s1", "key": KEY}) is False
     assert google.writes == []
 
@@ -1005,4 +1007,59 @@ def test_a_finished_write_is_reported_done_after_its_sheet_is_renamed(files, goo
         found = tool.find(client, TOKEN, ME, KEY, input)
     assert found["card"]["meta"] == meta and found["card"]["kind"] == "edited"
     assert run(tool, google, input)["card"]["meta"] == meta
+    assert len(google.writes) == 1
+
+
+RESUMED = EDITS
+
+
+def unclear_write(google, tool, input):
+    """A write whose answer never came, and that Google did not make: the pending marker
+    stays on the unchanged file."""
+    google.status["s1:batchUpdate"] = 500
+    with pytest.raises(Uncertain):
+        run(tool, google, input)
+    del google.status["s1:batchUpdate"]
+    assert google.books["s1"].props["aedrova_edit"].startswith("pending:")
+
+
+@pytest.mark.parametrize("name,input", RESUMED)
+def test_resume_with_this_keys_pending_marker_on_an_unchanged_file_is_not_made(
+    files, google, bound, name, input
+):
+    listed(files, google, origin="created")
+    tool = bound(name)
+    unclear_write(google, tool, input)
+
+    with google.client() as client:
+        assert tool.find(client, TOKEN, ME, KEY, input) is None
+
+
+@pytest.mark.parametrize("name,input", RESUMED)
+def test_resume_after_another_key_replaced_the_marker_is_unproved(
+    files, google, bound, name, input
+):
+    listed(files, google, origin="created")
+    tool = bound(name)
+    unclear_write(google, tool, input)
+    google.books["s1"].props["aedrova_edit"] = "task-9:1"  # another write since
+
+    with google.client() as client, pytest.raises(Uncertain):
+        tool.find(client, TOKEN, ME, KEY, input)
+    assert google.writes == []
+
+
+@pytest.mark.parametrize("name,input", RESUMED)
+def test_resume_when_marking_a_landed_write_is_unclear_is_unproved(
+    files, google, bound, name, input
+):
+    listed(files, google, origin="created")
+    tool = bound(name)
+    google.lose_answer = True
+    with pytest.raises(Uncertain):
+        run(tool, google, input)
+    google.drop_done = KEY  # the done-marker PATCH answers 500
+
+    with google.client() as client, pytest.raises(Uncertain):
+        tool.find(client, TOKEN, ME, KEY, input)
     assert len(google.writes) == 1

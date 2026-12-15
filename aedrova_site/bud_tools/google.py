@@ -355,24 +355,36 @@ def batch(ctx, client, token, url, file_id, revision, requests):
             call(client, token, "POST", url, body)
 
 
-def settled(ctx, client, token, file_id, key, fetch, landed):
+UNPROVED = "Aedrova could not tell whether this change was made. Check the file in Google."
+
+
+def settled(ctx, client, token, file_id, key, fetch, landed, *, resume=False):
     """The file's content (from ``fetch``) when this key's write still has to be made, or None
     when it is done.
 
     This key's pending marker on a file whose revision moved on means the write may have
     landed before the worker stopped, or someone else edited. It counts as landed (marked
     done, never written again) only when ``landed(content)`` sees the change; otherwise it
-    was not made."""
+    was not made.
+
+    ``resume`` is for settling a step a stopped run left open, where "not made" must be
+    proved, not assumed: only this key's pending marker on an unchanged revision proves the
+    write never happened. No marker (another write may have replaced it), or a moved
+    revision without the change, raises ``Uncertain``."""
     with ctx.watching(file_id):
         state = edit_state(client, token, file_id, key)
     if state == "done":
         return None
+    if resume and state is None:
+        raise Uncertain(UNPROVED)
     content = fetch()
     moved = state is not None and state != pending(key, content["revisionId"])
     if moved and landed(content):
         with ctx.watching(file_id):
             mark(client, token, file_id, key)
         return None
+    if resume and moved:
+        raise Uncertain(UNPROVED)
     return content
 
 

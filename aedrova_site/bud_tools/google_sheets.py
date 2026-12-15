@@ -450,7 +450,7 @@ def _propose(edit):
     return propose
 
 
-def _settled(ctx, client, token, key, input, edit, *, stale):
+def _settled(ctx, client, token, key, input, edit, *, stale, resume=False):
     """(the plan, None) when this key's write still has to be made, else (None, the result)."""
     file_id = input["file_id"]
 
@@ -465,7 +465,7 @@ def _settled(ctx, client, token, key, input, edit, *, stale):
         return {"plan": plan, "book": plan.book, "revisionId": plan.guard}
 
     state = google.settled(ctx, client, token, file_id, key, fetch,
-                           lambda found: _wrote(found["book"], key))  # fmt: skip
+                           lambda found: _wrote(found["book"], key), resume=resume)  # fmt: skip
     if state is not None and state["plan"] is None:
         raise Stale() if stale else Denied(NO_SHEET)
     if state is not None:
@@ -510,7 +510,7 @@ def _find(edit):
     def find(ctx, client, token, resource, key, input=None):
         """The finished result when this key's write landed (marking it done), else None."""
         ctx.file((input or {}).get("file_id"), "sheets")
-        return _settled(ctx, client, token, key, input, edit, stale=False)[1]
+        return _settled(ctx, client, token, key, input, edit, stale=False, resume=True)[1]
 
     return find
 

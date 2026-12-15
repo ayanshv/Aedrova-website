@@ -2299,12 +2299,16 @@ class _Run:
             grant, token, _ = self._access(row)
             with self.toolset.client() as client:
                 key = step["idempotency_key"]
-                found = self._find(tool, client, token, grant["resource"], key, step["input"])
-                if found is not None:
+                try:
+                    found = tool.find(client, token, grant["resource"], key, step["input"])
+                except Denied:  # the look failed or could not tell: never invite a retry
+                    found, summary = Denied, NOT_CONFIRMED
+                if found is not None and found is not Denied:
                     verified = self._verify(tool, client, token, grant["resource"], found)
                     self._settle(tool, step, found, verified)
                     return
-                summary = NOT_COMPLETED  # looked for by its key and not there
+                if found is None:
+                    summary = NOT_COMPLETED  # looked for by its key and proved not there
         self.tasks.finish_step(step["id"], "failed", summary=summary, worker_id=self.worker)
 
     def _step_output(self, step):

@@ -3,6 +3,7 @@
 import pytest
 from test_bud_loop import (
     WORKER,
+    Crash,
     ScriptedModel,
     assess,
     call,
@@ -11,9 +12,10 @@ from test_bud_loop import (
     tool_outputs,
 )
 
-from aedrova_site.bud_tasks.loop import run_task
+from aedrova_site.bud_tasks.loop import NOT_COMPLETED, NOT_CONFIRMED, run_task
 from aedrova_site.bud_tasks.profile_store import ProfileStore
 from aedrova_site.bud_tools import registry
+from aedrova_site.bud_tools.http import Uncertain
 from aedrova_site.bud_tools.registry import Stale, Tool
 from aedrova_site.store import Denied
 
@@ -278,3 +280,46 @@ def test_store_refuses_credential_cards(env):  # noqa: F811
     with pytest.raises(Denied):
         env.tasks.finish_step(step["id"], "done", card={"x": SECRET}, worker_id=WORKER)
     assert env.tasks.steps(task["id"])[0]["state"] == "started"
+
+
+def crashed_edit(env, docs, find):  # noqa: F811
+    """A created-file edit whose run stopped before its step was settled, then resumed with
+    ``find`` answering for the open step."""
+    model = ScriptedModel(assess(), edit("doc-created"), finish("Checked the edit."))
+    task = env.task()
+    real_finish, crashes = env.tasks.finish_step, []
+
+    def crash_once(*args, **kwargs):
+        if not crashes:
+            crashes.append(1)
+            raise Crash()
+        return real_finish(*args, **kwargs)
+
+    env.tasks.finish_step = crash_once
+    with pytest.raises(Crash):
+        run_task(task, env.deps(model), WORKER)
+    docs.find = find
+    env.toolset.available[-1] = (registry.register(docs_tool(docs)), ROW)
+    assert run_task(env.tasks.get(task["id"]), env.deps(model), WORKER) == "completed"
+    [step] = env.tasks.steps(task["id"])
+    return step, tool_outputs(model.calls[2])[0]["output"]
+
+
+def _raises(error):
+    def find(client, token, resource, key, input=None):
+        raise error
+
+    return find
+
+
+@pytest.mark.parametrize("error", [Uncertain("unclear"), Denied("Google is unavailable.")])
+def test_resume_whose_find_cannot_tell_is_never_reported_not_made(env, docs, error):  # noqa: F811
+    step, output = crashed_edit(env, docs, _raises(error))
+    assert step["state"] == "failed" and step["summary"] == NOT_CONFIRMED
+    assert "did not complete" not in output
+
+
+def test_resume_whose_find_proves_nothing_was_made_says_it_did_not_complete(env, docs):  # noqa: F811
+    step, output = crashed_edit(env, docs, lambda *a, **k: None)
+    assert step["state"] == "failed" and step["summary"] == NOT_COMPLETED
+    assert "did not complete" in output

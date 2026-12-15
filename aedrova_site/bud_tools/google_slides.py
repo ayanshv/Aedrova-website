@@ -396,13 +396,14 @@ def _propose(edit):
     return propose
 
 
-def _settled(ctx, client, token, row, key, input, edit):
+def _settled(ctx, client, token, row, key, input, edit, *, resume=False):
     """The deck when this key's write still has to be made, else the finished result."""
     file_id = row["file_id"]
     deck = google.settled(
         ctx, client, token, file_id, key,
         lambda: _get(ctx, client, token, file_id),
         lambda found: EDITS[edit][1](found, input, key),
+        resume=resume,
     )  # fmt: skip
     if deck is not None:
         return deck, None
@@ -445,7 +446,7 @@ def _find(edit):
     def find(ctx, client, token, resource, key, input=None):
         """The finished result when this key's write landed (marking it done), else None."""
         row = ctx.file((input or {}).get("file_id"), "slides")
-        return _settled(ctx, client, token, row, key, input, edit)[1]
+        return _settled(ctx, client, token, row, key, input, edit, resume=True)[1]
 
     return find
 

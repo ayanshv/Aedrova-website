@@ -379,13 +379,14 @@ def _landed(doc, input, section):
     return bool(new) and _lines(items)[-len(new) :] == new
 
 
-def _settled(ctx, client, token, row, key, input, section):
+def _settled(ctx, client, token, row, key, input, section, *, resume=False):
     """The doc when this key's write still has to be made, else the finished result."""
     file_id = row["file_id"]
     doc = google.settled(
         ctx, client, token, file_id, key,
         lambda: _get(ctx, client, token, file_id),
         lambda found: _landed(found, input, section),
+        resume=resume,
     )  # fmt: skip
     if doc is None:
         return None, _result(file_id, row["title"], key, _card(file_id, row["title"], "edited"))
@@ -423,7 +424,7 @@ def _find(section):
     def find(ctx, client, token, resource, key, input=None):
         """The finished result when this key's write landed (marking it done), else None."""
         row = ctx.file((input or {}).get("file_id"), "docs")
-        return _settled(ctx, client, token, row, key, input, section)[1]
+        return _settled(ctx, client, token, row, key, input, section, resume=True)[1]
 
     return find
 
