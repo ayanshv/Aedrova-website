@@ -113,4 +113,45 @@ def test_subprocessors_lists_the_services_the_deployed_backend_calls(client):
     for vendor in ("xAI", "DeepSeek", "Qwen", "Z.ai", "Moonshot AI", "Mistral", "MiniMax"):
         assert vendor in text, vendor
     assert "zero data retention" in text
-    assert "Updated December 13, 2026" in text
+    assert "Updated December 14, 2026" in text
+
+
+GOOGLE_FILES = (
+    "Buds can read, create and edit Google Docs, Slides and Sheets for a workspace that connects Google."
+)
+GOOGLE_ACCESS = (
+    "Aedrova can open only the files a person picks with Google Picker and the files a Bud creates "
+    "in a Bud folder you choose."
+)
+GOOGLE_STORED = (
+    "Aedrova stores the file list (file ID, title, app, who added it and the Google account) and "
+    "approval cards that hold only the changed section. It does not store copies of documents or preview images."
+)
+
+
+def test_privacy_and_subprocessors_name_google_docs_slides_and_sheets(client):
+    for path in ("/privacy", "/subprocessors"):
+        text = client.get(path).text.replace("&#39;", "'")
+        assert GOOGLE_FILES in text, path
+        assert GOOGLE_ACCESS in text, path
+        assert GOOGLE_STORED in text, path
+        assert "Edits to files you picked ask first." in text, path
+        assert "Updated December 14, 2026" in text, path
+
+
+def test_google_tool_icons_are_plain_placeholders_until_the_owner_approves_official_ones():
+    from pathlib import Path
+
+    tools = Path(__file__).resolve().parents[1] / "aedrova_site" / "static" / "tools"
+    for name in ("google-docs", "google-slides", "google-sheets"):
+        svg = (tools / (name + ".svg")).read_text()
+        assert svg.lstrip().startswith("<svg") and "<rect" in svg
+    assert "Google's brand terms" in (tools / "LICENSE.md").read_text()
+
+
+@pytest.mark.xfail(reason="Official Google icons pending owner approval", strict=True)
+def test_google_tool_icons_are_the_official_ones():
+    from pathlib import Path
+
+    tools = Path(__file__).resolve().parents[1] / "aedrova_site" / "static" / "tools"
+    assert "official Google icon" in (tools / "google-docs.svg").read_text()
