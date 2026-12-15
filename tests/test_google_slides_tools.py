@@ -34,10 +34,12 @@ LAYOUTS = {"TITLE": ("CENTERED_TITLE", "SUBTITLE"), "TITLE_AND_BODY": ("TITLE", 
 
 def shape(object_id, text="", placeholder=None, bullets=False, links=()):
     """A shape; ``links`` names lines of its text that carry a link (or other text style)."""
-    spans = []
-    for line in links:
-        at = google_slides.google.u16(text[: text.index(line)])
-        spans.append([at, at + google_slides.google.u16(line)])
+    spans, lines, at, k = [], text.split("\n"), 0, 0
+    for line in links:  # each link on the next line reading it, so repeated lines work
+        while lines[k] != line:
+            at, k = at + u16(lines[k]) + 1, k + 1
+        spans.append([at, at + u16(line)])
+        at, k = at + u16(line) + 1, k + 1
     return {"id": object_id, "kind": "shape", "placeholder": placeholder, "text": text,
             "bullets": bullets, "x": 0, "links": spans}  # fmt: skip
 
@@ -788,6 +790,43 @@ def test_update_rewrites_only_the_changed_bullets(files, google, bound, bullets,
     el, _ = body_update(files, google, bound, ["First", "Middle", "Last"], bullets,
                         links=["First", "Middle", "Last"])  # fmt: skip
     assert linked(el) == links
+
+
+@pytest.mark.parametrize(
+    ("body", "bullets", "title"),
+    [
+        (["p", "x", "p", "q"], ["p", "q", "x"], "Goals"),  # duplicates, title unchanged
+        (["p", "x", "p", "q"], ["p", "q", "x"], "Aims"),
+        (["a", "b", "c"], ["c", "a", "b"], "Goals"),  # reordered
+        (["a", "b", "c"], ["b", "c", "a"], "Goals"),
+        (["p", "p", "x", "p"], ["x", "p", "p", "p"], "Goals"),
+    ],
+)
+def test_the_bullets_kept_are_exactly_the_cards_unchanged_lines(
+    files, google, bound, body, bullets, title
+):
+    deck = pitch()
+    deck.slides[1]["elements"][1] = shape("s2b", "\n".join(body), "BODY", bullets=True,
+                                          links=body)  # fmt: skip
+    listed(files, google, deck=deck)
+    tool = bound("google_slides.update_slide")
+    input = {**UPDATE, "title": title, "bullets": bullets}
+    made, guard = propose(tool, google, input)
+    same = [m["text"] for m in made["slide"]["bullets"] if m["mark"] == "same"]
+    run(tool, google, input, guard=guard)
+    assert deck.lines()[1] == (title, bullets)
+    assert same and linked(deck.find("s2b")) == same
+
+
+def test_update_appends_before_trailing_blank_lines(files, google, bound):
+    deck = pitch()
+    deck.slides[1]["elements"][1] = shape("s2b", "First\nLast\n\n", "BODY", bullets=True,
+                                          links=["First", "Last"])  # fmt: skip
+    listed(files, google, deck=deck)
+    run(bound("google_slides.update_slide"), google,
+        {**UPDATE, "bullets": ["First", "Last", "More"]})  # fmt: skip
+    el = deck.find("s2b")
+    assert el["text"] == "First\nLast\nMore\n\n" and linked(el) == ["First", "Last"]
 
 
 def test_update_with_every_bullet_changed_rewrites_the_body(files, google, bound):

@@ -24,6 +24,7 @@ MAX_MARKDOWN = 50000
 BULLETS = "BULLET_DISC_CIRCLE_SQUARE"
 NO_SECTION = "That section isn't in the document. Read the outline and use a heading from it."
 EMPTY = "Add some text to write."
+TABLES = "Bud can't make that change between these tables. Make it in Google Docs."
 FILE_ID = {"type": "string", "maxLength": 200, "description": "Google Docs file id"}
 MARKDOWN = {
     "type": "string",
@@ -310,11 +311,22 @@ def _replace_requests(items, i, j, new):
     if not any(op == "equal" for op, *_ in ops):
         return _rewrite(items, i, j, new)
     limit = items[-1].end - 1  # the body's last newline
-    starts = {p.start: p for p in items}
+    starts, ends = {p.start: p for p in items}, {p.end: p for p in items}
 
     def fixed(at):  # text can't end right before this index without merging into it
         after = starts.get(at)
         return at > limit or (after is not None and "paragraph" not in after.raw)
+
+    def place(at, added, before_fixed):
+        """Insert ``added`` at ``at``; before a table or the body's end, into the end of the
+        paragraph before it, which must be a paragraph and not a table."""
+        if not before_fixed:
+            return _insert(at, added)
+        if not added:
+            return []
+        if "paragraph" not in ends[at].raw:
+            raise Denied(TABLES)
+        return _insert(at - 1, added, opening=True, closing=False)
 
     requests = []
     for op, a, b, c, d in reversed(ops):
@@ -323,25 +335,27 @@ def _replace_requests(items, i, j, new):
         added = new[c:d]
         if a == b:  # only added lines: insert them before line a, or after the last line
             at = lines[a].start if a < len(lines) else lines[a - 1].end
-            if fixed(at):
-                requests += _insert(at - 1, added, opening=True, closing=False)
-            else:
-                requests += _insert(at, added)
+            requests += place(at, added, fixed(at))
             continue
         start, end = lines[a].start, lines[b - 1].end
-        keep = fixed(end)
-        if keep:
-            end -= 1
-        if start < end:
+        if not fixed(end):
             requests.append(
                 {"deleteContentRange": {"range": {"startIndex": start, "endIndex": end}}}
             )
-        if not keep:
             requests += _insert(start, added)
-        elif added:
-            requests += _insert(start, added, closing=False)
-        else:
-            requests += _cleared(start)
+        elif "paragraph" in lines[b - 1].raw:  # keep its newline: empty it, then fill it
+            if start < end - 1:
+                requests.append(
+                    {"deleteContentRange": {"range": {"startIndex": start, "endIndex": end - 1}}}
+                )
+            requests += _insert(start, added, closing=False) if added else _cleared(start)
+        else:  # a table (or the like) before another: delete it whole, after a paragraph
+            if "paragraph" not in ends[start].raw:
+                raise Denied(TABLES)
+            requests.append(
+                {"deleteContentRange": {"range": {"startIndex": start, "endIndex": end}}}
+            )
+            requests += place(start, added, True)
     return requests
 
 

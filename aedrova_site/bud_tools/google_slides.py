@@ -233,12 +233,22 @@ def _paragraphs(element):
     return result, at
 
 
-def _edited(element, old, lines, *, bullets):
-    """Requests that make a placeholder read ``lines``, rewriting only the paragraphs the card
-    marks removed or added, so unchanged ones keep their links and text styles. Edits run from
+def _shifted(ops, old, new):
+    """The body's opcodes from the card's diff of title-prefixed lists: ``old`` and ``new``
+    say whether each list starts with a title line, which is dropped."""
+    result = []
+    for op, a, b, c, d in ops:
+        a, b, c, d = max(a - old, 0), max(b - old, 0), max(c - new, 0), max(d - new, 0)
+        if a < b or c < d:
+            result.append((op if op == "equal" else "replace", a, b, c, d))
+    return result
+
+
+def _edited(element, old, lines, ops, *, bullets):
+    """Requests that make a placeholder read ``lines``, following ``ops`` (the card's diff), so
+    the paragraphs the card shows unchanged keep their links and text styles. Edits run from
     the end backwards so indices stay valid; the text's last newline is never deleted."""
     found = _paragraphs(element)
-    ops = google.diff(old, lines)
     if found is None or [p[2] for p in found[0]] != old or not any(o[0] == "equal" for o in ops):
         return _fill(element, lines, bullets=bullets)
     paragraphs, size = found
@@ -263,6 +273,8 @@ def _edited(element, old, lines, *, bullets):
         if a == b:  # only added lines: before line a, or after the last line
             if a < len(paragraphs):
                 insert(paragraphs[a][0], added + "\n")
+            elif paragraphs[-1][1] < size:  # before the blank lines that end the text
+                insert(paragraphs[-1][1], added + "\n")
             else:
                 insert(size - 1, "\n" + added)
             continue
@@ -407,11 +419,6 @@ def _update(deck, input, key):
     bullets = [b for b in bullets if b]
     if (title and s.title is None) or (bullets and s.body is None):
         raise Denied(NO_PLACEHOLDER)
-    requests = []  # only the two placeholders' text changes; nothing else on the slide
-    if s.title is not None and s.heading() != title:
-        requests += _fill(s.title, [title] if title else [], bullets=False)
-    if s.body is not None and s.bullets() != bullets:
-        requests += _edited(s.body, s.bullets(), bullets, bullets=_placeholder(s.body, ("BODY",)))
     # Titles take part in the diff as lines marked with a NUL, so a renamed slide shows the
     # old and new title next to its unchanged bullets; an unchanged title is left out.
     old = ["\0" + s.heading()] if s.heading() else []
@@ -421,6 +428,13 @@ def _update(deck, input, key):
         for m in google.marks(old + s.bullets(), new + bullets)
         if not (m["text"].startswith("\0") and m["mark"] == "same")
     ]
+    requests = []  # only the two placeholders' text changes; nothing else on the slide
+    if s.title is not None and s.heading() != title:
+        requests += _fill(s.title, [title] if title else [], bullets=False)
+    if s.body is not None and s.bullets() != bullets:
+        ops = _shifted(google.diff(old + s.bullets(), new + bullets), len(old), len(new))
+        requests += _edited(s.body, s.bullets(), bullets, ops,
+                            bullets=_placeholder(s.body, ("BODY",)))  # fmt: skip
     return Plan(requests, s.guard, [n], len(items), {"title": title, "bullets": marks})
 
 
