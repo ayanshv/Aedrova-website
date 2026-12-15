@@ -126,7 +126,8 @@ GOOGLE_ACCESS = (
 GOOGLE_STORED = (
     "Aedrova stores the file list (file ID, title, app, whether it was picked or created, who added it, "
     "the Google account and the Bud folder you chose by ID and name) and "
-    "approval cards that hold only the changed section. It does not store copies of documents or preview images."
+    "approval cards that hold only the changed section. It does not keep copies of your files or preview "
+    "images. Text a Bud reads or writes is saved with that task's history, like other Bud tasks."
 )
 GOOGLE_PROVIDER = "Document text a Bud reads from Google is sent to the selected AI provider."
 GOOGLE_DISCONNECT = (
@@ -141,6 +142,7 @@ def test_privacy_and_subprocessors_name_google_docs_slides_and_sheets(client):
         assert GOOGLE_FILES in text, path
         assert GOOGLE_ACCESS in text, path
         assert GOOGLE_STORED in text, path
+        assert "does not store copies of documents" not in text, path
         assert GOOGLE_PROVIDER in text, path
         assert GOOGLE_DISCONNECT in text, path
         assert "Edits to files you picked ask first." in text, path
