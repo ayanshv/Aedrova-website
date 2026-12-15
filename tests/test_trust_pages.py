@@ -129,7 +129,10 @@ GOOGLE_STORED = (
     "approval cards that hold only the changed section. It does not store copies of documents or preview images."
 )
 GOOGLE_PROVIDER = "Document text a Bud reads from Google is sent to the selected AI provider."
-GOOGLE_DISCONNECT = "Disconnecting Google stops all use at once but keeps the file list and the folder choice."
+GOOGLE_DISCONNECT = (
+    "Disconnecting Google stops new use right away. A task already running can finish with its current access, "
+    "which lasts up to an hour."
+)
 
 
 def test_privacy_and_subprocessors_name_google_docs_slides_and_sheets(client):

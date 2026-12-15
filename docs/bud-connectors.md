@@ -1,6 +1,6 @@
 # Google Docs, Slides and Sheets: owner setup
 
-Buds can read, create and edit Google Docs, Slides and Sheets once a workspace connects Google. Google features stay hidden until you turn the flag on (steps 7 and 9). Only you can do these steps: they need your Google and Render accounts.
+Buds can read, create and edit Google Docs, Slides and Sheets once a workspace connects Google. Google features stay hidden until you turn the flag on (steps 6 and 9). Only you can do these steps: they need your Google and Render accounts.
 
 Access is per file. The only Google permission requested is `drive.file` (plus `openid` and `email`). Aedrova can open only files someone picks with Google Picker on aedrova.com, and files a Bud creates in a Bud folder.
 
