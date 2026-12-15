@@ -32,9 +32,34 @@ LAYOUTS = {"TITLE": ("CENTERED_TITLE", "SUBTITLE"), "TITLE_AND_BODY": ("TITLE", 
 # ---------------------------------------------------------------- a small fake Google
 
 
-def shape(object_id, text="", placeholder=None, bullets=False):
+def shape(object_id, text="", placeholder=None, bullets=False, links=()):
+    """A shape; ``links`` names lines of its text that carry a link (or other text style)."""
+    spans, lines, at, k = [], text.split("\n"), 0, 0
+    for line in links:  # each link on the next line reading it, so repeated lines work
+        while lines[k] != line:
+            at, k = at + u16(lines[k]) + 1, k + 1
+        spans.append([at, at + u16(line)])
+        at, k = at + u16(line) + 1, k + 1
     return {"id": object_id, "kind": "shape", "placeholder": placeholder, "text": text,
-            "bullets": bullets, "x": 0}  # fmt: skip
+            "bullets": bullets, "x": 0, "links": spans}  # fmt: skip
+
+
+def u16(text):
+    return len(text.encode("utf-16-le")) // 2
+
+
+def at16(text, index):
+    """The Python index of a UTF-16 index into ``text``; refuses one inside a surrogate pair."""
+    for i in range(len(text) + 1):
+        if u16(text[:i]) == index:
+            return i
+    raise AssertionError("Index " + str(index) + " splits a character")
+
+
+def linked(el):
+    """The text under each link of a shape."""
+    text = el["text"] + "\n"
+    return [text[at16(text, a) : at16(text, b)] for a, b in el["links"]]
 
 
 def thing(object_id, kind, text=""):
@@ -42,11 +67,13 @@ def thing(object_id, kind, text=""):
 
 
 def _text(text):
+    """Text as Slides returns it: UTF-16 indices, and no startIndex when it is 0."""
     elements, at = [], 0
     for line in text.split("\n"):
-        end = at + len(line) + 1
-        elements.append({"startIndex": at, "endIndex": end, "paragraphMarker": {"style": {}}})
-        elements.append({"startIndex": at, "endIndex": end, "textRun": {"content": line + "\n"}})
+        end = at + u16(line) + 1
+        span = {"startIndex": at, "endIndex": end} if at else {"endIndex": end}
+        elements.append({**span, "paragraphMarker": {"style": {}}})
+        elements.append({**span, "textRun": {"content": line + "\n"}})
         at = end
     return {"textElements": elements}
 
@@ -134,14 +161,32 @@ class FakeDeck:
             r = request["insertText"]
             el, at = self.find(r["objectId"]), r.get("insertionIndex", 0)
             assert el["kind"] == "shape" and r["text"]
-            el["text"] = el["text"][:at] + r["text"] + el["text"][at:]
+            i, size = at16(el["text"], at), u16(r["text"])
+            el["text"] = el["text"][:i] + r["text"] + el["text"][i:]
+            el["links"] = [[a + size if at <= a else a, b + size if at < b else b]
+                           for a, b in el.get("links", ())]  # fmt: skip
         elif "deleteText" in request:
             r = request["deleteText"]
-            el = self.find(r["objectId"])
-            assert r["textRange"] == {"type": "ALL"} and el["text"]
-            el["text"], el["bullets"] = "", False
+            el, span = self.find(r["objectId"]), r["textRange"]
+            if span == {"type": "ALL"}:
+                assert el["text"]
+                el["text"], el["bullets"], el["links"] = "", False, []
+            else:
+                assert span["type"] == "FIXED_RANGE" and set(span) == {"type", "startIndex",
+                                                                       "endIndex"}  # fmt: skip
+                a, b = span["startIndex"], span["endIndex"]
+                assert 0 <= a < b <= u16(el["text"])  # never the text's own last newline
+                el["text"] = el["text"][: at16(el["text"], a)] + el["text"][at16(el["text"], b) :]
+
+                def moved(x):
+                    return x if x <= a else a if x <= b else x - (b - a)
+
+                el["links"] = [[moved(x), moved(y)] for x, y in el.get("links", ())
+                               if moved(x) < moved(y)]  # fmt: skip
         elif "createParagraphBullets" in request:
-            self.find(request["createParagraphBullets"]["objectId"])["bullets"] = True
+            r = request["createParagraphBullets"]
+            assert r["textRange"]["type"] in {"ALL", "FIXED_RANGE"}
+            self.find(r["objectId"])["bullets"] = True
         elif "deleteObject" in request:
             object_id = request["deleteObject"]["objectId"]
             before = self.ids()
@@ -701,6 +746,103 @@ def test_update_slide_with_its_guard_rewrites_the_slide_marks_and_verifies(files
     with google.client() as client:
         assert tool.verify(client, TOKEN, ME, result) is True
         assert tool.find(client, TOKEN, ME, KEY, input)["file_id"] == "p1"
+
+
+def body_update(files, google, bound, body, bullets, links=()):
+    """Update slide 2's body from ``body`` lines to ``bullets``; the write's requests."""
+    deck = pitch()
+    deck.slides[1]["elements"][1] = shape("s2b", "\n".join(body), "BODY", bullets=True,
+                                          links=links)  # fmt: skip
+    listed(files, google, deck=deck)
+    tool = bound("google_slides.update_slide")
+    input = {**UPDATE, "bullets": bullets}
+    _, guard = propose(tool, google, input)
+    run(tool, google, input, guard=guard)
+    assert deck.lines()[1] == ("Goals", bullets)  # exactly the approved text
+    with google.client() as client:
+        assert tool.find(client, TOKEN, ME, KEY, input)["file_id"] == "p1"
+    [(_, requests)] = google.writes
+    assert {"deleteText": {"objectId": "s2b", "textRange": {"type": "ALL"}}} not in requests
+    return deck.find("s2b"), requests
+
+
+def test_update_changing_the_middle_bullet_keeps_the_first_and_last(files, google, bound):
+    body = ["First", "Middle", "Last"]
+    el, requests = body_update(files, google, bound, body, ["First", "Centre", "Last"],
+                               links=["First", "Last"])  # fmt: skip
+    assert linked(el) == ["First", "Last"]
+    deletes = [r["deleteText"]["textRange"] for r in requests if "deleteText" in r]
+    assert deletes == [{"type": "FIXED_RANGE", "startIndex": 6, "endIndex": 13}]
+    assert el["bullets"] is True
+
+
+@pytest.mark.parametrize(
+    ("bullets", "links"),
+    [
+        (["First", "Middle", "Last", "More"], ["First", "Middle", "Last"]),  # pure append
+        (["First", "Last"], ["First", "Last"]),  # middle deleted
+        (["First", "Middle"], ["First", "Middle"]),  # last deleted
+        (["Start", "Middle", "End"], ["Middle"]),  # first and last changed
+        (["Zero", "First", "Middle", "Last"], ["First", "Middle", "Last"]),
+    ],
+)
+def test_update_rewrites_only_the_changed_bullets(files, google, bound, bullets, links):
+    el, _ = body_update(files, google, bound, ["First", "Middle", "Last"], bullets,
+                        links=["First", "Middle", "Last"])  # fmt: skip
+    assert linked(el) == links
+
+
+@pytest.mark.parametrize(
+    ("body", "bullets", "title"),
+    [
+        (["p", "x", "p", "q"], ["p", "q", "x"], "Goals"),  # duplicates, title unchanged
+        (["p", "x", "p", "q"], ["p", "q", "x"], "Aims"),
+        (["a", "b", "c"], ["c", "a", "b"], "Goals"),  # reordered
+        (["a", "b", "c"], ["b", "c", "a"], "Goals"),
+        (["p", "p", "x", "p"], ["x", "p", "p", "p"], "Goals"),
+    ],
+)
+def test_the_bullets_kept_are_exactly_the_cards_unchanged_lines(
+    files, google, bound, body, bullets, title
+):
+    deck = pitch()
+    deck.slides[1]["elements"][1] = shape("s2b", "\n".join(body), "BODY", bullets=True,
+                                          links=body)  # fmt: skip
+    listed(files, google, deck=deck)
+    tool = bound("google_slides.update_slide")
+    input = {**UPDATE, "title": title, "bullets": bullets}
+    made, guard = propose(tool, google, input)
+    same = [m["text"] for m in made["slide"]["bullets"] if m["mark"] == "same"]
+    run(tool, google, input, guard=guard)
+    assert deck.lines()[1] == (title, bullets)
+    assert same and linked(deck.find("s2b")) == same
+
+
+def test_update_appends_before_trailing_blank_lines(files, google, bound):
+    deck = pitch()
+    deck.slides[1]["elements"][1] = shape("s2b", "First\nLast\n\n", "BODY", bullets=True,
+                                          links=["First", "Last"])  # fmt: skip
+    listed(files, google, deck=deck)
+    run(bound("google_slides.update_slide"), google,
+        {**UPDATE, "bullets": ["First", "Last", "More"]})  # fmt: skip
+    el = deck.find("s2b")
+    assert el["text"] == "First\nLast\nMore\n\n" and linked(el) == ["First", "Last"]
+
+
+def test_update_with_every_bullet_changed_rewrites_the_body(files, google, bound):
+    deck = pitch()
+    listed(files, google, deck=deck)
+    run(bound("google_slides.update_slide"), google, {**UPDATE, "bullets": ["A", "B"]})
+    [(_, requests)] = google.writes
+    assert {"deleteText": {"objectId": "s2b", "textRange": {"type": "ALL"}}} in requests
+    assert deck.lines()[1] == ("Goals", ["A", "B"])
+
+
+def test_update_counts_utf16_units_around_unchanged_bullets(files, google, bound):
+    body = ["🚀 First é", "Middle 👍🏽", "Last 🎉"]
+    el, _ = body_update(files, google, bound, body, ["🚀 First é", "Centre 🧪", "Last 🎉", "👋"],
+                        links=["🚀 First é", "Last 🎉"])  # fmt: skip
+    assert linked(el) == ["🚀 First é", "Last 🎉"]
 
 
 def test_update_the_title_slide_writes_the_subtitle_without_bullets(files, google, bound):

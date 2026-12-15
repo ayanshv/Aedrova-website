@@ -210,6 +210,87 @@ def _fill(element, lines, *, bullets):
     return requests
 
 
+def _paragraphs(element):
+    """([(start, end, line)] for each paragraph with text, the text's length) in UTF-16
+    units, or None when the text holds more than plain runs (a slide number, for one)."""
+    runs = ((element.get("shape") or {}).get("text") or {}).get("textElements") or ()
+    content = ""
+    for e in runs:
+        if not isinstance(e, dict) or "paragraphMarker" in e:
+            continue
+        if "textRun" not in e or e.get("startIndex", 0) != google.u16(content):
+            return None
+        content += str((e["textRun"] or {}).get("content", ""))
+    if not content.endswith("\n"):
+        return None
+    result, at = [], 0
+    for text in content[:-1].split("\n"):
+        end = at + google.u16(text) + 1
+        line = text.replace("\x0b", " ").strip()
+        if line:
+            result.append((at, end, line))
+        at = end
+    return result, at
+
+
+def _shifted(ops, old, new):
+    """The body's opcodes from the card's diff of title-prefixed lists: ``old`` and ``new``
+    say whether each list starts with a title line, which is dropped."""
+    result = []
+    for op, a, b, c, d in ops:
+        a, b, c, d = max(a - old, 0), max(b - old, 0), max(c - new, 0), max(d - new, 0)
+        if a < b or c < d:
+            result.append((op if op == "equal" else "replace", a, b, c, d))
+    return result
+
+
+def _edited(element, old, lines, ops, *, bullets):
+    """Requests that make a placeholder read ``lines``, following ``ops`` (the card's diff), so
+    the paragraphs the card shows unchanged keep their links and text styles. Edits run from
+    the end backwards so indices stay valid; the text's last newline is never deleted."""
+    found = _paragraphs(element)
+    if found is None or [p[2] for p in found[0]] != old or not any(o[0] == "equal" for o in ops):
+        return _fill(element, lines, bullets=bullets)
+    paragraphs, size = found
+    object_id, requests = element["objectId"], []
+
+    def insert(at, text):
+        requests.append({"insertText": {"objectId": object_id, "insertionIndex": at,
+                                        "text": text}})  # fmt: skip
+        if bullets:
+            span = {"type": "FIXED_RANGE", "startIndex": at, "endIndex": at + google.u16(text)}
+            requests.append({"createParagraphBullets": {"objectId": object_id, "textRange": span,
+                                                        "bulletPreset": BULLETS}})  # fmt: skip
+
+    def delete(start, end):
+        span = {"type": "FIXED_RANGE", "startIndex": start, "endIndex": end}
+        requests.append({"deleteText": {"objectId": object_id, "textRange": span}})
+
+    for op, a, b, c, d in reversed(ops):
+        if op == "equal":
+            continue
+        added = "\n".join(lines[c:d])
+        if a == b:  # only added lines: before line a, or after the last line
+            if a < len(paragraphs):
+                insert(paragraphs[a][0], added + "\n")
+            elif paragraphs[-1][1] < size:  # before the blank lines that end the text
+                insert(paragraphs[-1][1], added + "\n")
+            else:
+                insert(size - 1, "\n" + added)
+            continue
+        start, end = paragraphs[a][0], paragraphs[b - 1][1]
+        if end < size:
+            delete(start, end)
+            if added:
+                insert(start, added + "\n")
+        elif added:  # the removed lines end the text: keep its last newline
+            delete(start, size - 1)
+            insert(start, added)
+        else:  # join what stays before them to the last newline
+            delete(paragraphs[a - 1][1] - 1, size - 1)
+    return requests
+
+
 def _added(key, at, specs, *, title_first):
     """Requests that add the slides at index ``at``; with ``title_first`` the first one uses
     the title slide layout."""
@@ -338,11 +419,6 @@ def _update(deck, input, key):
     bullets = [b for b in bullets if b]
     if (title and s.title is None) or (bullets and s.body is None):
         raise Denied(NO_PLACEHOLDER)
-    requests = []  # only the two placeholders' text changes; nothing else on the slide
-    if s.title is not None and s.heading() != title:
-        requests += _fill(s.title, [title] if title else [], bullets=False)
-    if s.body is not None and s.bullets() != bullets:
-        requests += _fill(s.body, bullets, bullets=_placeholder(s.body, ("BODY",)))
     # Titles take part in the diff as lines marked with a NUL, so a renamed slide shows the
     # old and new title next to its unchanged bullets; an unchanged title is left out.
     old = ["\0" + s.heading()] if s.heading() else []
@@ -352,6 +428,13 @@ def _update(deck, input, key):
         for m in google.marks(old + s.bullets(), new + bullets)
         if not (m["text"].startswith("\0") and m["mark"] == "same")
     ]
+    requests = []  # only the two placeholders' text changes; nothing else on the slide
+    if s.title is not None and s.heading() != title:
+        requests += _fill(s.title, [title] if title else [], bullets=False)
+    if s.body is not None and s.bullets() != bullets:
+        ops = _shifted(google.diff(old + s.bullets(), new + bullets), len(old), len(new))
+        requests += _edited(s.body, s.bullets(), bullets, ops,
+                            bullets=_placeholder(s.body, ("BODY",)))  # fmt: skip
     return Plan(requests, s.guard, [n], len(items), {"title": title, "bullets": marks})
 
 

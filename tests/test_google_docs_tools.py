@@ -34,14 +34,28 @@ DRIVE = "https://www.googleapis.com/drive/v3/files"
 IMAGE = "\ue000"  # one index unit, as an inline image is in Docs
 
 
+def utf16(text):
+    """Text as UTF-16 code units, the unit of Docs indices: an emoji is two."""
+    data = text.encode("utf-16-le")
+    return [chr(int.from_bytes(data[i : i + 2], "little")) for i in range(0, len(data), 2)]
+
+
+def joined(units):
+    return "".join(units).encode("utf-16-le", "surrogatepass").decode("utf-16-le")
+
+
 class FakeDoc:
-    """A document as characters; each newline carries its paragraph's style, as in Docs."""
+    """A document as UTF-16 code units; each newline carries its paragraph's style, as in
+    Docs. A unit list is kept as the same object while its character stays, so a test can see
+    which characters (and their links, styles and comments) a write left alone."""
 
     def __init__(self, title, paragraphs=(), props=None):
         self.title, self.revision, self.props = title, 1, dict(props or {})
         self.units = []
         for style, text, bullet in paragraphs:
-            self.units += [[c, "img-" + str(i) if c == IMAGE else None] for i, c in enumerate(text)]
+            self.units += [
+                [c, "img-" + str(i) if c == IMAGE else None] for i, c in enumerate(utf16(text))
+            ]
             self.units.append(["\n", {"named": style, "bullet": bullet}])
         if not self.units:
             self.units.append(["\n", {"named": "NORMAL_TEXT", "bullet": False}])
@@ -54,7 +68,7 @@ class FakeDoc:
                 start, text = i + 2, ""
             else:
                 text += char
-        return result
+        return [(start, end, joined(text), style) for start, end, text, style in result]
 
     def lines(self):
         return [(s["named"], t, s["bullet"]) for _, _, t, s in self.paragraphs()]
@@ -65,7 +79,7 @@ class FakeDoc:
         for offset, (char, extra) in enumerate(self.units[start - 1 : end - 1]):
             if char == IMAGE:
                 if run:
-                    result.append({"startIndex": at, "textRun": {"content": run}})
+                    result.append({"startIndex": at, "textRun": {"content": joined(run)}})
                 index = start + offset
                 result.append(
                     {"startIndex": index, "inlineObjectElement": {"inlineObjectId": extra}}
@@ -73,7 +87,7 @@ class FakeDoc:
                 run, at = "", index + 1
             else:
                 run += char
-        result.append({"startIndex": at, "textRun": {"content": run}})
+        result.append({"startIndex": at, "textRun": {"content": joined(run)}})
         return result
 
     def json(self, file_id):
@@ -98,6 +112,9 @@ class FakeDoc:
             "body": {"content": content},
         }
 
+    def _tables(self):
+        return [(s, e) for s, e, _, style in self.paragraphs() if style["named"] == "TABLE"]
+
     def _styles(self, start, end, change):
         for s, e, _, style in self.paragraphs():
             if s < end and e > start:
@@ -107,12 +124,21 @@ class FakeDoc:
         if "insertText" in request:
             at = request["insertText"]["location"]["index"]
             text = request["insertText"]["text"]
+            assert 1 <= at <= len(self.units)
+            for start, end in self._tables():  # nor at a table's start or inside it
+                assert not start <= at < end, "text can't go into a table"
             template = next(st for c, st in self.units[at - 1 :] if c == "\n")
-            new = [[c, dict(template) if c == "\n" else None] for c in text]
+            new = [[c, dict(template) if c == "\n" else None] for c in utf16(text)]
             self.units[at - 1 : at - 1] = new
         elif "deleteContentRange" in request:
             r = request["deleteContentRange"]["range"]
-            assert r["startIndex"] < r["endIndex"] < len(self.units) + 1
+            assert 1 <= r["startIndex"] < r["endIndex"] < len(self.units) + 1  # never the last
+            a, b = r["startIndex"], r["endIndex"]
+            tables = self._tables()
+            whole = any(a <= start and end == b for start, end in tables)  # a table it deletes
+            for start, end in tables:  # nor the newline before a table it keeps,
+                assert whole or not a < start == b  # nor part of a table
+                assert b <= start or a >= end or (a <= start and end <= b), "cuts a table"
             del self.units[r["startIndex"] - 1 : r["endIndex"] - 1]
         elif "updateParagraphStyle" in request:
             r = request["updateParagraphStyle"]["range"]
@@ -692,6 +718,219 @@ def test_text_indices_count_utf16_units(files, google, bound):
     insert = next(r["insertText"] for r in requests if "insertText" in r)
     start = insert["location"]["index"] + 1  # after the newline that opens the paragraph
     assert bold == [{"startIndex": start + 3, "endIndex": start + 5}]
+
+
+# ---------------------------------------------------------------- only changed lines are rewritten
+
+
+def sectioned(body, *, last=False):
+    """A doc whose "Goals" section holds ``body`` lines, followed by "Risks" unless ``last``."""
+    head = [("HEADING_1", "Plan", False), ("NORMAL_TEXT", "Intro", False),
+            ("HEADING_2", "Goals", False)]  # fmt: skip
+    tail = [] if last else [("HEADING_2", "Risks", False), ("NORMAL_TEXT", "Late", False)]
+    return FakeDoc("Plan", head + [("NORMAL_TEXT", line, False) for line in body] + tail)
+
+
+def kept(doc, before, text, *, newline=True):
+    """True when every unit of the paragraph reading ``text`` is one the doc had before the
+    write: its characters, and so their links, styles and comments, were never deleted."""
+    [(start, end)] = [(s, e) for s, e, t, _ in doc.paragraphs() if t == text]
+    units = doc.units[start - 1 : end - 1 if newline else end - 2]
+    return all(any(u is b for b in before) for u in units)
+
+
+def replace_in(files, google, bound, doc, markdown, section="Goals"):
+    listed(files, google, doc=doc)
+    tool = bound("google_docs.replace_section")
+    input = {"file_id": "d1", "section": section, "markdown": markdown}
+    with google.client() as client:
+        _, guard = tool.propose(client, TOKEN, ME, input)
+    before = list(doc.units)
+    run(tool, google, input, guard=guard)
+    read = run(bound("google_docs.read"), google, {"file_id": "d1", "section": section})
+    assert read["text"] == "## " + section + "\n" + markdown  # exactly the approved text
+    with google.client() as client:
+        assert tool.find(client, TOKEN, ME, KEY, input)["file_id"] == "d1"
+    [(_, requests)] = google.writes
+    return before, requests
+
+
+def test_replace_changing_the_middle_line_keeps_the_first_and_last(files, google, bound):
+    doc = sectioned(["First", "Middle", "Last"])
+    before, requests = replace_in(files, google, bound, doc, "First\nCentre\nLast")
+    assert kept(doc, before, "First") and kept(doc, before, "Last")
+    assert not kept(doc, before, "Centre")
+    assert kept(doc, before, "Risks") and kept(doc, before, "Late")
+    [delete] = [r["deleteContentRange"]["range"] for r in requests if "deleteContentRange" in r]
+    first, middle = [(s, e) for s, e, t, _ in sectioned(["First", "Middle", "Last"]).paragraphs()
+                     if t in {"First", "Middle"}]  # fmt: skip
+    assert delete == {"startIndex": middle[0], "endIndex": middle[1]}
+    assert doc.lines()[3:6] == [("NORMAL_TEXT", t, False) for t in ("First", "Centre", "Last")]
+
+
+@pytest.mark.parametrize(
+    ("markdown", "untouched"),
+    [
+        ("First\nMiddle\nLast\nMore", ["First", "Middle", "Last"]),  # pure append
+        ("First\nLast", ["First", "Last"]),  # pure deletion
+        ("Start\nMiddle\nEnd", ["Middle"]),  # first and last lines changed
+        ("Zero\nFirst\nMiddle\nLast", ["First", "Middle", "Last"]),  # added before the first
+        ("A\nB\nC", []),  # every line changed: a whole rewrite
+    ],
+)
+def test_replace_rewrites_only_the_changed_lines(files, google, bound, markdown, untouched):
+    doc = sectioned(["First", "Middle", "Last"])
+    before, _ = replace_in(files, google, bound, doc, markdown)
+    for text in untouched:
+        assert kept(doc, before, text), text
+    for text in set(markdown.splitlines()) - set(untouched):
+        assert not kept(doc, before, text), text
+    assert kept(doc, before, "Risks")
+
+
+@pytest.mark.parametrize(
+    ("markdown", "untouched"),
+    [
+        ("First\nMiddle\nEnd", ["First", "Middle"]),
+        ("First\nMiddle", ["First", "Middle"]),  # the doc's last paragraph removed
+        ("First\nMiddle\nLast\nMore", ["First", "Middle"]),
+        ("Start\nMiddle\nEnd", ["Middle"]),
+    ],
+)
+def test_replace_in_the_last_section_never_deletes_the_final_newline(
+    files, google, bound, markdown, untouched
+):
+    doc = sectioned(["First", "Middle", "Last"], last=True)
+    before, _ = replace_in(files, google, bound, doc, markdown)
+    for text in untouched:
+        assert kept(doc, before, text), text
+    if "Last" in markdown:  # appending after it hands its newline to the new line
+        assert kept(doc, before, "Last", newline=False)
+    assert all(style == {"named": "NORMAL_TEXT", "bullet": False}
+               for _, _, t, style in doc.paragraphs() if not t)  # fmt: skip
+
+
+def test_replace_next_to_a_table_keeps_the_paragraph_a_table_needs(files, google, bound):
+    doc = FakeDoc("Plan", [("HEADING_2", "Goals", False), ("NORMAL_TEXT", "First", False),
+                           ("NORMAL_TEXT", "Old", True), ("TABLE", "Owner", False),
+                           ("NORMAL_TEXT", "Last", False)])  # fmt: skip
+    before, _ = replace_in(files, google, bound, doc, "First\nNew\n[table] Owner\nLast")
+    assert kept(doc, before, "First") and kept(doc, before, "Owner") and kept(doc, before, "Last")
+    assert ("NORMAL_TEXT", "New", False) in doc.lines()
+
+    google.writes.clear()
+    doc = FakeDoc("Plan", [("HEADING_2", "Goals", False), ("NORMAL_TEXT", "First", False),
+                           ("NORMAL_TEXT", "Old", True), ("TABLE", "Owner", False),
+                           ("NORMAL_TEXT", "Last", False)])  # fmt: skip
+    before, _ = replace_in(files, google, bound, doc, "First\n[table] Owner\nLast\nMore")
+    assert kept(doc, before, "Owner") and kept(doc, before, "Last", newline=False)
+    assert ("NORMAL_TEXT", "", False) in doc.lines()  # Old's text gone, the paragraph stays
+
+    google.writes.clear()
+    doc = FakeDoc("Plan", [("HEADING_2", "Goals", False), ("NORMAL_TEXT", "First", False),
+                           ("TABLE", "Owner", False), ("NORMAL_TEXT", "Last", False)])  # fmt: skip
+    before, _ = replace_in(files, google, bound, doc, "First\nAdded\n[table] Owner\nLast")
+    assert kept(doc, before, "Owner") and kept(doc, before, "Last")
+    assert kept(doc, before, "First", newline=False)
+
+
+def kept_lines(doc, before, section="Goals"):
+    """The section's lines whose every unit the doc had before the write, in order."""
+    found, inside = [], False
+    for start, end, text, style in doc.paragraphs():
+        if style["named"].startswith("HEADING"):
+            inside = text == section
+            continue
+        units = doc.units[start - 1 : end - 2]  # an appended line may take the last newline
+        if inside and text and all(any(u is b for b in before) for u in units):
+            found.append(text)
+    return found
+
+
+def card_same(files, google, bound, doc, markdown):
+    listed(files, google, doc=doc)
+    with google.client() as client:
+        made, _ = bound("google_docs.replace_section").propose(
+            client, TOKEN, ME, {"file_id": "d1", "section": "Goals", "markdown": markdown}
+        )
+    return [m["text"] for m in made["excerpt"] if m["mark"] == "same"]
+
+
+@pytest.mark.parametrize(
+    ("body", "markdown"),
+    [
+        (["p", "x", "p", "q"], "p\nq\nx"),  # duplicates
+        (["a", "b", "c"], "c\na\nb"),  # reordered
+        (["a", "b", "c"], "b\nc\na"),
+        (["p", "p", "x", "p"], "x\np\np\np"),
+    ],
+)
+@pytest.mark.parametrize("last", [False, True])
+def test_the_lines_kept_are_exactly_the_cards_unchanged_lines(
+    files, google, bound, body, markdown, last
+):
+    same = card_same(files, google, bound, sectioned(body, last=last), markdown)
+    doc = sectioned(body, last=last)
+    before, _ = replace_in(files, google, bound, doc, markdown)
+    assert same and kept_lines(doc, before) == same
+
+
+def test_a_line_that_reads_like_an_image_or_table_keeps_the_real_one(files, google, bound):
+    markdown = "See [image]\nNew\n[image]\n[table] Owner"
+    excerpt = card_same(files, google, bound, rich(), markdown)
+    assert excerpt == ["See [image]", "[image]", "[table] Owner"]
+    doc = rich()
+    before = list(doc.units)
+    listed(files, google, doc=doc)
+    run(bound("google_docs.replace_section"), google,
+        {"file_id": "d1", "section": "Goals", "markdown": markdown})  # fmt: skip
+    images = [u for u in doc.units if u[0] == IMAGE]
+    assert len(images) == 2 and all(any(u is b for b in before) for u in images)
+    assert kept(doc, before, "Owner")
+
+
+def test_removing_a_table_just_before_another_never_cuts_into_it(files, google, bound):
+    def doc():
+        return FakeDoc("Plan", [("HEADING_2", "Goals", False), ("NORMAL_TEXT", "First", False),
+                                ("TABLE", "Gone", False), ("TABLE", "Stay", False),
+                                ("NORMAL_TEXT", "Last", False)])  # fmt: skip
+
+    for markdown in ("First\n[table] Stay\nLast", "First\nNew\n[table] Stay\nLast"):
+        google.writes.clear()
+        d = doc()
+        before, _ = replace_in(files, google, bound, d, markdown)
+        assert kept(d, before, "Stay") and kept(d, before, "Last")
+        assert kept(d, before, "First", newline="New" not in markdown)
+
+
+def test_a_change_wedged_between_two_tables_is_refused_before_the_card(files, google, bound):
+    doc = FakeDoc("Plan", [("HEADING_2", "Goals", False), ("TABLE", "One", False),
+                           ("TABLE", "Gone", False), ("TABLE", "Two", False),
+                           ("NORMAL_TEXT", "Last", False)])  # fmt: skip
+    listed(files, google, doc=doc)
+    input = {"file_id": "d1", "section": "Goals",
+             "markdown": "[table] One\n[table] Two\nLast"}  # fmt: skip
+    with pytest.raises(Denied, match="between these tables"), google.client() as client:
+        bound("google_docs.replace_section").propose(client, TOKEN, ME, input)
+    assert google.writes == []
+
+
+def test_replace_counts_utf16_units_around_unchanged_lines(files, google, bound):
+    doc = sectioned(["🚀 First é", "Middle 👍🏽", "Last 🎉"])
+    before, _ = replace_in(files, google, bound, doc, "🚀 First é\nCentre 🧪 ok\nLast 🎉\n👋 bye")
+    assert kept(doc, before, "🚀 First é") and kept(doc, before, "Last 🎉", newline=False)
+    assert kept(doc, before, "Risks") and kept(doc, before, "Late")
+
+
+def test_unchanged_links_survive_a_replace(files, google, bound):
+    doc = sectioned(["First", "Middle", "Last"])
+    for unit in doc.units:
+        if unit[0] != "\n":
+            unit[1] = "link"  # a link or comment anchored on every character
+    replace_in(files, google, bound, doc, "First\nCentre\nLast")
+    links = {t: {u[1] for u in doc.units[s - 1 : e - 2]} for s, e, t, _ in doc.paragraphs()}
+    assert links["First"] == links["Last"] == {"link"}
+    assert links["Centre"] == {None}
 
 
 # ---------------------------------------------------------------- crash between write and marker
