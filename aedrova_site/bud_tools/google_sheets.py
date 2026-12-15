@@ -31,7 +31,10 @@ MIME = "application/vnd.google-apps.spreadsheet"
 META = "Google Sheets"
 FILL_KEY = "aedrova_fill"
 WRITE_KEY = "aedrova_write"
-BOOK = "properties.title,sheets.properties(sheetId,title,index),developerMetadata"
+BOOK = (
+    "properties.title,sheets.properties(sheetId,title,index,gridProperties(rowCount,columnCount)),"
+    "developerMetadata"
+)
 TOO_LARGE = "That change is too large to approve at once. Split it into smaller edits."
 NO_SHEET = "That sheet isn't in the spreadsheet. Read it and use a sheet name from it."
 BAD_RANGE = "Give a range like Sheet1!B2:D5."
@@ -284,15 +287,34 @@ def _wrote(book, key):
     return _metadata(book, WRITE_KEY) == _fill(key)
 
 
+def _grow(sheet, at):
+    """appendDimension requests that make the sheet's grid reach every cell in ``at``: Sheets
+    refuses a write past the last row or column, and a sheet sized to its data (an imported CSV)
+    ends right below it."""
+    grid = sheet.get("gridProperties") or {}
+    sheet_id, requests = sheet.get("sheetId", 0), []
+    for dimension, name, index in (("ROWS", "rowCount", "rowIndex"),
+                                   ("COLUMNS", "columnCount", "columnIndex")):  # fmt: skip
+        count, needed = grid.get(name), max((a[index] + 1 for a in at), default=0)
+        if isinstance(count, int) and needed > count:
+            requests.append({"appendDimension": {"sheetId": sheet_id, "dimension": dimension,
+                                                 "length": needed - count}})  # fmt: skip
+    return requests
+
+
 def _write(ctx, client, token, file_id, plan, key):
     """Write exactly the plan's cells, as a person would type them, and record the key, in one
     atomic batch. Each cell is pasted on its own; a cleared cell, or text with a tab or line
-    break (which a paste would split), is set directly."""
-    sheet_id = next(p.get("sheetId", 0) for p in _sheets(plan.book) if p["title"] == plan.sheet)
-    requests = []
-    for cell, _, new in plan.cells:
+    break (which a paste would split), is set directly. The grid grows first when the cells
+    reach past it."""
+    sheet = next(p for p in _sheets(plan.book) if p["title"] == plan.sheet)
+    sheet_id = sheet.get("sheetId", 0)
+    places = []
+    for cell, _, _ in plan.cells:
         letters, row = re.fullmatch(CELL, cell).groups()
-        at = {"sheetId": sheet_id, "rowIndex": int(row) - 1, "columnIndex": _col(letters)}
+        places.append({"sheetId": sheet_id, "rowIndex": int(row) - 1, "columnIndex": _col(letters)})
+    requests = _grow(sheet, places)
+    for at, (_, _, new) in zip(places, plan.cells, strict=True):
         if new and not set(new) & set("\t\r\n"):
             requests.append({"pasteData": {"coordinate": at, "data": new, "type": "PASTE_NORMAL",
                                            "delimiter": "\t"}})  # fmt: skip

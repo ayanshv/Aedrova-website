@@ -98,7 +98,17 @@ class FakeBook:
             "spreadsheetId": file_id,
             "properties": {"title": self.title},
             "sheets": [
-                {"properties": {"sheetId": s["id"], "title": s["title"], "index": i}}
+                {
+                    "properties": {
+                        "sheetId": s["id"],
+                        "title": s["title"],
+                        "index": i,
+                        "gridProperties": {
+                            "rowCount": s.get("rows", 1000),
+                            "columnCount": s.get("cols", 26),
+                        },
+                    }
+                }
                 for i, s in enumerate(self.sheets)
             ],
             **({"developerMetadata": copy.deepcopy(self.metadata)} if self.metadata else {}),
@@ -109,7 +119,7 @@ class FakeBook:
         sheet = self.sheet(name)
         cells = sheet["cells"]
         if end is None:
-            end = (max([c for c, _ in cells] + [25]), max([r for _, r in cells] + [999]))
+            end = (sheet.get("cols", 26) - 1, sheet.get("rows", 1000) - 1)
         rows = []
         for r in range(start[1], end[1] + 1):
             row = []
@@ -237,14 +247,26 @@ class FakeGoogle:
         return httpx.Response(200, json={"spreadsheetId": match[1]})
 
     @staticmethod
+    def inside(sheet, column, row):
+        """Sheets refuses a write past the sheet's last row or column."""
+        assert column < sheet.get("cols", 26) and row < sheet.get("rows", 1000), "past the grid"
+
+    @staticmethod
     def apply(book, request):
-        if "updateCells" in request:
+        if "appendDimension" in request:
+            r = request["appendDimension"]
+            assert r["length"] > 0
+            sheet = next(s for s in book.sheets if s["id"] == r["sheetId"])
+            size = {"ROWS": ("rows", 1000), "COLUMNS": ("cols", 26)}[r["dimension"]]
+            sheet[size[0]] = sheet.get(*size) + r["length"]
+        elif "updateCells" in request:
             r = request["updateCells"]
             assert r["fields"] == "userEnteredValue"
             sheet = next(s for s in book.sheets if s["id"] == r["start"]["sheetId"])
             for i, row in enumerate(r["rows"]):
                 for j, cell in enumerate(row["values"]):
                     at = (r["start"]["columnIndex"] + j, r["start"]["rowIndex"] + i)
+                    FakeGoogle.inside(sheet, *at)
                     if "userEnteredValue" in cell:
                         sheet["cells"][at] = cell["userEnteredValue"]["stringValue"]
                     else:
@@ -255,6 +277,7 @@ class FakeGoogle:
             assert r["data"] and not set(r["data"]) & set("\t\r\n")
             at = r["coordinate"]
             sheet = next(s for s in book.sheets if s["id"] == at["sheetId"])
+            FakeGoogle.inside(sheet, at["columnIndex"], at["rowIndex"])
             sheet["cells"][(at["columnIndex"], at["rowIndex"])] = entered(r["data"])
         elif "updateDeveloperMetadata" in request:
             r = request["updateDeveloperMetadata"]
@@ -708,6 +731,38 @@ def test_append_writes_after_the_last_row(files, google, bound):
     grid = google.books["s1"].grid("Q1")
     assert (grid["A5"], grid["B5"], grid["A6"]) == ("Gym", 40, "Books") and "B6" not in grid
     assert result["card"]["meta"] == "Q1 · 2 rows added" and "cells" not in result["card"]
+
+
+def test_append_grows_a_sheet_that_ends_at_its_last_row(files, google, bound):
+    book = budget()
+    book.sheets[0].update(rows=4, cols=2)  # sized to its data, as an imported CSV is
+    listed(files, google, origin="created", book=book)
+    run(bound("google_sheets.append_rows"), google, APPEND)
+    grid = google.books["s1"].grid("Q1")
+    assert (grid["A5"], grid["B5"], grid["A6"]) == ("Gym", 40, "Books")
+    [(_, body)] = google.writes
+    assert body["requests"][0] == {"appendDimension": {"sheetId": 0, "dimension": "ROWS",
+                                                       "length": 2}}  # fmt: skip
+
+
+def test_append_wider_than_the_sheet_adds_columns(files, google, bound):
+    book = budget()
+    book.sheets[0].update(rows=10, cols=2)
+    listed(files, google, origin="created", book=book)
+    run(bound("google_sheets.append_rows"), google,
+        {"file_id": "s1", "sheet": "Q1", "rows": [["Gym", "40", "monthly", "yes"]]})  # fmt: skip
+    grid = google.books["s1"].grid("Q1")
+    assert (grid["C5"], grid["D5"]) == ("monthly", "yes")
+    [(_, body)] = google.writes
+    assert body["requests"][0] == {"appendDimension": {"sheetId": 0, "dimension": "COLUMNS",
+                                                       "length": 2}}  # fmt: skip
+
+
+def test_a_write_inside_the_grid_adds_no_rows_or_columns(files, google, bound):
+    listed(files, google, origin="created")
+    run(bound("google_sheets.append_rows"), google, APPEND)
+    [(_, body)] = google.writes
+    assert not any("appendDimension" in r for r in body["requests"])
 
 
 def test_one_row_added_says_one_row(files, google, bound):
