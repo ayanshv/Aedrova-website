@@ -27,7 +27,7 @@ async function open(){
         if(data.action!==google.picker.Action.PICKED)return;
         try{
           if(folderMode){const f=await api('/api/buds/google/folder',{folder_id:data.docs[0].id});say('Folder set to '+f.name+'. You can close this page.');}
-          else{const r=await api('/api/buds/google/files',{ids:data.docs.map(d=>d.id)});say('Added '+r.added.length+' files. You can close this page.');}
+          else{const r=await api('/api/buds/google/files',{ids:data.docs.map(d=>d.id)});const n=r.added.length;say((n===1?'Added 1 file.':'Added '+n+' files.')+' You can close this page.');}
         }catch(error){say(error.message);}
       });
     if(!folderMode)builder.enableFeature(google.picker.Feature.MULTISELECT_ENABLED);

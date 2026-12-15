@@ -35,6 +35,7 @@ MAX_PREVIEW = 2 * 1024 * 1024
 PREVIEW_HOSTS = (".googleusercontent.com", ".google.com")
 # The Picker holds the token while a person browses Drive, so it must outlast that.
 MIN_TOKEN_SECONDS = 600
+SIGN_IN = "Sign in on aedrova.com, then choose Add files from Google again."
 PICKER_CSP = (
     "default-src 'self'; script-src 'self' https://apis.google.com; style-src 'self'; "
     "img-src 'self' data:; font-src 'self'; media-src 'self'; connect-src 'self'; "
@@ -104,8 +105,17 @@ def install(app, connections, auth):
 
     @app.get("/buds/google/picker")
     def picker(request: Request, workspace: UUID, mode: str = "files"):
-        session = auth(request)
         enabled()
+        try:
+            session = auth(request)
+        except Denied:  # opened from the app while signed out on the site
+            return TEMPLATES.TemplateResponse(
+                request=request,
+                name="bud-account-error.html",
+                context={"message": SIGN_IN, "signin": True},
+                status_code=401,
+                headers={"X-Aedrova-Branded-Error": "1"},
+            )
         mode = "folder" if mode == "folder" else "files"
         try:
             _, _, row = picker_access(session, workspace)
@@ -223,6 +233,8 @@ def install(app, connections, auth):
                 "folder": None,
             }
         saved = files.folder(workspace)
+        if saved and saved.get("account") != row["resource"]:
+            saved = None  # chosen under another Google account: Buds cannot use it
         return {
             "connected": True,
             "connector_user": row["connected_by"],

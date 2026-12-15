@@ -359,3 +359,46 @@ def test_token_with_50_minutes_left_is_not_refreshed(tmp_path):
         )
     assert seen == []
     assert r.json()["token"] == "google-access" and 2990 <= r.json()["expires_in"] <= 3000
+
+
+SIGN_IN = "Sign in on aedrova.com, then choose Add files from Google again."
+
+
+def test_picker_opened_while_signed_out_shows_the_sign_in_page(env):
+    r = env.client.get("/buds/google/picker", params={"workspace": env.workspace})
+    assert r.status_code == 401
+    assert SIGN_IN in r.text.replace("&#39;", "'")
+    assert 'href="/signin"' in r.text
+    assert "apis.google.com" not in r.headers["content-security-policy"]
+
+
+def test_picker_signed_out_stays_404_while_the_flag_is_off(tmp_path):
+    env = build(tmp_path, enabled=False)
+    with TestClient(env.app) as client:
+        r = client.get("/buds/google/picker", params={"workspace": env.workspace})
+        assert r.status_code == 404
+
+
+def test_status_hides_a_folder_saved_under_another_google_account(env):
+    files = env.app.state.dots.connections.google_files
+    files.set_folder(env.workspace, "f-old", "Old work", "someone@example.com", env.connector)
+    r = env.client.get(
+        "/api/buds/google/status", params={"workspace": env.workspace}, headers=HEADERS
+    )
+    assert r.json()["connected"] is True and r.json()["folder"] is None
+    files.set_folder(env.workspace, "f1", "Work", ACCOUNT, env.connector)
+    r = env.client.get(
+        "/api/buds/google/status", params={"workspace": env.workspace}, headers=HEADERS
+    )
+    assert r.json()["folder"] == {"id": "f1", "name": "Work"}
+
+
+def test_picker_script_says_file_for_one_and_files_for_more():
+    from pathlib import Path
+
+    import aedrova_site
+
+    script = (Path(aedrova_site.__file__).parent / "static" / "google-picker.js").read_text()
+    assert "'Added 1 file.'" in script
+    assert "'Added '+n+' files.'" in script
+    assert "'Added '+r.added.length+' files." not in script
