@@ -509,3 +509,16 @@ def test_builder_gets_search_and_marketing_gets_figma(connections):
         t.name for t, _ in toolset(service, builder, user, session="s", run_token="r").available
     }
     assert "figma.read_design" in {t.name for t, _ in toolset(service, marketing, user).available}
+
+
+def test_a_bud_that_switched_off_one_google_app_keeps_the_others(connections):
+    service, dot, user = connections
+    service.dots.config.google_docs_enabled = True
+    insert(service, dot, user, "google", "me@example.com")
+    builder = {**dot, "role": "Builder · Ship the product"}
+    service.workspace.set_off(builder["workspace_id"], builder["id"], "google_sheets", True)
+    result = toolset(service, builder, user)
+    sheets = [b for b in result.blocked if b["provider"] == "google_sheets"]
+    assert sheets and all(b["reason"] == "switched off for this Bud" for b in sheets)
+    docs = [b for b in result.blocked if b["provider"] == "google_docs"]
+    assert not any(b["reason"] in {"switched off for this Bud", "not for this Bud"} for b in docs)

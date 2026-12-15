@@ -15,19 +15,20 @@ from aedrova_site.bud_providers import (
     fits,
     is_google,
 )
+from aedrova_site.bud_roles import ROLES
 from aedrova_site.bud_tools import registry
 from aedrova_site.config import Config
 
 BEARER = {"authorization": "Bearer fixture"}
 
 
-def test_google_apps_fit_their_roles():
-    assert fits("google_docs", "research") and fits("google_slides", "marketing")
-    assert fits("google_sheets", "finance") and not fits("google_slides", "finance")
-    assert not fits("google_docs", "builder")
-    assert META["google_docs"].roles == {"product": True, "research": True, "marketing": True}
-    assert META["google_slides"].roles == {"product": True, "marketing": True}
-    assert META["google_sheets"].roles == {"finance": True, "product": True, "marketing": True}
+def test_google_apps_fit_every_role_and_recommend_some():
+    for app in GOOGLE_APPS:
+        assert all(fits(app, role) for role in ROLES)
+    recommended = {app: {role for role, on in META[app].roles.items() if on} for app in GOOGLE_APPS}
+    assert recommended["google_docs"] == {"product", "research", "marketing"}
+    assert recommended["google_slides"] == {"product", "marketing"}
+    assert recommended["google_sheets"] == {"finance", "product", "marketing"}
 
 
 def test_google_apps_share_one_connection():
