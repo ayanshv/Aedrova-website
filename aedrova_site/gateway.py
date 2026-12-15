@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import time
+from contextlib import nullcontext
 
 import httpx
 from fastapi import Request
@@ -145,6 +146,41 @@ def usage_from_events(data, provider):
     return usage, completed
 
 
+def requested_effort(body):
+    reasoning = body.get("reasoning")
+    return reasoning.get("effort") if isinstance(reasoning, dict) else None
+
+
+async def together(*steps):
+    """Await steps at once; raise the first failure in argument order once all have ended."""
+    results = await asyncio.gather(*steps, return_exceptions=True)
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result
+    return results
+
+
+_upstream = {}
+_REAL_ASYNC_CLIENT = httpx.AsyncClient
+
+
+def upstream_client(config):
+    """One pooled client per event loop, so each model request reuses an open connection to
+    the provider instead of paying a fresh TCP and TLS handshake before the first token."""
+    loop = asyncio.get_running_loop()
+    client = _upstream.get(loop)
+    if client is None or client.is_closed:
+        for stale in [key for key in _upstream if key.is_closed()]:
+            _upstream.pop(stale, None)
+        client = _upstream[loop] = httpx.AsyncClient(
+            timeout=httpx.Timeout(config.provider_deadline_seconds, connect=15),
+            follow_redirects=False,
+            transport=httpx.AsyncHTTPTransport(retries=1),
+            limits=httpx.Limits(max_keepalive_connections=20, keepalive_expiry=60),
+        )
+    return client
+
+
 async def authorize_run(request: Request, provider, config, store, identity):
     if not config.gateway_enabled or provider not in (
         {"codex"} if config.openrouter_enabled else config.models
@@ -153,33 +189,49 @@ async def authorize_run(request: Request, provider, config, store, identity):
     token = request.headers.get("authorization", "").removeprefix("Bearer ") or request.headers.get(
         "x-api-key", ""
     )
-    run = await asyncio.to_thread(store.run, token)
+    # Every model request repeats these checks, so independent reads run together. Each
+    # check still runs and still refuses on its own; failures are raised in the order the
+    # checks were written, so the reason given never depends on timing.
+    run, session = await together(
+        asyncio.to_thread(store.run, token), asyncio.to_thread(store.session, token)
+    )
     if not config.managed_ai_for(run["workspace"]):
         raise Denied("This workspace does not have managed AI access.")
     if run["provider"] != provider:
         raise Denied("This build token cannot access that provider.")
-    session = await asyncio.to_thread(store.session, token)
-    development = await asyncio.to_thread(store.development_workspace, run["workspace"])
-    user = await asyncio.to_thread(
-        identity.require,
-        session["access_token"],
-        run["workspace"],
-        billing=development,
-    )
-    if user["id"] != run["user_id"]:
-        raise Denied("Build account changed.")
-    context = await asyncio.to_thread(
-        identity.billing_context, session["access_token"], run["workspace"]
-    )
+
+    async def member():
+        development = await asyncio.to_thread(store.development_workspace, run["workspace"])
+        user = await asyncio.to_thread(
+            identity.require,
+            session["access_token"],
+            run["workspace"],
+            billing=development,
+        )
+        if user["id"] != run["user_id"]:
+            raise Denied("Build account changed.")
+        context = await asyncio.to_thread(
+            identity.billing_context, session["access_token"], run["workspace"], user=user
+        )
+        return user, context
+
+    async def routes():
+        if not config.openrouter_enabled:
+            return None
+        return await asyncio.to_thread(openrouter.profiles, config, store, run["workspace"])
+
+    (user, context), rows = await together(member(), routes())
     if not config.managed_ai_for(context["billing_workspace"]):
         raise Denied("AI pilot access requires an independent workspace.")
-    plan = await asyncio.to_thread(
-        store.member_plan, run["workspace"], user["id"], context["billing_workspace"]
+    plan, _ = await together(
+        asyncio.to_thread(
+            store.member_plan, run["workspace"], user["id"], context["billing_workspace"]
+        ),
+        asyncio.to_thread(store.rate_limit, "inference:" + run["id"], limit=120),
     )
     if bool(session.get("router")) != config.openrouter_enabled:
         raise Denied("Model configuration changed. Start a fresh run.")
     if config.openrouter_enabled:
-        rows = await asyncio.to_thread(openrouter.profiles, config, store, run["workspace"])
         route = rows.get(session.get("model"))
         if (
             not route
@@ -200,7 +252,6 @@ async def authorize_run(request: Request, provider, config, store, identity):
     run["workflow"] = session.get("workflow")
     run["task_kind"] = session.get("task_kind")
     run["session_model"] = session.get("model")
-    await asyncio.to_thread(store.rate_limit, "inference:" + run["id"], limit=120)
     return run
 
 
@@ -248,6 +299,7 @@ async def counted_input(body, provider, headers, config):
 
 
 async def inference(request: Request, provider, config, store, identity, *, compact=False):
+    received = time.monotonic()
     run = await authorize_run(request, provider, config, store, identity)
     limits = await asyncio.to_thread(store.run_limits, run)
     raw = await request.body()
@@ -329,7 +381,7 @@ async def inference(request: Request, provider, config, store, identity, *, comp
             raise Denied("Server compaction is unavailable on stateless OpenRouter runs.")
         key, output_key = config.openrouter_key, "max_output_tokens"
         url, headers = openrouter.URL, openrouter.headers(config)
-        effort = run.get("effort") or model.get("build_reasoning_effort")
+        effort = openrouter.run_effort(model, run, requested_effort(body))
         body = openrouter.payload(model, body, effort)
     elif provider == "codex":
         key, output_key = ai_provider.key(config), "max_output_tokens"
@@ -371,8 +423,10 @@ async def inference(request: Request, provider, config, store, identity, *, comp
             effort = reasoning.get("effort")
             if effort is not None and effort not in efforts:
                 raise Denied("The selected model does not support the requested reasoning effort.")
-            if run.get("workflow") == "build" or run.get("task_kind") == "research":
-                reasoning["effort"] = model["build_reasoning_effort"]
+            if run.get("workflow") == "build" or run.get("task_kind") in openrouter.REPLY_EFFORT:
+                chosen = openrouter.run_effort(model, {**run, "effort": None}, effort)
+                if chosen:
+                    reasoning["effort"] = chosen
             if reasoning:
                 body["reasoning"] = reasoning
             if body.get("tools"):
@@ -468,12 +522,16 @@ async def inference(request: Request, provider, config, store, identity, *, comp
     )
     if searching:
         reserve += WEB_SEARCH_CALLS * WEB_SEARCH_MICROUSD
+    effort_used = (
+        body.get("reasoning", {}).get("effort") if isinstance(body.get("reasoning"), dict) else None
+    )
     fingerprint = (b"compact:" if compact else b"response:") + encoded
     identifier, cached = await asyncio.to_thread(
         store.reserve, run, hashlib.sha256(fingerprint).hexdigest(), reserve, model
     )
     streaming = body.get("stream", False)
     media = "text/event-stream" if streaming else "application/json"
+    prepare_ms = round((time.monotonic() - received) * 1000, 2)  # checks before the provider
     if cached is not None:
         return Response(cached, media_type=media)
 
@@ -487,10 +545,13 @@ async def inference(request: Request, provider, config, store, identity, *, comp
         result = bytearray()
         settled = False
         started = time.monotonic()
+        first_byte = None
         try:
             async with (
                 asyncio.timeout(config.provider_deadline_seconds),
-                httpx.AsyncClient(
+                nullcontext(upstream_client(config))
+                if httpx.AsyncClient is _REAL_ASYNC_CLIENT
+                else httpx.AsyncClient(
                     timeout=httpx.Timeout(config.provider_deadline_seconds, connect=15),
                     follow_redirects=False,
                     transport=httpx.AsyncHTTPTransport(retries=1),
@@ -526,6 +587,8 @@ async def inference(request: Request, provider, config, store, identity, *, comp
                             yield json.dumps(failure).encode()
                         return
                     async for chunk in openrouter.checked_chunks(upstream, model, streaming):
+                        if first_byte is None:
+                            first_byte = round((time.monotonic() - started) * 1000, 2)
                         result.extend(chunk)
                         if len(result) > 16 * 1024 * 1024:
                             raise Denied("Provider response exceeded the 16 MiB limit.")
@@ -566,6 +629,12 @@ async def inference(request: Request, provider, config, store, identity, *, comp
                 if type(usage.get("output_tokens")) is int
                 else None,
                 duration_ms=round((time.monotonic() - started) * 1000, 2),
+                first_byte_ms=first_byte,
+                prepare_ms=prepare_ms,
+                task_kind=run.get("task_kind"),
+                workflow=run.get("workflow"),
+                effort=effort_used,
+                streaming=bool(streaming),
             )
             if not streaming:
                 yield bytes(result)

@@ -104,9 +104,11 @@ class RunBody(BaseModel):
     request_id: str = Field(min_length=16, max_length=100)
     workflow: Literal["reply", "build"] = "reply"
     model: str | None = Field(default=None, min_length=1, max_length=100)
-    task_kind: Literal["general", "research", "engineering", "debug", "repository", "visual"] = (
-        "general"
-    )
+    # "context": a reply that reads this team's own chats and decisions. It gets the same
+    # effort as research but the Balanced tier, since it summarizes rather than investigates.
+    task_kind: Literal[
+        "general", "context", "research", "engineering", "debug", "repository", "visual"
+    ] = "general"
 
 
 class MeetingJoinBody(BaseModel):
@@ -1530,7 +1532,7 @@ def create_app(config=None):
         )
         store.rate_limit("runs:" + user["id"], limit=20)
         store.reconcile_expired()
-        context = identity.billing_context(token, body.workspace)
+        context = identity.billing_context(token, body.workspace, user=user)
         if not config.managed_ai_for(context["billing_workspace"]):
             raise Denied("AI pilot access requires an independent workspace.")
         plan = store.member_plan(body.workspace, user["id"], context["billing_workspace"])

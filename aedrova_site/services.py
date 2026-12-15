@@ -90,8 +90,11 @@ class Identity:
                 space.update(self.billing_context(token, space["id"]))
         return result
 
-    def billing_context(self, token, workspace):
-        user = self.require(token, workspace)
+    def billing_context(self, token, workspace, *, user=None):
+        """`user` is the result of require() for this same token and workspace, when the
+        caller has just checked it; passing it saves repeating those two Supabase reads."""
+        if user is None or "workspace_role" not in user:
+            user = self.require(token, workspace)
         if not (self.config.space_hierarchy_enabled or getattr(self, "hierarchy_available", False)):
             return {
                 "workspace": workspace,
