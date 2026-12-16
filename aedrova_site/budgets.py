@@ -10,6 +10,7 @@ from aedrova_site.store_errors import BudgetDenied
 
 FIVE_HOURS = 5 * 3600
 WEEK = 7 * 24 * 3600
+ALERTS = (50, 75, 90)  # percent of the company budget
 
 
 def policies(overrides):
@@ -82,7 +83,28 @@ def inflight(db, workspace, seconds=FIVE_HOURS):
     ).scalar()
 
 
-def window_blocked(db, workspace, seconds, budget, base):
+def window_usage(db, workspace):
+    """[(rolling, inflight) over five hours, the same over a week], read in one statement."""
+    import time
+
+    now = int(time.time())
+    row = db.execute(
+        text("""SELECT
+        COALESCE(SUM(CASE WHEN i.created<=:five_hours THEN 0
+        WHEN i.actual IS NULL THEN i.base_reserved
+        WHEN i.actual<i.base_reserved THEN i.actual ELSE i.base_reserved END),0),
+        COALESCE(SUM(CASE WHEN i.created>:five_hours AND i.actual IS NULL THEN 1 ELSE 0 END),0),
+        COALESCE(SUM(CASE WHEN i.actual IS NULL THEN i.base_reserved
+        WHEN i.actual<i.base_reserved THEN i.actual ELSE i.base_reserved END),0),
+        COALESCE(SUM(CASE WHEN i.actual IS NULL THEN 1 ELSE 0 END),0)
+        FROM inference i JOIN inference_attribution a ON a.id=i.id
+        WHERE a.billing_workspace=:w AND i.created>:week"""),
+        {"w": workspace, "five_hours": now - FIVE_HOURS, "week": now - WEEK},
+    ).one()
+    return [(row[0], row[1]), (row[2], row[3])]
+
+
+def window_blocked(usage, budget, base):
     """True when a rolling window cannot take another request.
 
     A window pauses work when it is full, which is what the usage meter shows. A request's
@@ -90,35 +112,42 @@ def window_blocked(db, workspace, seconds, budget, base):
     than a small window by itself, so a lone request is judged on what has been used. Only when
     other requests are still in flight is the hold counted, so parallel work cannot overspend.
     """
-    used = rolling(db, workspace, seconds)
-    if used >= budget:
-        return True
-    return inflight(db, workspace, seconds) > 0 and used + base > budget
+    used, held = usage
+    return used >= budget or (held > 0 and used + base > budget)
 
 
 def weekly_budget(store, row):
     return store.usage_policy.get(row["plan"], {}).get("weekly_budget", 0)
 
 
-def reserve(store, db, row, identifier, amount, base):
+def reserve(store, db, row, identifier, amount, base, space=None):
+    """Hold this request's cost in every scope and return the company's new monthly total.
+
+    `space` is this transaction's totals() for the workspace scope when the caller has it.
+    """
     period, _ = month()
     policy = store.usage_policy.get(row["plan"])
+    five_hours = week = (0, 0)
+    if policy:
+        five_hours, week = window_usage(db, row["workspace"])
     if policy and window_blocked(
-        db, row["workspace"], FIVE_HOURS, policy.get("five_hour_budget", policy["budget"]), base
+        five_hours, policy.get("five_hour_budget", policy["budget"]), base
     ):
         raise BudgetDenied(
             "Shared five-hour AI capacity reached. Work pauses until capacity "
             "returns; human chat remains available."
         )
     weekly = weekly_budget(store, row)
-    if weekly and window_blocked(db, row["workspace"], WEEK, weekly, base):
+    if weekly and window_blocked(week, weekly, base):
         raise BudgetDenied(
             "Weekly AI allowance reached. Work resumes as earlier usage ages out; "
             "human chat remains available. No provider request or automatic charge was made."
         )
+    company = 0
     for scope, ceiling, requests in scopes(store, row):
-        scope_period = billing_month(row)[0] if scope.startswith("workspace:") else period
-        used = totals(db, scope, scope_period)
+        own = scope.startswith("workspace:")
+        scope_period = billing_month(row)[0] if own else period
+        used = space if own and space else totals(db, scope, scope_period)
         charge = amount if scope in {"company", "free-pool"} else base
         if used["used"] + charge > ceiling:
             raise BudgetDenied(
@@ -127,11 +156,14 @@ def reserve(store, db, row, identifier, amount, base):
             )
         if requests is not None and used["requests"] >= requests:
             raise BudgetDenied("Monthly AI request limit reached. Human chat remains available.")
+        if scope == "company":
+            company = used["used"] + charge
         db.execute(
             text("""INSERT INTO budget_reservations
             (id,scope,period,amount) VALUES(:id,:scope,:period,:amount)"""),
             {"id": identifier, "scope": scope, "period": scope_period, "amount": charge},
         )
+    return company
 
 
 def settle(db, identifier, charge, base_charge):

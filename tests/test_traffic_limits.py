@@ -86,7 +86,7 @@ def test_readiness_checks_database_without_writing_ingress_counter(tmp_path, mon
         # A working database remains ready even when the ingress write cannot proceed.
         assert client.get("/health/ready").json() == {"status": "ready"}
         assert client.get("/api/session").status_code == 503
-        monkeypatch.setattr(app.state.store, "tx", unavailable)
+        monkeypatch.setattr(app.state.store.engine, "connect", unavailable)
         # A real database outage is still a readiness failure, never cached healthy.
         result = client.get("/health/ready")
         assert result.status_code == 503

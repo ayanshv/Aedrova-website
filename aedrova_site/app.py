@@ -1617,7 +1617,7 @@ def create_app(config=None):
         return {
             **run,
             "limits": {
-                **store.run_limits(store.run(run["token"])),
+                **run["limits"],
                 "run_seconds": run["run_seconds"],
             },
             "model": model["id"],
