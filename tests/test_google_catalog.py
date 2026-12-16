@@ -124,3 +124,26 @@ def test_flag_on_shows_the_three_apps_but_not_the_connection(tmp_path):
         ids = [p["id"] for p in providers]
         assert all(p in ids for p in GOOGLE_APPS) and "google" not in ids
         assert client.get("/api/buds/features", headers=BEARER).json()["google_docs"] is True
+
+
+def google_entries(tmp_path, **flags):
+    with TestClient(make_app(tmp_path, google_docs_enabled=True, **flags)) as client:
+        providers = client.get("/api/buds/connectors", headers=BEARER).json()["providers"]
+    return [p for p in providers if p["id"] in GOOGLE_APPS]
+
+
+def test_configured_google_offers_sign_in_on_all_three_apps(tmp_path):
+    entries = google_entries(
+        tmp_path, google_bud_client_id="client", google_bud_client_secret="secret-testing"
+    )
+    assert len(entries) == 3
+    for entry in entries:
+        assert entry["oauth_available"] is True, entry["id"]
+        assert entry["oauth_supported"] is True, entry["id"]
+        assert entry["oauth_setup_hint"] == ""
+
+
+def test_google_without_its_client_secret_stays_unavailable(tmp_path):
+    for entry in google_entries(tmp_path, google_bud_client_id="client"):
+        assert entry["oauth_available"] is False
+        assert "OAuth app" in entry["oauth_setup_hint"]
