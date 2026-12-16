@@ -125,3 +125,25 @@ def publisher(service):
             LOG.warning("Channel task state not published (%s)", type(error).__name__)
 
     return publish
+
+
+CARD_FIELDS = ("app", "kind", "title", "url", "file_id")
+CARD_LIMIT = 4
+GOOGLE_PREFIX = "https://docs.google.com/"
+
+
+def cards(steps):
+    """The file cards of a task's finished steps, newest per file, at most four.
+
+    Only the fields the conversation shows, and only Google file addresses."""
+    found = {}
+    for step in steps:
+        card = step.get("card")
+        if step.get("state") != "done" or not isinstance(card, dict):
+            continue
+        url = card.get("url")
+        if not isinstance(url, str) or not url.startswith(GOOGLE_PREFIX):
+            continue
+        found.pop(card.get("file_id"), None)  # a later step moves its file to the end
+        found[card.get("file_id")] = {key: card.get(key) for key in CARD_FIELDS}
+    return list(found.values())[-CARD_LIMIT:]

@@ -50,6 +50,11 @@ def monitor_report_id(task_id):
     return str(uuid5(NAMESPACE_URL, f"aedrova:bud-monitor-report:{task_id}"))
 
 
+def channel_reply_id(task_id):
+    """One answer per channel task, so a resumed run posts to the same id."""
+    return str(uuid5(NAMESPACE_URL, f"aedrova:bud-channel-reply:{task_id}"))
+
+
 def _bound(key, value):
     if value is None:
         return None
@@ -128,6 +133,25 @@ class Authority:
             write=False,
         )
         return found if isinstance(found, dict) else None
+
+    def post_channel_reply(self, task, report, cards):
+        """Post a channel task's answer beside the mention that asked for it."""
+        return str(
+            self._call(
+                "post_bud_channel_reply",
+                {
+                    "id": channel_reply_id(task["id"]),
+                    "workspace": task["workspace"],
+                    "dot": task["dot"],
+                    "user": task["assigned_by"],
+                    "prompt": task["reply_to"],
+                    "body": _body(report),
+                    "avatar": task.get("avatar") or {},
+                    "cards": cards,
+                },
+                write=True,
+            )
+        )
 
     def set_channel_task(self, task, state):
         """Show a channel task's public state to everyone who can read its conversation."""

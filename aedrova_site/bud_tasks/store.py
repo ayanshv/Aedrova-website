@@ -934,6 +934,9 @@ class TaskStore:
                         created=now,
                         updated=now,
                         part=index,
+                        # A part works in the conversation its parent was asked in.
+                        channel=parent["channel"],
+                        thread=parent["thread"],
                     ),
                 )
                 for index, part in enumerate(parts)

@@ -149,10 +149,13 @@ class Activity:
             )
         return _row(values)
 
-    def _visible(self, workspace, user, channels, actor=None):
-        """WHERE clause and parameters limiting rows to what this caller may read."""
+    def _visible(self, workspace, user, channels, actor=None, private=True):
+        """WHERE clause and parameters limiting rows to what this caller may read.
+
+        ``private=False`` leaves out what is visible to this one person: a channel task reads
+        only what the workspace or its channel may see."""
         params = {"w": workspace, "me": f"user:{user}"}
-        allowed = ["visible_to='workspace'", "visible_to=:me"]
+        allowed = ["visible_to='workspace'"] + (["visible_to=:me"] if private else [])
         names = []
         for index, channel in enumerate(dict.fromkeys(str(c) for c in channels if c)):
             params[f"c{index}"] = f"channel:{channel}"
@@ -165,13 +168,15 @@ class Activity:
             params["actor"] = str(actor)
         return where, params
 
-    def search(self, workspace, user, query, *, days=30, limit=8, channels=(), actor=None):
+    def search(
+        self, workspace, user, query, *, days=30, limit=8, channels=(), actor=None, private=True
+    ):
         """Entries matching any query word, ranked by how many words match, newest first."""
         _require_user(user)
         words = search_words(query)
         if not words:
             return []
-        where, params = self._visible(workspace, user, channels, actor)
+        where, params = self._visible(workspace, user, channels, actor, private)
         params["since"] = self.now() - int(days) * DAY
         params["limit"] = max(1, min(int(limit), 50))
         if self.postgres:
@@ -222,9 +227,9 @@ class Activity:
         with self.store.tx(write=False) as db:
             return [_row(row) for row in db.execute(text(sql), params).mappings()]
 
-    def recent(self, workspace, user, *, limit=20, channels=(), actor=None):
+    def recent(self, workspace, user, *, limit=20, channels=(), actor=None, private=True):
         _require_user(user)
-        where, params = self._visible(workspace, user, channels, actor)
+        where, params = self._visible(workspace, user, channels, actor, private)
         params["limit"] = max(1, min(int(limit), 200))
         sql = (
             f"SELECT * FROM workspace_activity WHERE {where} ORDER BY created DESC, id LIMIT :limit"
