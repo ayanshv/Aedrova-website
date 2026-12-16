@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from cryptography.fernet import Fernet
-from sqlalchemy import create_engine, event, inspect, text
+from sqlalchemy import create_engine, event, exc, inspect, text
 
 from aedrova_site import budgets, promotion
 from aedrova_site.policy import LEGACY_PLAN_POLICY, PLAN_TIERS
@@ -19,6 +19,10 @@ from aedrova_site.store_errors import (  # noqa: F401 - Denied is re-exported he
     RunBusy,
     ShortOfBudget,
 )
+
+# A pooled connection used within this many seconds is trusted without a test query. Testing
+# every time cost one extra journey to the database for each check a request makes.
+PING_AFTER_IDLE = 10
 
 SCHEMA = [
     "CREATE TABLE IF NOT EXISTS model_outage (model TEXT PRIMARY KEY, until_time BIGINT NOT NULL)",
@@ -137,7 +141,6 @@ class Store:
         self.engine = create_engine(
             url,
             connect_args={"timeout": 10} if url.startswith("sqlite") else {},
-            pool_pre_ping=True,
             pool_recycle=300,
             **(
                 {"pool_size": pool_size, "max_overflow": max_overflow, "pool_timeout": pool_timeout}
@@ -145,6 +148,23 @@ class Store:
                 else {}
             ),
         )
+
+        @event.listens_for(self.engine, "checkin")
+        def note_use(_connection, record):
+            record.info["last_used"] = time.monotonic()
+
+        @event.listens_for(self.engine, "checkout")
+        def test_idle(connection, record, _proxy):
+            last_used = record.info.get("last_used")
+            if last_used is None or time.monotonic() - last_used < PING_AFTER_IDLE:
+                return
+            dialect = self.engine.dialect
+            try:
+                dialect.do_ping(connection)
+            except dialect.loaded_dbapi.Error as error:
+                # The pool drops its connections and opens a fresh one for this caller.
+                raise exc.InvalidatePoolError() from error
+
         if self.engine.dialect.name == "postgresql":
             with self.engine.begin() as db:
                 db.execute(text("SELECT pg_advisory_xact_lock(73114011)"))
@@ -311,6 +331,16 @@ class Store:
                 db.rollback()
                 raise
 
+    @contextmanager
+    def single(self):
+        """A connection whose every statement stands alone, with no BEGIN or COMMIT journeys.
+
+        Only for one read, or one write that is complete by itself. Anything that takes a lock
+        or must succeed or fail together belongs in tx().
+        """
+        with self.engine.connect().execution_options(isolation_level="AUTOCOMMIT") as db:
+            yield db
+
     def billing_lock(self, db, workspace):
         suffix = " FOR UPDATE" if self.engine.dialect.name == "postgresql" else ""
         row = (
@@ -334,16 +364,15 @@ class Store:
             return dict(self.billing_lock(db, workspace))
 
     def wallet(self, db, workspace):
-
-        db.execute(
-            text("INSERT INTO wallets(workspace) VALUES(:w) ON CONFLICT(workspace) DO NOTHING"),
-            {"w": workspace},
-        )
-        return (
-            db.execute(text("SELECT * FROM wallets WHERE workspace=:w"), {"w": workspace})
-            .mappings()
-            .one()
-        )
+        read = text("SELECT * FROM wallets WHERE workspace=:w")
+        row = db.execute(read, {"w": workspace}).mappings().first()
+        if row is None:
+            db.execute(
+                text("INSERT INTO wallets(workspace) VALUES(:w) ON CONFLICT(workspace) DO NOTHING"),
+                {"w": workspace},
+            )
+            row = db.execute(read, {"w": workspace}).mappings().one()
+        return row
 
     def payment_lock(self, db, payment):
         if self.engine.dialect.name == "postgresql":
@@ -450,7 +479,7 @@ class Store:
         with self.tx() as db:
             budgets.lock(db)
             used = budgets.totals(db, "company", period)["used"]
-            for threshold in (50, 75, 90):
+            for threshold in budgets.ALERTS:
                 if used * 100 >= self.company_budget * threshold:
                     created = db.execute(
                         text("""INSERT INTO budget_alerts(period,threshold)
@@ -592,7 +621,8 @@ class Store:
 
     def billing_root(self, db, workspace, user, suggested=None):
         if db.dialect.name == "postgresql":
-            installed = db.scalar(
+            # Found at startup on every deployment that has the shared Space migration.
+            installed = self.hierarchy_available or db.scalar(
                 text(
                     "SELECT to_regprocedure("
                     "'public.resolve_billing_space_for_backend(uuid,uuid)') IS NOT NULL"
@@ -660,11 +690,14 @@ class Store:
             return "free" if promotion.is_grant(row) else row["plan"]
 
     def run_limits(self, run):
-        with self.tx(write=False) as db:
+        with self.single() as db:
             plan = db.execute(
                 text("SELECT plan FROM billing WHERE workspace=:w"),
                 {"w": run.get("billing_workspace") or run["workspace"]},
             ).scalar()
+        return self.plan_limits(plan)
+
+    def plan_limits(self, plan):
         return self.usage_policy.get(
             plan,
             {
@@ -964,15 +997,16 @@ class Store:
             if remaining + wallet["balance"] - wallet["reserved"] <= 0:
                 raise BudgetExhausted("Your workspace's included AI allowance has been used.")
             key = digest(user + origin + request_key)
-            if db.execute(text("SELECT id FROM runs WHERE request_key=:k"), {"k": key}).first():
-                raise Denied("This request already has a run. It will not be started twice.")
-            count = db.execute(
+            repeated, count = db.execute(
                 text(
-                    "SELECT count(*) FROM runs WHERE billing_workspace=:w AND "
-                    "state='active' AND expires>:now"
+                    "SELECT (SELECT count(*) FROM runs WHERE request_key=:k),"
+                    "(SELECT count(*) FROM runs WHERE billing_workspace=:w AND "
+                    "state='active' AND expires>:now)"
                 ),
-                {"w": workspace, "now": now},
-            ).scalar()
+                {"k": key, "w": workspace, "now": now},
+            ).one()
+            if repeated:
+                raise Denied("This request already has a run. It will not be started twice.")
             if count >= row["concurrency"]:
                 raise RunBusy("This workspace is at its concurrent build limit.")
             run_seconds = self.usage_policy.get(row["plan"], {}).get("run_seconds", 7200)
@@ -996,7 +1030,13 @@ class Store:
                     "key": key,
                 },
             )
-        return {"id": run_id, "token": token, "expires": expires, "run_seconds": run_seconds}
+        return {
+            "id": run_id,
+            "token": token,
+            "expires": expires,
+            "run_seconds": run_seconds,
+            "limits": self.plan_limits(row["plan"]),
+        }
 
     def run_for_request(self, user, workspace, request_key):
         """The run created for this user, originating workspace and request key, if any."""
@@ -1040,7 +1080,7 @@ class Store:
             )
 
     def run(self, token):
-        with self.tx(write=False) as db:
+        with self.single() as db:
             row = (
                 db.execute(
                     text(
@@ -1091,8 +1131,20 @@ class Store:
             )
             workspace = account if personal else root
             row = self.refresh_free(db, self.billing_lock(db, workspace))
+            # One read after the billing lock, so every count below is settled for this request.
             fresh = (
-                db.execute(text("SELECT state,expires FROM runs WHERE id=:id"), {"id": run["id"]})
+                db.execute(
+                    text(
+                        "SELECT r.state,r.expires,r.billing_workspace,"
+                        "(SELECT count(*) FROM inference i WHERE i.run_id=r.id) AS calls,"
+                        "(SELECT count(*) FROM inference i WHERE i.run_id=r.id "
+                        "AND i.state='pending') AS pending,"
+                        "(SELECT count(*) FROM runs o WHERE o.billing_workspace=:w AND "
+                        "o.state='active' AND o.expires>:now AND o.id<>r.id) AS others "
+                        "FROM runs r WHERE r.id=:id"
+                    ),
+                    {"id": run["id"], "w": workspace, "now": int(time.time())},
+                )
                 .mappings()
                 .one()
             )
@@ -1114,27 +1166,22 @@ class Store:
                 )
             if not self.usable_allowance(row, run["user_id"]):
                 raise Denied("Your subscription is not active.")
-            if db.execute(
-                text("SELECT id FROM inference WHERE run_id=:run AND state='pending' LIMIT 1"),
-                {"run": run["id"]},
-            ).first():
+            if fresh["pending"]:
                 raise Denied(
                     "This build already has a model request running. Wait before retrying."
                 )
-            calls = db.execute(
-                text("SELECT count(*) FROM inference WHERE run_id=:id"), {"id": run["id"]}
-            ).scalar()
             cap = self.usage_policy.get(row["plan"], {}).get("run_calls", 120)
-            if calls >= cap:
+            if fresh["calls"] >= cap:
                 raise Denied("This workflow reached its model-call limit. Start a smaller task.")
             wallet = self.wallet(db, workspace)
             if wallet["balance"] < 0:
                 raise Denied("AI credits require billing review after a refund or dispute.")
             base = min(amount, max(0, row["allowance"] - row["spent"] - row["reserved"]))
+            space = None
             if row["plan"] in self.usage_policy:
                 period, _ = budgets.billing_month(row)
-                used = budgets.totals(db, "workspace:" + workspace, period)["used"]
-                base = min(amount, max(0, self.usage_policy[row["plan"]]["budget"] - used))
+                space = budgets.totals(db, "workspace:" + workspace, period)
+                base = min(amount, max(0, self.usage_policy[row["plan"]]["budget"] - space["used"]))
             credit = amount - base
             if row["plan"] == "free" and credit:
                 raise BudgetExhausted(
@@ -1144,21 +1191,15 @@ class Store:
                 raise ShortOfBudget(
                     "Not enough included AI remains for this request. No overage charged."
                 )
-            active = db.execute(
-                text(
-                    "SELECT COUNT(*) FROM runs WHERE billing_workspace=:w AND "
-                    "state='active' AND expires>:now AND id<>:id"
-                ),
-                {"w": workspace, "now": int(time.time()), "id": run["id"]},
-            ).scalar()
-            if active >= row["concurrency"]:
+            if fresh["others"] >= row["concurrency"]:
                 raise RunBusy("Your team's shared workflow limit is reached.")
-            db.execute(
-                text("UPDATE runs SET billing_workspace=:w WHERE id=:id"),
-                {"w": workspace, "id": run["id"]},
-            )
+            if fresh["billing_workspace"] != workspace:
+                db.execute(
+                    text("UPDATE runs SET billing_workspace=:w WHERE id=:id"),
+                    {"w": workspace, "id": run["id"]},
+                )
             try:
-                budgets.reserve(self, db, row, identifier, amount, base)
+                company = budgets.reserve(self, db, row, identifier, amount, base, space)
             except BudgetDenied:
                 raise  # already a typed Denied (BudgetExhausted)
             db.execute(
@@ -1211,11 +1252,15 @@ class Store:
                     ),
                 },
             )
-            db.execute(
-                text("UPDATE wallets SET reserved=reserved+:n WHERE workspace=:w"),
-                {"n": credit, "w": workspace},
-            )
-        self.budget_health()
+            if credit:
+                db.execute(
+                    text("UPDATE wallets SET reserved=reserved+:n WHERE workspace=:w"),
+                    {"n": credit, "w": workspace},
+                )
+        # Only a reservation raises the company total, so below the first alert there is
+        # nothing to record and no reason to take the company lock a second time.
+        if company * 100 >= self.company_budget * budgets.ALERTS[0]:
+            self.budget_health()
         return identifier, None
 
     def settle(self, identifier, actual, response=None, usage=None):
@@ -1250,19 +1295,20 @@ class Store:
                 text("UPDATE inference_details SET usage=:usage WHERE id=:id"),
                 {"id": identifier, "usage": json.dumps(usage)},
             )
-            self.wallet(db, row["workspace"])
-            db.execute(
-                text(
-                    "UPDATE wallets SET "
-                    "reserved=reserved-:reserved,balance=balance-:charge "
-                    "WHERE workspace=:w"
-                ),
-                {
-                    "reserved": entry["credit_reserved"],
-                    "charge": credit_charge,
-                    "w": row["workspace"],
-                },
-            )
+            if entry["credit_reserved"] or credit_charge:
+                self.wallet(db, row["workspace"])
+                db.execute(
+                    text(
+                        "UPDATE wallets SET "
+                        "reserved=reserved-:reserved,balance=balance-:charge "
+                        "WHERE workspace=:w"
+                    ),
+                    {
+                        "reserved": entry["credit_reserved"],
+                        "charge": credit_charge,
+                        "w": row["workspace"],
+                    },
+                )
             if row["period_start"] == entry["period_start"]:
                 db.execute(
                     text(
@@ -1295,7 +1341,7 @@ class Store:
             )
 
     def reconcile_expired(self):
-        with self.tx() as db:
+        with self.single() as db:
             entries = db.execute(
                 text(
                     "SELECT inference.id FROM inference JOIN runs ON "
@@ -1310,21 +1356,20 @@ class Store:
     def rate_limit(self, key, limit=60, seconds=60):
         now = int(time.time())
         key = digest(key + str(now // seconds))
-        with self.tx() as db:
-            db.execute(
+        with self.single() as db:
+            count = db.execute(
                 text(
                     "INSERT INTO limits VALUES(:id,1,:expires) ON "
-                    "CONFLICT(id) DO UPDATE SET count=limits.count+1"
+                    "CONFLICT(id) DO UPDATE SET count=limits.count+1 RETURNING count"
                 ),
                 {"id": key, "expires": now + seconds},
-            )
-            count = db.execute(text("SELECT count FROM limits WHERE id=:id"), {"id": key}).scalar()
-            if count > limit:
-                raise RateLimited(seconds - now % seconds)
+            ).scalar_one()
+        if count > limit:
+            raise RateLimited(seconds - now % seconds)
 
     def session(self, token, payload=None, lifetime=3600):
         identifier = digest(token)
-        with self.tx(write=payload is not None) as db:
+        with self.single() as db:
             if payload is not None:
                 encrypted = self.cipher.encrypt(json.dumps(payload).encode()).decode()
                 db.execute(

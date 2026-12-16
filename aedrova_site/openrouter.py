@@ -74,7 +74,7 @@ def revision(config, store, workspace):
 
 def restrictions(store, workspace):
     workspace = canonical(workspace)
-    with store.tx() as db:
+    with store.single() as db:
         value = db.scalar(
             text("SELECT policy FROM model_policy WHERE workspace=:w"), {"w": workspace}
         )
@@ -201,7 +201,7 @@ def select(config, store, workspace, plan, choice=None, tier="Balanced", *, task
         if choice in rows:
             return rows[choice]
         raise Denied("Selected model unavailable. Choose another model or Aedrova Auto.")
-    with store.tx() as db:
+    with store.single() as db:
         blocked = set(
             db.scalars(
                 text("SELECT model FROM model_outage WHERE until_time>:now"),

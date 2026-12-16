@@ -223,11 +223,12 @@ async def authorize_run(request: Request, provider, config, store, identity):
     (user, context), rows = await together(member(), routes())
     if not config.managed_ai_for(context["billing_workspace"]):
         raise Denied("AI pilot access requires an independent workspace.")
-    plan, _ = await together(
+    plan, _, run["limits"] = await together(
         asyncio.to_thread(
             store.member_plan, run["workspace"], user["id"], context["billing_workspace"]
         ),
         asyncio.to_thread(store.rate_limit, "inference:" + run["id"], limit=120),
+        asyncio.to_thread(store.run_limits, run),
     )
     if bool(session.get("router")) != config.openrouter_enabled:
         raise Denied("Model configuration changed. Start a fresh run.")
@@ -301,7 +302,7 @@ async def counted_input(body, provider, headers, config):
 async def inference(request: Request, provider, config, store, identity, *, compact=False):
     received = time.monotonic()
     run = await authorize_run(request, provider, config, store, identity)
-    limits = await asyncio.to_thread(store.run_limits, run)
+    limits = run["limits"]
     raw = await request.body()
     if len(raw) > 8 * 1024 * 1024:
         raise Denied("Model request exceeds the 8 MiB limit.")
