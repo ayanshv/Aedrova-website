@@ -14,6 +14,7 @@ class FakeFunctions:
     def __init__(self):
         self.roles, self.buds, self.messages, self.team_calls = {}, {}, {}, []
         self.reports = {}
+        self.channel_messages, self.channel_states, self.channel_replies = {}, [], {}
 
     def bud_team_for_backend(self, workspace):
         self.team_calls.append(workspace)
@@ -41,6 +42,36 @@ class FakeFunctions:
             "owner": owner,
             "body": body,
             "avatar": avatar,
+        }
+        return id
+
+    def bud_channel_access(self, workspace, user, prompt):
+        message = self.channel_messages.get(prompt)
+        if message is None or message["workspace"] != workspace:
+            return None
+        member = self.roles.get((workspace, user)) in ("owner", "admin", "member")
+        return {
+            "channel": message["channel"],
+            "thread": message.get("thread"),
+            "sender": message["sender"],
+            "unsent": bool(message.get("unsent")),
+            "readable": member and user in message["readers"],
+        }
+
+    def set_bud_channel_task(self, task, workspace, dot, user, prompt, state):
+        self.channel_states.append((task, state))
+
+    def post_bud_channel_reply(self, id, workspace, dot, user, prompt, body, avatar, cards):
+        if id in self.channel_replies:
+            return id
+        self.channel_replies[id] = {
+            "workspace": workspace,
+            "dot": dot,
+            "user": user,
+            "prompt": prompt,
+            "body": body,
+            "avatar": avatar,
+            "cards": cards,
         }
         return id
 

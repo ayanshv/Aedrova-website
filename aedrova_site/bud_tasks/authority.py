@@ -119,6 +119,16 @@ class Authority:
             return role in MEMBER_ROLES
         return role in APPROVER_ROLES and self.role(workspace, assigned_by) is not None
 
+    def channel_access(self, workspace, user, prompt):
+        """Where a mention is and whether this person may read there, or None when the
+        message is not in this workspace (or is not saved yet)."""
+        found = self._call(
+            "bud_channel_access",
+            {"workspace": workspace, "user": user, "prompt": prompt},
+            write=False,
+        )
+        return found if isinstance(found, dict) else None
+
     def post_reply(self, task, report=None):
         if report is None:
             result = task.get("result")
