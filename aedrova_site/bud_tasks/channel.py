@@ -4,10 +4,14 @@ checks that keep other people's words and secrets out of it.
 The server reads the message itself, with the caller's sign-in, so the database's read rules
 decide what it can see. Nothing the app sends is trusted except the message's id."""
 
+import logging
 import re
 from urllib.parse import urlencode
 
+from aedrova_site.bud_tasks.store import TERMINAL
 from aedrova_site.credential_patterns import credential_rules
+
+LOG = logging.getLogger(__name__)
 
 REQUEST_LIMIT = 4000
 BACKGROUND_MESSAGES = 20
@@ -63,3 +67,61 @@ def background(identity, token, row, asker):
         )
         used += len(body)
     return kept[::-1]
+
+
+# What everyone in the conversation sees. The worker's steps, files and errors stay private.
+PUBLIC_STATE = {
+    "assigned": "queued",
+    "planning": "working",
+    "running": "working",
+    "waiting_for_children": "working",
+    "awaiting_approval": "needs_approval",
+    "waiting_for_app": "needs_app",
+    "completed": "done",
+    "failed": "failed",
+    "blocked": "failed",
+    "cancelled": "stopped",
+}
+# A delegated part waiting on a person is shown on the task the person asked for.
+LIFTED = {"awaiting_approval": "needs_approval", "waiting_for_app": "needs_app"}
+
+
+def announce(service, task, state):
+    """Publish a state for a channel task. A refusal or outage is logged by type only: the
+    line may be late, but the task itself carries on."""
+    try:
+        service.authority.set_channel_task(task, state)
+    except Exception as error:
+        LOG.warning(
+            "Channel task %s: its state was not published (%s)", task["id"], type(error).__name__
+        )
+
+
+def publisher(service):
+    """A ``TaskStore.moved`` hook that mirrors channel tasks' states into their conversation.
+
+    ``service`` is read at call time (it has ``tasks`` and ``authority``). It writes through the
+    authority's own connection, so nothing it does can roll the task's move back."""
+
+    def publish(db, task, state):
+        try:
+            if task["parent_id"] is not None:
+                root = service.tasks._get(db, task["parent_id"])
+                if root["origin"] != "channel" or root["state"] in TERMINAL:
+                    return
+                before, after = LIFTED.get(task["state"]), LIFTED.get(state)
+                if before == after:
+                    return
+                shown = after or "working"
+            else:
+                root = task
+                if task["origin"] != "channel":
+                    return
+                if PUBLIC_STATE[task["state"]] == PUBLIC_STATE[state]:
+                    return
+                shown = PUBLIC_STATE[state]
+            announce(service, root, shown)
+        except Exception as error:
+            LOG.warning("Channel task state not published (%s)", type(error).__name__)
+
+    return publish

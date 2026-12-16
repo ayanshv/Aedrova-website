@@ -244,3 +244,87 @@ def test_channel_tasks_require_bud_tasks():
     config = Config(database="sqlite://", bud_channel_tasks=True, bud_tasks_enabled=False)
     with pytest.raises(ValueError, match="Channel Bud tasks require Bud tasks."):
         config.validate()
+
+
+def published(e):
+    return [state for _, state in e.functions.channel_states]
+
+
+def test_creating_a_channel_task_publishes_queued(env, mention):
+    task = start(env).json()["task"]
+    assert env.functions.channel_states == [(task["id"], "queued")]
+    start(env)  # a retry makes no second task and publishes nothing new
+    assert len(env.functions.channel_states) == 1
+
+
+def test_a_run_publishes_each_public_state_once(env, mention):
+    task = start(env).json()["task"]["id"]
+    env.tasks.transition(task, "planning")
+    env.tasks.transition(task, "running")
+    env.tasks.request_approval(task, 1, "Close issue #4")
+    approval = env.tasks.pending_approval(task)
+    env.tasks.decide(approval["id"], env.asker, True)
+    env.tasks.transition(task, "waiting_for_app")
+    env.tasks.cancel(task, env.asker)
+    assert published(env) == [
+        "queued",
+        "working",
+        "needs_approval",
+        "working",
+        "needs_app",
+        "stopped",
+    ]
+
+
+def test_completed_failed_and_blocked_publish_done_and_failed(env):
+    done = start(env, env.say(env.asker, "@Pebble " + REQUEST)).json()["task"]["id"]
+    env.tasks.transition(done, "running")
+    env.tasks.transition(done, "completed", result={"report": "Made it."})
+    broken = start(env, env.say(env.asker, "@Pebble " + REQUEST)).json()["task"]["id"]
+    env.tasks.transition(broken, "running")
+    env.tasks.transition(broken, "blocked", error="Waiting")
+    states = dict(env.functions.channel_states)
+    assert states[done] == "done" and states[broken] == "failed"
+
+
+def test_a_private_chat_task_publishes_nothing(env):
+    env.functions.roles[(env.workspace, env.asker)] = "member"
+    body = {
+        "workspace": env.workspace,
+        "dot": env.dot,
+        "request": "Summarize the pull requests",
+        "question": str(uuid4()),
+    }
+    task = call(env, "POST", "/api/buds/tasks", env.asker, json=body).json()["task"]["id"]
+    env.tasks.transition(task, "running")
+    env.tasks.transition(task, "completed", result={"report": "Done."})
+    assert env.functions.channel_states == []
+
+
+def test_a_part_waiting_for_approval_shows_on_the_parent(env, mention):
+    parent = start(env).json()["task"]["id"]
+    env.tasks.lease("worker-p")
+    env.tasks.transition(parent, "running", worker_id="worker-p")
+    parts = [{"dot": env.dot, "request": "Draft it", "title": "Draft"}]
+    child = env.tasks.create_children(parent, parts, worker_id="worker-p")[0]["id"]
+    env.tasks.lease("worker-c")
+    env.tasks.transition(child, "running", worker_id="worker-c")
+    env.tasks.request_approval(child, 1, "Edit the doc", worker_id="worker-c")
+    assert published(env)[-1] == "needs_approval"
+    assert {task for task, _ in env.functions.channel_states} == {parent}
+    env.tasks.decide(env.tasks.pending_approval(child)["id"], env.asker, True)
+    assert published(env)[-2:] == ["needs_approval", "working"]
+    assert env.tasks.get(parent)["state"] == "waiting_for_children"
+
+
+def test_a_refused_publish_never_undoes_the_state_change(env, mention, caplog):
+    task = start(env).json()["task"]["id"]
+
+    def refuse(**_kwargs):
+        raise Denied("You are no longer a member of this workspace.")
+
+    env.functions.set_bud_channel_task = refuse
+    env.tasks.transition(task, "running")
+    assert env.tasks.get(task)["state"] == "running"
+    assert "no longer a member" not in caplog.text
+    assert "Denied" in caplog.text

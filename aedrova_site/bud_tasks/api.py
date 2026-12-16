@@ -165,6 +165,7 @@ def install(app, config, store, identity, auth):
         tasks=TaskStore(store), activity=Activity(store), authority=Authority(store)
     )
     app.state.bud_tasks = service
+    service.tasks.moved.append(channel.publisher(service))
 
     def signed_in(request, *, change=False):
         """The caller's token; anonymous callers are refused before the flag is consulted."""
@@ -367,6 +368,7 @@ def install(app, config, store, identity, auth):
         )
         team = _Team(service.authority, workspace)
         if created:
+            channel.announce(service, task, "queued")
             service.activity.record(
                 workspace,
                 "person",

@@ -31,7 +31,7 @@ REFUSALS = {
     "23505": ALREADY_POSTED,
     "AB404": NO_GENERAL,  # custom class: P0003 is Postgres's too_many_rows
 }
-CASTS = {"body": "text", "avatar": "jsonb"}
+CASTS = {"body": "text", "avatar": "jsonb", "cards": "jsonb", "state": "text"}
 
 
 def denial(error):
@@ -53,7 +53,7 @@ def monitor_report_id(task_id):
 def _bound(key, value):
     if value is None:
         return None
-    return json.dumps(value) if key == "avatar" else str(value)
+    return json.dumps(value) if key in ("avatar", "cards") else str(value)
 
 
 def _body(text):
@@ -128,6 +128,21 @@ class Authority:
             write=False,
         )
         return found if isinstance(found, dict) else None
+
+    def set_channel_task(self, task, state):
+        """Show a channel task's public state to everyone who can read its conversation."""
+        self._call(
+            "set_bud_channel_task",
+            {
+                "task": task["id"],
+                "workspace": task["workspace"],
+                "dot": task["dot"],
+                "user": task["assigned_by"],
+                "prompt": task["reply_to"],
+                "state": state,
+            },
+            write=True,
+        )
 
     def post_reply(self, task, report=None):
         if report is None:

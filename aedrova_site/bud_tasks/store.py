@@ -198,6 +198,9 @@ class TaskStore:
         self.store, self.clock = store, clock
         # Called as hook(db, task_id) inside the transaction that ends a task (see _move).
         self.ended = []
+        # Called as hook(db, task, state) as a task moves to ``state``; ``task`` is its row
+        # from before the move. A failing hook must never undo the move (see channel.publisher).
+        self.moved = []
         with store.tx() as db:
             if self.postgres:
                 db.execute(text("SELECT pg_advisory_xact_lock(73114011)"))
@@ -279,6 +282,8 @@ class TaskStore:
         if state not in LEASABLE:
             assignments += ", lease_owner=NULL, lease_until=NULL"
         db.execute(text(f"UPDATE bud_tasks SET {assignments} WHERE id=:id"), values)
+        for hook in self.moved:
+            hook(db, task, state)
         if state in TERMINAL:
             for hook in self.ended:
                 hook(db, task["id"])

@@ -12,8 +12,10 @@ import socket
 import sys
 import threading
 import time
+from types import SimpleNamespace
 from uuid import uuid4
 
+from aedrova_site.bud_tasks import channel
 from aedrova_site.bud_tasks.loop import Deps, run_task
 from aedrova_site.bud_tasks.store import LeaseLost
 from aedrova_site.config import Config
@@ -65,6 +67,8 @@ def build_deps(config):
     tasks, activity, authority = TaskStore(store), Activity(store), Authority(store)
     devices = DeviceStore(store)
     devices.attach(tasks)  # a task that ends expires its browser steps
+    # A channel task's state shows in its conversation.
+    tasks.moved.append(channel.publisher(SimpleNamespace(tasks=tasks, authority=authority)))
     monitors = MonitorStore(store)
     deps = Deps(
         tasks=tasks,
