@@ -16,6 +16,7 @@ from aedrova_site.bud_providers import (
     META,
     RETIRED,
     ReadProvider,
+    connection_provider,
     descriptor,
     fits,
     is_browser,
@@ -691,7 +692,7 @@ def install(app, dots, auth):
                     "consent": consent(key),
                     "available": dots.config.dots_enabled,
                     "oauth_available": service.oauth.available(key),
-                    "oauth_supported": key in PROVIDERS or is_mcp(key),
+                    "oauth_supported": connection_provider(key) in PROVIDERS or is_mcp(key),
                     "oauth_setup_hint": service.oauth.setup_hint(key),
                     "managed_available": key == "search"
                     and (service.research.available or bool(dots.config.search_bud_key))

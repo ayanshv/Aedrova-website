@@ -266,9 +266,39 @@ META = {
     "vercel": Meta("native", {"builder": True, "product": False}),
     "linear": Meta("mcp", {"product": True, "builder": True}),
     "google": Meta("native", {}),
-    "google_docs": Meta("native", {"product": True, "research": True, "marketing": True}),
-    "google_slides": Meta("native", {"product": True, "marketing": True}),
-    "google_sheets": Meta("native", {"finance": True, "product": True, "marketing": True}),
+    "google_docs": Meta(
+        "native",
+        {
+            "product": True,
+            "research": True,
+            "marketing": True,
+            "builder": False,
+            "designer": False,
+            "finance": False,
+        },
+    ),
+    "google_slides": Meta(
+        "native",
+        {
+            "product": True,
+            "marketing": True,
+            "builder": False,
+            "designer": False,
+            "finance": False,
+            "research": False,
+        },
+    ),
+    "google_sheets": Meta(
+        "native",
+        {
+            "finance": True,
+            "product": True,
+            "marketing": True,
+            "builder": False,
+            "designer": False,
+            "research": False,
+        },
+    ),
 }
 
 

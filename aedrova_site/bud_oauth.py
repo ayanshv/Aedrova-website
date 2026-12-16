@@ -178,6 +178,7 @@ class BudOAuth:
     def setup_hint(self, provider):
         if is_google(provider) and not self.config.google_docs_enabled:
             return "Google tools are not available yet."
+        provider = connection_provider(provider)  # Docs, Slides and Sheets share one sign-in
         if self.config.buffer_primary_social and provider in {"instagram", "tiktok"}:
             return "Connect Instagram and TikTok through Buffer."
         if provider == "buffer" and not self.config.social_publishing_enabled:
