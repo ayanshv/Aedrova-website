@@ -9,7 +9,8 @@ from sqlalchemy import text
 from test_dots import system as dot_system  # noqa: F401
 
 from aedrova_site.bud_connections import BudConnections
-from aedrova_site.bud_providers import ReadProvider, validate_resource
+from aedrova_site.bud_providers import GOOGLE_APPS, META, ReadProvider, fits, validate_resource
+from aedrova_site.bud_roles import ROLES
 from aedrova_site.store import Denied
 
 
@@ -738,3 +739,16 @@ def test_mcp_connection_on_the_direct_read_route_is_refused_cleanly(connections,
     name = "Linear" if provider == "linear" else "Supabase"
     with pytest.raises(Denied, match=name + " tools run inside the Bud's work"):
         service.execute("session", dot["workspace_id"], dot["id"], connection + ".issues")
+
+
+@pytest.mark.parametrize("app", GOOGLE_APPS)
+def test_every_bud_role_fits_the_google_apps(app):
+    for role in ROLES:
+        assert fits(app, role), (app, role)
+        assert role in META[app].roles
+
+
+def test_google_apps_keep_their_recommended_roles():
+    assert META["google_docs"].roles["research"] is True
+    assert META["google_sheets"].roles["finance"] is True
+    assert META["google_docs"].roles["builder"] is False

@@ -84,7 +84,7 @@ def classification(path):
         return "public-bounded-submission"
     if path.startswith("/gateway/"):
         return "scoped-build-token-and-entitlement"
-    if path.startswith("/api/"):
+    if path.startswith("/api/") or path == "/buds/google/picker":
         return "user-session-or-bearer-and-resource-authorization"
     return "UNCLASSIFIED"
 

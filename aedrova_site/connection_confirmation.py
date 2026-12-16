@@ -16,6 +16,10 @@ COPY = {
     "search": "can now find web sources for your selected research topic.",
     "vercel": "can now check your project and recent deployments.",
     "linear": "can now read your Linear teams, projects, issues and comments.",
+    "google": "can now use the Google files you pick and the ones it creates.",
+    "google_docs": "can now use the Google Docs you pick and the ones it creates.",
+    "google_slides": "can now use the Google Slides you pick and the ones it creates.",
+    "google_sheets": "can now use the Google Sheets you pick and the ones it creates.",
 }
 COPY.update(
     {

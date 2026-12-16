@@ -95,6 +95,13 @@ class Config:
     # tool pins are re-captured from a live connection.
     linear_mcp: bool = False
     supabase_mcp: bool = False
+    # Google Docs, Slides and Sheets share one Google connection; everything Google stays hidden
+    # until the flag is on.
+    google_docs_enabled: bool = False
+    google_bud_client_id: str = ""
+    google_bud_client_secret: str = field(default="", repr=False)
+    google_picker_api_key: str = field(default="", repr=False)
+    google_picker_app_id: str = ""
     search_bud_key: str = field(default="", repr=False)
     search_bud_daily_limit: int = 100
     search_bud_workspace_daily_limit: int = 10
