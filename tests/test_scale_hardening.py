@@ -76,6 +76,7 @@ def test_authorization_database_operations_never_run_on_event_loop_thread():
         rate_limit=lambda *a, **kw: worker(None),
         member_plan=lambda *args: worker("monthly"),
         development_workspace=lambda workspace: worker(False),
+        run_limits=lambda run: worker({}),
     )
     identity = SimpleNamespace(
         billing_context=lambda token, workspace, **_kw: {"billing_workspace": workspace},
@@ -91,7 +92,7 @@ def test_authorization_database_operations_never_run_on_event_loop_thread():
             identity,
         )
     )
-    assert len(calls) == 6 and all(identifier != main for identifier in calls)
+    assert len(calls) == 7 and all(identifier != main for identifier in calls)
 
 
 def test_admission_bounds_burst_and_releases_slots_on_cancellation():
@@ -154,7 +155,7 @@ def test_readiness_database_failure_is_recoverable_and_liveness_survives(tmp_pat
         def unavailable(**kw):
             raise OperationalError("private SQL", {"token": "private-token"}, Exception("offline"))
 
-        monkeypatch.setattr(app.state.store, "tx", unavailable)
+        monkeypatch.setattr(app.state.store.engine, "connect", unavailable)
         assert client.get("/health/ready").status_code == 503
         assert client.get("/health").status_code == 200
         result = client.get("/api/session")
