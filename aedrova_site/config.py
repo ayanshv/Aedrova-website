@@ -121,6 +121,8 @@ class Config:
     ai_pilot_workspace: str = ""
     development_ai: bool = False
     bud_tasks_enabled: bool = False
+    # A Bud mentioned in a channel may start a task there (needs bud_tasks_enabled).
+    bud_channel_tasks: bool = False
     bud_model_provider: str = "openai"
     # Included AI (the coding gateway, research, translations): "openai" or "azure".
     ai_provider: str = "openai"
@@ -466,6 +468,8 @@ class Config:
             )
         if type(self.bud_task_max_steps) is not int or not 1 <= self.bud_task_max_steps <= 200:
             raise ValueError("Configure a bounded Bud task step limit between 1 and 200.")
+        if self.bud_channel_tasks and not self.bud_tasks_enabled:
+            raise ValueError("Channel Bud tasks require Bud tasks.")
         if self.bud_tasks_enabled and not self.openrouter_enabled:
             if "codex" not in self.models:
                 raise ValueError("Bud tasks require approved codex model rates.")

@@ -72,6 +72,8 @@ services:
         value: "false"
       - key: AEDROVA_BUD_TASKS_ENABLED
         value: "false"
+      - key: AEDROVA_BUD_CHANNEL_TASKS
+        value: "false"
   - type: worker
     name: aedrova-bud-worker
     runtime: docker
@@ -142,4 +144,6 @@ services:
       - key: AEDROVA_SUPABASE_MCP
         value: "false"
       - key: AEDROVA_BUD_TASKS_ENABLED
+        value: "false"
+      - key: AEDROVA_BUD_CHANNEL_TASKS
         value: "false"

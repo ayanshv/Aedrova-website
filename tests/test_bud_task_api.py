@@ -286,6 +286,7 @@ def test_disabled_flag_hides_endpoints(env):
     assert call(e, "GET", "/api/buds/features", e.owner).json() == {
         "tasks": False,
         "google_docs": False,
+        "channel_tasks": False,
     }
     assert e.client.get("/api/buds/features").status_code == 403
     missing = e.client.get("/api/does-not-exist")
@@ -329,6 +330,7 @@ def test_disabled_flag_hides_endpoints(env):
     assert call(e, "GET", "/api/buds/features", e.owner).json() == {
         "tasks": True,
         "google_docs": False,
+        "channel_tasks": False,
     }
 
 

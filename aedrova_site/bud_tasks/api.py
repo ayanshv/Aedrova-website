@@ -8,6 +8,7 @@ the app can find the task again for a question after the chat was closed. While
 answers exactly like a route that does not exist.
 """
 
+import json
 import logging
 from types import SimpleNamespace
 from typing import Annotated, Literal
@@ -18,6 +19,7 @@ from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from aedrova_site.bud_tasks import channel
 from aedrova_site.bud_tasks.activity import Activity
 from aedrova_site.bud_tasks.authority import APPROVER_ROLES, Authority
 from aedrova_site.bud_tasks.store import TaskStore
@@ -38,6 +40,8 @@ TASK_FIELDS = (
     "error",
     "origin",
     "reply_to",
+    "channel",
+    "thread",
     "fit",
     "topic",
     "handoff",
@@ -72,6 +76,17 @@ class TaskBody(BaseModel):
     request: str = Field(min_length=1, max_length=4000)
     title: str | None = Field(default=None, max_length=TITLE_LIMIT)
     question: UUID
+
+
+class ChannelTaskBody(BaseModel):
+    model_config = {"extra": "forbid"}
+    workspace: UUID
+    dot: UUID
+    message: UUID  # the mention's messages.id: the server reads it itself
+    avatar: dict = Field(default_factory=dict)
+
+
+AVATAR_LIMIT = 1024
 
 
 class DecisionBody(BaseModel):
@@ -150,6 +165,7 @@ def install(app, config, store, identity, auth):
         tasks=TaskStore(store), activity=Activity(store), authority=Authority(store)
     )
     app.state.bud_tasks = service
+    service.tasks.moved.append(channel.publisher(service))
 
     def signed_in(request, *, change=False):
         """The caller's token; anonymous callers are refused before the flag is consulted."""
@@ -176,7 +192,27 @@ def install(app, config, store, identity, auth):
                 raise HTTPException(404) from None
         if owner != user and not is_admin(task["workspace"], user):
             raise HTTPException(404)
+        if not may_see_channel_task(task, user):
+            raise HTTPException(404)
         return task, user
+
+    def may_see_channel_task(task, user):
+        """False for an admin who cannot read the channel a channel task was asked in. The
+        person who asked, and every other kind of task, are unaffected."""
+        root = task
+        if task["parent_id"] is not None:
+            try:
+                root = service.tasks.get(task["parent_id"])
+            except LookupError:
+                return False
+        if root["origin"] != "channel" or root["assigned_by"] == user:
+            return True
+        try:
+            access = service.authority.channel_access(root["workspace"], user, root["reply_to"])
+        except Exception as error:  # fail closed: a failed check shows nothing
+            log.warning("Channel access check failed: %s", type(error).__name__)
+            return False
+        return bool(access and access["readable"])
 
     def detail(task_id):
         task = service.tasks.get(task_id)
@@ -228,6 +264,7 @@ def install(app, config, store, identity, auth):
         return {
             "tasks": bool(config.bud_tasks_enabled),
             "google_docs": bool(config.google_docs_enabled),
+            "channel_tasks": bool(config.bud_tasks_enabled and config.bud_channel_tasks),
         }
 
     @app.post("/api/buds/tasks")
@@ -282,6 +319,67 @@ def install(app, config, store, identity, auth):
         )
         return {"task": _task_view(task, _Team(service.authority, workspace))}
 
+    @app.post("/api/buds/tasks/channel")
+    def assign_channel(request: Request, body: ChannelTaskBody):
+        token = signed_in(request, change=True)
+        if not config.bud_channel_tasks:
+            raise HTTPException(404)
+        workspace, dot, message = str(body.workspace), str(body.dot), str(body.message)
+        user = identity.require(token, workspace)["id"]
+        store.rate_limit("bud-tasks:" + user, limit=30, seconds=3600)
+        bud = service.authority.check(workspace, user, dot)
+        access = service.authority.channel_access(workspace, user, message)
+        if access is None:
+            return _conflict(channel.STILL_SENDING)
+        if access["unsent"]:
+            raise Denied("This message was removed, so there is nothing to do.")
+        if str(access["sender"]) != user:
+            raise Denied("Only the person who wrote this message can ask for work with it.")
+        if not access["readable"]:
+            raise Denied("You can no longer read this conversation.")
+        row = channel.mention(identity, token, message)
+        if row is None:
+            return _conflict(channel.STILL_SENDING)
+        text = channel.request_text(row["body"], bud.get("name") or "")
+        if not text:
+            raise Denied("Say what you want done after the @name.")
+        if len(text) > channel.REQUEST_LIMIT:
+            raise Denied("That message is too long for a task. Keep it under 4,000 characters.")
+        if credential_rules(text.encode()):
+            raise Denied("Remove any credentials from the task before sending it.")
+        if len(json.dumps(body.avatar).encode()) > AVATAR_LIMIT:
+            raise Denied("That Bud's picture settings are too large.")
+        context = identity.billing_context(token, workspace)
+        first = next((line.strip() for line in text.splitlines() if line.strip()), "Bud task")
+        task, created = service.tasks.create_for_question(
+            workspace,
+            dot,
+            user,
+            text,
+            title=first[:TITLE_LIMIT],
+            billing_workspace=context["billing_workspace"],
+            reply_to=message,
+            channel={
+                "channel": access["channel"],
+                "thread": access.get("thread"),
+                "avatar": body.avatar,
+                "background": channel.background(identity, token, row, user),
+            },
+        )
+        team = _Team(service.authority, workspace)
+        if created:
+            channel.announce(service, task, "queued")
+            service.activity.record(
+                workspace,
+                "person",
+                user,
+                "task_assigned",
+                task["title"],
+                task=task["id"],
+                visible_to="channel:" + str(access["channel"]),
+            )
+        return {"task": _task_view(task, team)}
+
     @app.get("/api/buds/tasks")
     def listing(request: Request, workspace: UUID, dot: UUID | None = None):
         token = signed_in(request)
@@ -295,7 +393,7 @@ def install(app, config, store, identity, auth):
             top_level=True,
         )
         team = _Team(service.authority, workspace)
-        return {"items": [_task_view(row, team) for row in rows]}
+        return {"items": [_task_view(row, team) for row in rows if may_see_channel_task(row, user)]}
 
     @app.get("/api/buds/tasks/{task_id}")
     def read(request: Request, task_id: UUID):
@@ -322,6 +420,8 @@ def install(app, config, store, identity, auth):
         # A delegated part carries its parent's assigner, so the same people decide its steps.
         if not service.authority.can_approve(task["workspace"], user, task["assigned_by"]):
             raise Denied("Only the person who assigned this task or a workspace admin can decide.")
+        if not may_see_channel_task(task, user):
+            raise HTTPException(404)
         try:
             service.tasks.decide(approval["id"], user, body.approve)
         except ValueError:

@@ -31,7 +31,7 @@ REFUSALS = {
     "23505": ALREADY_POSTED,
     "AB404": NO_GENERAL,  # custom class: P0003 is Postgres's too_many_rows
 }
-CASTS = {"body": "text", "avatar": "jsonb"}
+CASTS = {"body": "text", "avatar": "jsonb", "cards": "jsonb", "state": "text"}
 
 
 def denial(error):
@@ -50,10 +50,15 @@ def monitor_report_id(task_id):
     return str(uuid5(NAMESPACE_URL, f"aedrova:bud-monitor-report:{task_id}"))
 
 
+def channel_reply_id(task_id):
+    """One answer per channel task, so a resumed run posts to the same id."""
+    return str(uuid5(NAMESPACE_URL, f"aedrova:bud-channel-reply:{task_id}"))
+
+
 def _bound(key, value):
     if value is None:
         return None
-    return json.dumps(value) if key == "avatar" else str(value)
+    return json.dumps(value) if key in ("avatar", "cards") else str(value)
 
 
 def _body(text):
@@ -118,6 +123,50 @@ class Authority:
         if str(user) == str(assigned_by):
             return role in MEMBER_ROLES
         return role in APPROVER_ROLES and self.role(workspace, assigned_by) is not None
+
+    def channel_access(self, workspace, user, prompt):
+        """Where a mention is and whether this person may read there, or None when the
+        message is not in this workspace (or is not saved yet)."""
+        found = self._call(
+            "bud_channel_access",
+            {"workspace": workspace, "user": user, "prompt": prompt},
+            write=False,
+        )
+        return found if isinstance(found, dict) else None
+
+    def post_channel_reply(self, task, report, cards):
+        """Post a channel task's answer beside the mention that asked for it."""
+        return str(
+            self._call(
+                "post_bud_channel_reply",
+                {
+                    "id": channel_reply_id(task["id"]),
+                    "workspace": task["workspace"],
+                    "dot": task["dot"],
+                    "user": task["assigned_by"],
+                    "prompt": task["reply_to"],
+                    "body": _body(report),
+                    "avatar": task.get("avatar") or {},
+                    "cards": cards,
+                },
+                write=True,
+            )
+        )
+
+    def set_channel_task(self, task, state):
+        """Show a channel task's public state to everyone who can read its conversation."""
+        self._call(
+            "set_bud_channel_task",
+            {
+                "task": task["id"],
+                "workspace": task["workspace"],
+                "dot": task["dot"],
+                "user": task["assigned_by"],
+                "prompt": task["reply_to"],
+                "state": state,
+            },
+            write=True,
+        )
 
     def post_reply(self, task, report=None):
         if report is None:
