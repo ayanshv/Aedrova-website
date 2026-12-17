@@ -158,8 +158,8 @@ def test_public_web_without_hn(monkeypatch):
     with httpx.Client(transport=httpx.MockTransport(respond)) as client:
         job = dict(objective="robotics", context="clinical", source="Public web")
         result = search(client, job)
-        assert "dev.to/robotics" in result["body"] and len(hosts) == 5
-        assert result["checked"] == 2 and result["unavailable"] == 4
+        assert "dev.to/robotics" in result["body"] and len(hosts) == 6
+        assert result["checked"] == 2 and result["unavailable"] == 5
         assert not search(client, dict(job, seen=result["seen"]))["novel"]
 
 
@@ -192,6 +192,7 @@ def test_excerpt_display():
 def test_public_discovery_follows_relevant_external_links(monkeypatch):
     from aedrova_site.bud_tasks import discovery
 
+    monkeypatch.setattr(discovery, "discover_web", lambda *_: [])
     seed = "https://independent.example/news"
     article = "https://newsite.example/report"
     monkeypatch.setattr(discovery, "index", lambda *_: [("Robotics events", seed)])
@@ -227,3 +228,30 @@ def test_omit_site_action_errors(apostrophe):
     from aedrova_site.bud_tasks.discovery import useful
 
     assert not useful(f"You can{apostrophe}t perform that action at this time.", "Robotics")
+
+
+def test_general_search_can_discover_unlisted_domain_without_vertical_indexes(monkeypatch):
+    from aedrova_site.bud_tasks.discovery import search
+
+    def respond(request):
+        assert request.url.host == "html.duckduckgo.com"
+        assert dict(request.url.params) == {"q": "robotics"}
+        return httpx.Response(
+            200,
+            text=(
+                '<a class="result__a" href="//duckduckgo.com/l/?uddg='
+                'https%3A%2F%2Fstudio.example%2Ffund">'
+                "Robotics <b>fund</b></a>"
+                '<a class="result__a" href="https://private.internal/">Robotics</a>'
+            ),
+        )
+
+    def read(url, previous):
+        assert url == "https://studio.example/fund"
+        return {}, ["Robotics accelerator applications are open this weekend."]
+
+    monkeypatch.setattr(pages, "read_page", read)
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        result = search(client, dict(source="Public web", objective="robotics", context="private"))
+    assert "studio.example/fund" in result["body"]
+    assert result["checked"] == 2 and not result["unavailable"]

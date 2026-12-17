@@ -9,6 +9,7 @@ import httpx
 
 from . import pages
 from .meaning import similarities
+from .open_search import discover_web
 
 _browser = threading.Lock()
 
@@ -173,7 +174,23 @@ def search(client, job):
         indexes += ["GitHub", "OpenAlex", "GDELT", "DEV"]
     missed = 0
     candidates = {}
-    with ThreadPoolExecutor(len(indexes)) as pool:
+    general = 0
+    if broad:
+        try:
+            for title, url in discover_web(client, job["objective"]):
+                try:
+                    host, _ = pages.target(url)
+                except ValueError:
+                    continue
+                candidates[url] = (title, url, host)
+        except (httpx.HTTPError, ValueError):
+            pass
+        general = 1
+        if candidates:
+            indexes = []
+        else:
+            missed += 1
+    with ThreadPoolExecutor(max(1, len(indexes))) as pool:
         jobs = {name: pool.submit(index, client, name, job["objective"]) for name in indexes}
         for name, future in jobs.items():
             try:
@@ -189,7 +206,7 @@ def search(client, job):
                 except ValueError:
                     continue
                 candidates.setdefault(url, (" ".join(title.split())[:180], url, name))
-    if missed == len(indexes):
+    if missed == len(indexes) + general:
         raise ValueError("Search services unavailable")
     choices = list(candidates.values())
     semantic = similarities(job, [r[0] for r in choices])
@@ -274,7 +291,7 @@ def search(client, job):
         fingerprint=pages.digest(str(sorted(entries))),
         seen=list(dict.fromkeys([*entries, *prior]))[:120],
         novel=bool(fresh),
-        checked=len(indexes) - missed + len(found),
+        checked=len(indexes) + general - missed + len(found),
         unavailable=missed + len(results) - len(found),
         body=body or "No matches yet.",
     )
