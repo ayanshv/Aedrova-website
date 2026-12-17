@@ -4,7 +4,7 @@ import re
 from urllib.parse import urlsplit
 
 
-def research_reply(topic, rows, *, watch=False):
+def research_reply(topic, rows, *, watch=False, followup=False):
     """Rows are ranked (title, public URL, optional page excerpt) triples."""
     opportunities = bool(
         re.search(r"\b(accelerators?|incubators?|grants?|fellowships?)\b", topic, re.I)
@@ -27,26 +27,46 @@ def research_reply(topic, rows, *, watch=False):
             continue
         seen.add(host)
         program = bool(direct.search(label) and not directory.search(label))
+        if label.endswith(("...", "…")):
+            label = label.split(" - ")[0].rstrip(".… ") or host
         link = f"[{label}]({url})"
         short = f"[{host}]({url})"
         picks.append((program, link, short, excerpt))
     if not picks:
-        return "I couldn’t find a close match this time."
+        return "" if watch else "I couldn’t find a close match this time."
     if opportunities:
-        picks.sort(key=lambda row: not row[0])
-        program, link, short, _ = picks[0]
-        if program:
-            lead = (
-                f"I’d check {link} first. It looks like a program page, "
-                "but I haven’t confirmed whether applications are open."
+
+        def actionable(row):
+            return bool(
+                re.search(
+                    r"\b(deadline|apply by|applications? (?:open|close|due)|"
+                    r"eligibility|equity[- ]free)\b",
+                    row[3],
+                    re.I,
+                )
             )
+
+        picks.sort(key=lambda row: (not actionable(row), not row[0]))
+        program, link, short, detail = picks[0]
+        if watch and actionable(picks[0]):
+            lead = f"One detail worth checking on {short} — “{detail}”"
+        elif program:
+            if watch:
+                lead = f"{link} might be a fit. I haven’t verified the deadline yet."
+            else:
+                lead = (
+                    f"I’d check {link} first. It looks like a direct lead, "
+                    "but I haven’t confirmed whether applications are open."
+                )
+        elif followup:
+            return ""
         else:
             lead = (
-                f"I’d start with {short} for a shortlist. "
-                "I couldn’t confirm which applications are open yet."
+                f"{short} looks useful for building our shortlist. "
+                "I’d check each program’s own page before we spend time applying."
             )
-        others = [row[2] for row in picks[1:4]]
-        if others:
+        others = [row[2] for row in picks[1:3]]
+        if others and not followup:
             lead += "\n\nWe can cross-check the list against " + join_links(others) + "."
         return lead
     lead = ("This one caught my eye. " if watch else "I’d start here. ") + picks[0][1]

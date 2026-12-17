@@ -290,3 +290,18 @@ def test_saved_destinations_are_rechecked_when_search_is_down(monkeypatch):
     assert "Friday" in result["body"] and result["unavailable"] == 1
     assert not discovery.search(None, dict(job, seen=result["seen"]))["novel"]
     assert reads == [url, url]
+
+
+def test_followups_skip_roundups_but_keep_application_evidence():
+    from aedrova_site.bud_tasks.search_reply import research_reply
+
+    def followup(detail):
+        return research_reply(
+            "accelerators",
+            [("Top accelerators", "https://list.example/", detail)],
+            watch=True,
+            followup=True,
+        )
+
+    assert not followup("Another top 10 list")
+    assert "apply by Friday" in followup("Teams should apply by Friday.")

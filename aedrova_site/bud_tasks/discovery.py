@@ -308,11 +308,11 @@ def search(client, job):
                 continue
             detail = finding(title, url, name, excerpt).partition("\n\n")[2]
             rows.append((title, url, detail))
-        body = research_reply(job["objective"], rows, watch=True)
+        body = research_reply(job["objective"], rows, watch=True, followup=bool(prior))
     result = dict(
         fingerprint=pages.digest(str(sorted(entries))),
         seen=list(dict.fromkeys([*entries, *prior]))[:120],
-        novel=bool(fresh),
+        novel=bool(body),
         checked=len(indexes) + general - missed + len(found),
         unavailable=missed + len(results) - len(found),
         body=body or "No matches yet.",
