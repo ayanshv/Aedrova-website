@@ -38,6 +38,7 @@ def build_deps(config):
     from aedrova_site.bud_tasks.device import DeviceStore
     from aedrova_site.bud_tasks.model import BudModel
     from aedrova_site.bud_tasks.monitors import MonitorStore
+    from aedrova_site.bud_tasks.personal import PersonalScheduler
     from aedrova_site.bud_tasks.profile_store import ProfileStore
     from aedrova_site.bud_tasks.scheduler import Scheduler
     from aedrova_site.bud_tasks.store import TaskStore
@@ -80,6 +81,7 @@ def build_deps(config):
         monitors=monitors,
         devices=devices,
         bud_profiles=ProfileStore(store),
+        personal_scheduler=PersonalScheduler(store),
         scheduler=Scheduler(monitors, tasks, authority, activity),
     )
 
@@ -113,6 +115,12 @@ def run_once(deps, worker, *, renew_every=RENEW_EVERY):
     devices = getattr(deps, "devices", None)
     if devices is not None:
         deps.tasks.wake_device_tasks(devices)
+    personal = getattr(deps, "personal_scheduler", None)
+    if personal is not None:
+        try:
+            personal.tick()
+        except Exception as error:
+            LOG.warning("Personal scheduler unavailable (%s)", type(error).__name__)
     scheduler = getattr(deps, "scheduler", None)
     if scheduler is not None:
         try:

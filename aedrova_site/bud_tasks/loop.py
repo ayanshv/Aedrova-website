@@ -477,6 +477,7 @@ class Deps:
     monitors: object = None  # MonitorStore; a daily update task reads its monitor
     devices: object = None  # DeviceStore; browser steps run on the assigner's desktop
     bud_profiles: object = None  # ProfileStore; responsibilities and working style per Bud
+    personal_scheduler: object = None
 
 
 def _kind(error):
