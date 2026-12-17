@@ -220,3 +220,10 @@ def test_public_discovery_follows_relevant_external_links(monkeypatch):
     result = discovery.search(None, dict(source="Public web", objective="robotics"))
     assert article in result["body"]
     assert reads == ["independent.example", "newsite.example"]
+
+
+@pytest.mark.parametrize("apostrophe", ["'", "’"])
+def test_omit_site_action_errors(apostrophe):
+    from aedrova_site.bud_tasks.discovery import useful
+
+    assert not useful(f"You can{apostrophe}t perform that action at this time.", "Robotics")

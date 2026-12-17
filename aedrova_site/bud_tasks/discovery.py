@@ -145,6 +145,7 @@ def useful(line, title):
     ):
         return False
     if re.search(
+        r"can(?:not|[’']t) perform that action|reload to refresh|error while loading|"
         r"sign in|accept cookies|skip to content|privacy policy|subscribe to|all rights reserved",
         line,
         re.I,
@@ -262,7 +263,7 @@ def search(client, job):
     fresh = [v for key, v in entries.items() if key not in prior]
     body = "\n\n".join(fresh)
     if broad and body:
-        if job.get("context") and semantic:
+        if job.get("context") and semantic and len(fresh) > 1:
             body = (
                 "I checked these against your startup notes. I’d start with the first link.\n\n"
                 + body
