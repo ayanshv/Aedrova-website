@@ -1,0 +1,138 @@
+import socket
+import threading
+
+import httpx
+import pytest
+
+from aedrova_site.bud_tasks import pages, personal
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://127.0.0.1",
+        "https://example.com:8443",
+        "http://example.com",
+        "https://secret@example.com",
+        "https://example.com/?token=x",
+        "https://test.local",
+    ],
+)
+def test_target(url):
+    with pytest.raises(ValueError):
+        pages.target(url)
+
+
+def test_mixed_dns(monkeypatch):
+    monkeypatch.setattr(
+        socket,
+        "getaddrinfo",
+        lambda *args: [(0, 0, 0, 0, (ip, 443)) for ip in ("8.8.8.8", "169.254.169.254")],
+    )
+    with pytest.raises(ValueError):
+        pages.address("public.example")
+
+
+def test_page(monkeypatch):
+    monkeypatch.setattr(pages, "address", lambda _: "8.8.8.8")
+    monkeypatch.setattr(pages, "_hosts", {})
+    replies = [
+        (200, {}, "User-agent: *\nDisallow: /"),
+        (404, {}, ""),
+        (302, {}, ""),
+        (404, {}, ""),
+        (
+            200,
+            {"ETag": "abc"},
+            "<script>hidden</script><p>Monthly pricing now includes unlimited team plans</p>",
+        ),
+        (404, {}, ""),
+        (304, {}, ""),
+    ]
+
+    def get(host, ip, path, headers):
+        if len(replies) == 1:
+            assert headers["If-None-Match"] == "abc"
+        return replies.pop(0)
+
+    monkeypatch.setattr(pages, "get", get)
+    job = dict(source="Public page", objective="https://example.com/plans")
+    for _ in range(2):
+        with pytest.raises(ValueError):
+            pages.watch(job)
+        pages._hosts.clear()
+    first = pages.watch(job)
+    assert first["novel"] and "hidden" not in first["body"]
+    pages._hosts.clear()
+    assert not pages.watch(dict(job, page_state=first["page_state"]))["novel"]
+    assert not replies
+
+
+def test_cache_and_independent_history(monkeypatch):
+    calls = []
+    monkeypatch.setattr(pages, "_cache", {})
+
+    def read(url, prior):
+        calls.append(url)
+        if url == pages.DIRECTORY[1]:
+            raise ValueError()
+        return {"digest": "test"}, ["New accelerator deadline"]
+
+    monkeypatch.setattr(pages, "read_page", read)
+    job = dict(source="Startup opportunities", objective="startup")
+    first = pages.watch(job)
+    assert first["checked"] == 2 and first["unavailable"] == 1
+    assert not pages.watch(dict(job, page_state=first["page_state"]))["novel"]
+    assert pages.watch(job)["novel"] and calls.count(pages.DIRECTORY[0]) == 1
+
+
+def test_concurrency(monkeypatch):
+    scheduler = personal.PersonalScheduler(None)
+    stop = threading.Event()
+    barrier = threading.Barrier(4, action=stop.set, timeout=3)
+    jobs = []
+
+    def exchange(lease):
+        jobs.append(lease)
+        return {"source": "Hacker News"}
+
+    monkeypatch.setattr(scheduler, "exchange", exchange)
+    monkeypatch.setattr(scheduler, "run", lambda *_: barrier.wait())
+    scheduler.serve(stop)
+    assert len(set(jobs)) == 4 and not barrier.broken
+
+
+def test_partial_index_failure(monkeypatch):
+    def discover(client, source, topic):
+        if source == "Open source":
+            raise httpx.RequestError("unavailable")
+        return [("id", "New item", "today", "https://example.com")]
+
+    monkeypatch.setattr(personal, "discover", discover)
+    job = dict(source="Cross-source", objective="startup")
+    first = personal.read_source(None, job)
+    assert first["checked"] == 2 and first["unavailable"] == 1
+    assert not personal.read_source(None, dict(job, seen=first["seen"]))["novel"]
+
+
+def test_discovery_keeps_context_private(monkeypatch):
+    from aedrova_site.bud_tasks.discovery import search
+
+    def respond(request):
+        assert request.url.params["query"] == "robotics" and "health" not in str(request.url)
+        return httpx.Response(
+            200,
+            json={
+                "hits": [
+                    {"title": "robotics " + name, "url": "https://" + name + ".org/"}
+                    for name in ["industrial", "health"]
+                ]
+            },
+        )
+
+    monkeypatch.setattr(pages, "read_page", lambda url, old: ({}, ["robotics"]))
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        job = dict(objective="robotics", context="health")
+        result = search(client, job)
+        assert result["body"].startswith("robotics health")
+        assert not search(client, dict(job, seen=result["seen"]))["novel"]

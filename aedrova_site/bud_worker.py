@@ -115,12 +115,6 @@ def run_once(deps, worker, *, renew_every=RENEW_EVERY):
     devices = getattr(deps, "devices", None)
     if devices is not None:
         deps.tasks.wake_device_tasks(devices)
-    personal = getattr(deps, "personal_scheduler", None)
-    if personal is not None:
-        try:
-            personal.tick()
-        except Exception as error:
-            LOG.warning("Personal scheduler unavailable (%s)", type(error).__name__)
     scheduler = getattr(deps, "scheduler", None)
     if scheduler is not None:
         try:
@@ -188,9 +182,16 @@ def main(*, build=build_deps):
     deps, close = build(config)
     worker = worker_id()
     LOG.info("Bud worker %s started", worker)
+    scheduler = getattr(deps, "personal_scheduler", None)
+    if scheduler is not None:
+        monitor = threading.Thread(target=scheduler.serve, args=(stop,), name="public-monitors")
+        monitor.start()
     try:
         serve(deps, worker, stop)
     finally:
+        if scheduler is not None:
+            stop.set()
+            monitor.join()
         close()
     LOG.info("Bud worker %s stopped", worker)
     return 0

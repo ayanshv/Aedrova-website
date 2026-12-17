@@ -76,3 +76,19 @@ def test_research_deduplicates_even_after_source_reordering_and_reappearance():
         assert not read_source(client, job)["novel"]
         hits[0]["title"] = "Changed"
         assert "Changed" in read_source(client, job)["body"]
+
+
+def test_specialist_ranks_same_evidence_without_duplicate_alert(monkeypatch):
+    monkeypatch.setattr(
+        "aedrova_site.bud_tasks.personal.discover",
+        lambda *_: [
+            ("1", "API release", "2026", "https://example.org/a"),
+            ("2", "Grant application", "2026", "https://example.org/b"),
+        ],
+    )
+    job = dict(source="Hacker News", objective="test", method_version=1)
+    a = read_source(None, dict(job, specialist="engineering"))
+    b = read_source(None, dict(job, specialist="fundraising"))
+    assert a["fingerprint"] == b["fingerprint"]
+    assert a["body"].index("API release") < a["body"].index("Grant application")
+    assert b["body"].index("API release") > b["body"].index("Grant application")

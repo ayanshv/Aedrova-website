@@ -5,6 +5,8 @@ COPY --from=uv /uv /usr/local/bin/uv
 WORKDIR /app
 COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project --python /usr/local/bin/python
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/browsers
+RUN .venv/bin/playwright install --with-deps --only-shell chromium
 COPY aedrova_site ./aedrova_site
 COPY scripts ./scripts
 COPY config ./config
