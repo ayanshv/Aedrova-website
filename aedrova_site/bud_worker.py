@@ -173,6 +173,9 @@ def main(*, build=build_deps):
     if not logging.getLogger().handlers:
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     LOG.setLevel(logging.INFO)
+    # Request URLs contain private mission queries and provider resource names.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
     config = Config.load()
     stop = threading.Event()
     install_signals(stop)
