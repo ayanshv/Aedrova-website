@@ -175,6 +175,7 @@ def search(client, job):
     missed = 0
     candidates = {}
     general = 0
+    refreshed = False
     if broad:
         try:
             for title, url in discover_web(client, job["objective"]):
@@ -186,10 +187,30 @@ def search(client, job):
         except (httpx.HTTPError, ValueError):
             pass
         general = 1
+        refreshed = bool(candidates)
+        if not refreshed:
+            missed += 1
+            # Cached titles are hints only. Every destination must pass the normal
+            # public-page checks and provide fresh evidence before it can be sent.
+            state = job.get("page_state") or {}
+            saved = state.get("destinations") if isinstance(state, dict) else None
+            if isinstance(saved, list):
+                for row in saved[:20]:
+                    if not isinstance(row, list) or len(row) != 2:
+                        continue
+                    title, url = row
+                    if not isinstance(title, str) or not isinstance(url, str):
+                        continue
+                    title = " ".join(title.split())[:180]
+                    if not title:
+                        continue
+                    try:
+                        host, _ = pages.target(url)
+                    except ValueError:
+                        continue
+                    candidates[url] = (title, url, host)
         if candidates:
             indexes = []
-        else:
-            missed += 1
     with ThreadPoolExecutor(max(1, len(indexes))) as pool:
         jobs = {name: pool.submit(index, client, name, job["objective"]) for name in indexes}
         for name, future in jobs.items():
@@ -206,7 +227,7 @@ def search(client, job):
                 except ValueError:
                     continue
                 candidates.setdefault(url, (" ".join(title.split())[:180], url, name))
-    if missed == len(indexes) + general:
+    if not candidates and missed == len(indexes) + general:
         raise ValueError("Search services unavailable")
     choices = list(candidates.values())
     semantic = similarities(job, [r[0] for r in choices])
@@ -287,7 +308,7 @@ def search(client, job):
             )
         else:
             body = "Here’s what I found.\n\n" + body
-    return dict(
+    result = dict(
         fingerprint=pages.digest(str(sorted(entries))),
         seen=list(dict.fromkeys([*entries, *prior]))[:120],
         novel=bool(fresh),
@@ -295,3 +316,9 @@ def search(client, job):
         unavailable=missed + len(results) - len(found),
         body=body or "No matches yet.",
     )
+    if broad and (refreshed or not indexes):
+        result["page_state"] = {
+            "destinations": [[title, url] for title, url, _ in choices[:20]],
+            "discovery": "live" if refreshed else "saved",
+        }
+    return result

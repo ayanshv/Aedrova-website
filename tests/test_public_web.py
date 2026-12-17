@@ -255,3 +255,38 @@ def test_general_search_can_discover_unlisted_domain_without_vertical_indexes(mo
         result = search(client, dict(source="Public web", objective="robotics", context="private"))
     assert "studio.example/fund" in result["body"]
     assert result["checked"] == 2 and not result["unavailable"]
+
+
+def test_saved_destinations_are_rechecked_when_search_is_down(monkeypatch):
+    from aedrova_site.bud_tasks import discovery
+
+    def unavailable(*args):
+        raise ValueError("Search offline")
+
+    reads = []
+
+    def read(url, old):
+        reads.append(url)
+        return {}, ["Robotics applications open for warehouse startups on Friday."]
+
+    monkeypatch.setattr(discovery, "discover_web", unavailable)
+    monkeypatch.setattr(pages, "read_page", read)
+    url = "https://unlisted.example/apply"
+    job = dict(
+        source="Public web",
+        objective="robotics",
+        page_state={
+            "destinations": [
+                ["Robotics", url],
+                ["private", "https://a.internal/"],
+                None,
+                [4, False],
+            ]
+        },
+    )
+    result = discovery.search(None, job)
+    assert reads == [url]
+    assert result["page_state"]["discovery"] == "saved"
+    assert "Friday" in result["body"] and result["unavailable"] == 1
+    assert not discovery.search(None, dict(job, seen=result["seen"]))["novel"]
+    assert reads == [url, url]
