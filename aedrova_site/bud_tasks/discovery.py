@@ -217,7 +217,7 @@ def search(client, job):
     def inspect(pair):
         title, url, name = pair
         try:
-            _, lines = pages.read_page(url, {})
+            metadata, lines = pages.read_page(url, {})
         except (OSError, ValueError, pages.http.client.HTTPException):
             return None
         shortlist = sorted(
@@ -227,11 +227,29 @@ def search(client, job):
         )[:6] or [title]
         matches = similarities(job, shortlist)
         excerpt = max(shortlist, key=lambda line: score(job, line) + 32 * matches.get(line, 0))
-        return (weight(title) + 32 * matches.get(excerpt, 0), title, url, excerpt[:300], name)
+        rank = weight(title) + 32 * matches.get(excerpt, 0)
+        return (rank, title, url, excerpt[:300], name), metadata.get("_links", [])
 
     with ThreadPoolExecutor(3) as pool:
         results = list(pool.map(inspect, picks[: 5 if broad else 3]))
-    found = sorted((r for r in results if r), reverse=True)
+        if broad:
+            # Follow one hop beyond the search indexes, with the same public page checks.
+            visited = {pages.target(row[1])[0] for row in picks[:5]}
+            links = {url: label for result in results if result for label, url in result[1]}
+            semantic.update(similarities(job, list(links.values())))
+            extra = []
+            for url, label in sorted(links.items(), key=lambda item: weight(item[1]), reverse=True):
+                host = pages.target(url)[0]
+                if host in visited or (
+                    not terms(label) & terms(job["objective"]) and semantic.get(label, 0) < 0.4
+                ):
+                    continue
+                visited.add(host)
+                extra.append((label, url, host))
+                if len(extra) == 2:
+                    break
+            results.extend(pool.map(inspect, extra))
+    found = sorted((r[0] for r in results if r), reverse=True)
     if results and not found:
         raise ValueError("No pages readable")
     prior = job.get("seen") or []

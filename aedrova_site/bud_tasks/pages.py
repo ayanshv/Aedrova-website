@@ -1,4 +1,4 @@
-"""Read-only public pages. No account cookies, browser sessions, links or redirects."""
+"""Read-only public pages. No account cookies, browser sessions or redirects."""
 
 import hashlib
 import http.client
@@ -10,7 +10,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from html.parser import HTMLParser
-from urllib.parse import urlsplit
+from urllib.parse import urljoin, urlsplit
 from urllib.robotparser import RobotFileParser
 
 AGENT = "AedrovaBud"
@@ -101,6 +101,8 @@ class Visible(HTMLParser):
     def __init__(self):
         super().__init__()
         self.skip = []
+        self.links = []
+        self.anchor = None
         self.lines = []
         self.buffer = []
 
@@ -111,12 +113,23 @@ class Visible(HTMLParser):
             self.lines.append(line[:600])
 
     def handle_starttag(self, tag, attrs):
+        if tag == "a" and not self.skip and len(self.links) < 64:
+            attr = dict(attrs)
+            href = attr.get("href")
+            if href and len(href) <= 300 and "nofollow" not in (attr.get("rel") or "").lower():
+                self.anchor = (href, [])
         if tag in ("script", "style", "noscript", "svg", "nav", "footer", "template", "iframe"):
             self.skip.append(tag)
         if tag in ("p", "div", "li", "br", "h1", "h2", "h3", "tr", "section"):
             self.flush()
 
     def handle_endtag(self, tag):
+        if tag == "a" and self.anchor:
+            href, parts = self.anchor
+            self.anchor = None
+            label = " ".join(" ".join(parts).split())[:180]
+            if label:
+                self.links.append((label, href))
         if self.skip and self.skip[-1] == tag:
             self.skip.pop()
         if tag in ("p", "div", "li", "h1", "h2", "h3", "title", "tr", "section"):
@@ -125,6 +138,8 @@ class Visible(HTMLParser):
     def handle_data(self, data):
         if not self.skip:
             self.buffer.append(data)
+            if self.anchor:
+                self.anchor[1].append(data)
 
 
 def digest(text):
@@ -196,6 +211,15 @@ def read_page(url, previous):
         etag=meta.get("etag"),
         modified=meta.get("last-modified"),
     )
+    links = []
+    for label, href in parser.links:
+        try:
+            link = urljoin(url, href).split("#")[0]
+            if target(link)[0] != host:
+                links.append((label, link))
+        except ValueError:
+            continue
+    result["_links"] = links
     return result, lines
 
 
@@ -257,7 +281,7 @@ def watch(job):
         seen = set(old.get("lines", []))
         fresh = [line for key, line in indexed.items() if key not in seen]
         data["lines"] = list(indexed)
-        state[url] = data
+        state[url] = {k: v for k, v in data.items() if k != "_links"}
         if data["digest"] == old.get("digest"):
             continue
 

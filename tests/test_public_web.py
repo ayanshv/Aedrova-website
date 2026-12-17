@@ -187,3 +187,36 @@ def test_excerpt_display():
         "# Example [redirect](file:///bad)", "https://example.org", "DEV", "### Heading"
     )
     assert report.count("](") == 1 and "###" not in report and "https://example.org" in report
+
+
+def test_public_discovery_follows_relevant_external_links(monkeypatch):
+    from aedrova_site.bud_tasks import discovery
+
+    seed = "https://independent.example/news"
+    article = "https://newsite.example/report"
+    monkeypatch.setattr(discovery, "index", lambda *_: [("Robotics events", seed)])
+    monkeypatch.setattr(discovery, "similarities", lambda *_: {})
+    monkeypatch.setattr(pages, "_hosts", {})
+    monkeypatch.setattr(pages, "address", lambda _: "8.8.8.8")
+    reads = []
+
+    def get(host, ip, path, headers):
+        if path == "/robots.txt":
+            return 404, {}, ""
+        reads.append(host)
+        return (
+            200,
+            {},
+            (
+                "<p>Robotics research and events for industrial warehouse automation.</p>"
+                f'<a href="{article}">Robotics <b>events</b></a>'
+                '<a href="https://host.internal/">Robotics</a>'
+                '<a href="https://other.example/" rel="nofollow">Robotics</a>'
+                '<a href="https://ignored.example/">About</a>'
+            ),
+        )
+
+    monkeypatch.setattr(pages, "get", get)
+    result = discovery.search(None, dict(source="Public web", objective="robotics"))
+    assert article in result["body"]
+    assert reads == ["independent.example", "newsite.example"]
