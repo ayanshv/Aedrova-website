@@ -162,7 +162,7 @@ def research(client, job):
 def read_source(client, job):
     if job.get("method_version", 1) != 1:
         raise ValueError("Unknown mission method")
-    if job["source"] == "Web discovery":
+    if job["source"] in ("Web discovery", "Public web"):
         from .discovery import search
 
         result = search(client, job)
@@ -227,7 +227,7 @@ def pace(request):
         slot = max(now, _limits.get(host, 0))
         if slot - now > 25:
             raise httpx.RequestError("Source cooling down")
-        _limits[host] = slot + (7 if host == "api.github.com" else 1)
+        _limits[host] = slot + (7 if host in ("api.github.com", "api.gdeltproject.org") else 1)
     time.sleep(slot - now)
     with _budget_lock:
         if _limits.get(("blocked", host), 0) > time.monotonic():

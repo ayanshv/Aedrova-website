@@ -5,7 +5,10 @@ import re
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
+import httpx
+
 from . import pages
+from .meaning import similarities
 
 _browser = threading.Lock()
 
@@ -80,51 +83,141 @@ def score(job, text):
     return 6 * len(words & terms(job["objective"])) + 3 * len(words & context)
 
 
-def search(client, job):
-    query = job["objective"]
+def index(client, name, query):
+    if name == "GitHub":
+        result = client.get(
+            "https://api.github.com/search/repositories",
+            params={"q": query, "per_page": 10, "sort": "stars"},
+        )
+        result.raise_for_status()
+        return [
+            (row["full_name"] + " " + (row.get("description") or ""), row["html_url"])
+            for row in result.json()["items"]
+        ]
+    if name == "OpenAlex":
+        result = client.get(
+            "https://api.openalex.org/works",
+            params={
+                "search": query,
+                "per_page": 12,
+                "sort": "publication_date:desc",
+                "select": "title,primary_location,id",
+            },
+        )
+        result.raise_for_status()
+        return [
+            (row["title"], (row.get("primary_location") or {}).get("landing_page_url") or row["id"])
+            for row in result.json()["results"]
+        ]
+    if name == "DEV":
+        tag = "".join(re.findall("[a-z0-9]", query.lower()))[:32]
+        if not tag:
+            return []
+        result = client.get("https://dev.to/api/articles", params={"tag": tag, "per_page": 10})
+        result.raise_for_status()
+        return [(row["title"], row["url"]) for row in result.json()]
+    if name == "GDELT":
+        result = client.get(
+            "https://api.gdeltproject.org/api/v2/doc/doc",
+            params={
+                "query": query,
+                "mode": "artlist",
+                "format": "json",
+                "maxrecords": 20,
+                "sort": "datedesc",
+            },
+        )
+        result.raise_for_status()
+        return [(row["title"], row["url"]) for row in result.json()["articles"]]
     response = client.get(
         "https://hn.algolia.com/api/v1/search_by_date",
         params={"query": query, "tags": "story", "hitsPerPage": 30},
     )
     response.raise_for_status()
+    return [(item.get("title"), item.get("url")) for item in response.json()["hits"]]
+
+
+def search(client, job):
+    broad = job.get("source") == "Public web"
+    indexes = ["Hacker News"]
+    if broad:
+        indexes += ["GitHub", "OpenAlex", "GDELT", "DEV"]
+    missed = 0
     candidates = {}
-    for item in response.json()["hits"]:
-        url = item.get("url") or ""
-        try:
-            host, _ = pages.target(url)
-        except ValueError:
-            continue
-        title = " ".join((item.get("title") or "").split())[:180]
-        if not title:
-            continue
-        candidates.setdefault(host, (title, url))
-    ranked = sorted(candidates.values(), key=lambda pair: score(job, pair[0]), reverse=True)
+    with ThreadPoolExecutor(len(indexes)) as pool:
+        jobs = {name: pool.submit(index, client, name, job["objective"]) for name in indexes}
+        for name, future in jobs.items():
+            try:
+                rows = future.result()
+            except (httpx.HTTPError, KeyError, ValueError, TypeError, AttributeError):
+                missed += 1
+                continue
+            for title, url in rows:
+                if not isinstance(url, str) or not isinstance(title, str) or not title.strip():
+                    continue
+                try:
+                    host, _ = pages.target(url)
+                except ValueError:
+                    continue
+                candidates.setdefault((name, host), (" ".join(title.split())[:180], url, name))
+    if missed == len(indexes):
+        raise ValueError("Search services unavailable")
+    choices = list(candidates.values())
+    semantic = similarities(job, [r[0] for r in choices])
+
+    def weight(title):
+        return score(job, title) + 32 * semantic.get(title, 0)
+
+    ranked = sorted(choices, key=lambda row: weight(row[0]), reverse=True)
+    # Reserve a page per index before filling remaining slots.
+    picks = []
+    for row in ranked:
+        if row[2] not in {item[2] for item in picks}:
+            picks.append(row)
+    for row in ranked:
+        if row not in picks and row[1] not in {item[1] for item in picks}:
+            picks.append(row)
 
     def inspect(pair):
-        title, url = pair
+        title, url, name = pair
         try:
             _, lines = pages.read_page(url, {})
         except (OSError, ValueError, pages.http.client.HTTPException):
             return None
-        excerpt = max(lines, key=lambda line: score(job, line))[:300]
-        return (score(job, title + " " + excerpt), title, url, excerpt)
+        shortlist = (
+            sorted(
+                (line for line in lines if len(line) > 30),
+                key=lambda line: score(job, line),
+                reverse=True,
+            )[:6]
+            or lines[:1]
+        )
+        matches = similarities(job, shortlist)
+        excerpt = max(shortlist, key=lambda line: score(job, line) + 32 * matches.get(line, 0))
+        return (weight(title) + 32 * matches.get(excerpt, 0), title, url, excerpt[:300], name)
 
     with ThreadPoolExecutor(3) as pool:
-        results = list(pool.map(inspect, ranked[:3]))
+        results = list(pool.map(inspect, picks[: 5 if broad else 3]))
     found = sorted((r for r in results if r), reverse=True)
     if results and not found:
         raise ValueError("No pages readable")
     prior = job.get("seen") or []
     entries = {
-        pages.digest(url + excerpt): f"{title}\n{url}\n{excerpt}"
-        for _, title, url, excerpt in found
+        pages.digest(url + excerpt): f"{title} · {name}\n{url}\n{excerpt}"
+        for _, title, url, excerpt, name in found
     }
-    fresh = [value for key, value in entries.items() if key not in prior]
+    fresh = [v for key, v in entries.items() if key not in prior]
+    body = "\n\n".join(fresh)
+    if broad and body:
+        if job.get("context") and semantic:
+            body = "I ranked these against your startup notes.\n\n" + body
+        else:
+            body = "I ranked these by your topic.\n\n" + body
     return dict(
         fingerprint=pages.digest(str(sorted(entries))),
         seen=list(dict.fromkeys([*entries, *prior]))[:120],
         novel=bool(fresh),
-        checked=1 + len(found),
-        unavailable=len(results) - len(found),
-        body="\n\n".join(fresh) or "No matches yet.",
+        checked=len(indexes) - missed + len(found),
+        unavailable=missed + len(results) - len(found),
+        body=body or "No matches yet.",
     )

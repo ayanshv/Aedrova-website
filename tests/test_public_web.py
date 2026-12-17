@@ -136,3 +136,44 @@ def test_discovery_keeps_context_private(monkeypatch):
         result = search(client, job)
         assert result["body"].startswith("robotics health")
         assert not search(client, dict(job, seen=result["seen"]))["novel"]
+
+
+def test_public_web_without_hn(monkeypatch):
+    from aedrova_site.bud_tasks.discovery import search
+
+    hosts = set()
+
+    def respond(request):
+        assert "clinical" not in str(request.url)
+        hosts.add(request.url.host)
+        if request.url.host == "dev.to":
+            return httpx.Response(
+                200, json=[{"title": "Robotics", "url": "https://dev.to/robotics"}]
+            )
+        return httpx.Response(503)
+
+    monkeypatch.setattr(
+        pages, "read_page", lambda url, old: ({}, ["New robotic arms support clinical research."])
+    )
+    with httpx.Client(transport=httpx.MockTransport(respond)) as client:
+        job = dict(objective="robotics", context="clinical", source="Public web")
+        result = search(client, job)
+        assert "dev.to/robotics" in result["body"] and len(hosts) == 5
+        assert result["checked"] == 2 and result["unavailable"] == 4
+        assert not search(client, dict(job, seen=result["seen"]))["novel"]
+
+
+def test_local_encoder_distinguishes_markets():
+    import os
+
+    from aedrova_site.bud_tasks.meaning import similarities
+
+    if not os.getenv("BUD_ENCODER"):
+        pytest.skip("Run scripts/install_encoder.py first")
+    a, b = "Autonomous machines pick and pack orders", "A surgical assistant for hospitals"
+    for context, preferred, other in [
+        ("warehouse logistics distribution centers", a, b),
+        ("medical device for operating rooms", b, a),
+    ]:
+        scores = similarities(dict(objective="robotics", context=context), [a, b])
+        assert scores[preferred] > scores[other]

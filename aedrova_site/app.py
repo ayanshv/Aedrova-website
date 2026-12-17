@@ -749,6 +749,24 @@ def create_app(config=None):
             "managed_ai_enabled": config.gateway_enabled,
         }
 
+    if config.deployment_environment == "staging" and config.bud_tasks_enabled:
+        # A due-work notification boots the service and its supervised worker.
+        # Only the worker claims jobs, preserving its concurrency and provider budgets.
+        @app.post("/internal/bud-dispatch", status_code=202)
+        def dispatch_bud_watch(payload: dict):
+            try:
+                ticket = str(UUID(str(payload.get("ticket", ""))))
+            except ValueError:
+                raise HTTPException(status_code=404) from None
+            with store.tx(write=True) as db:
+                accepted = db.execute(
+                    text("select public.accept_bud_dispatch(cast(:ticket as uuid))"),
+                    {"ticket": ticket},
+                ).scalar_one()
+            if not accepted:
+                raise HTTPException(status_code=404)
+            return {"status": "accepted"}
+
     @app.get("/health/ready")
     def database_readiness():
         try:

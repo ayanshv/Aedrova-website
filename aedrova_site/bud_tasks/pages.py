@@ -295,7 +295,13 @@ def watch(job):
             if direct and seen - set(indexed):
                 reports.append(f"{url}\nPreviously visible text was removed. Review the page.")
             continue
-        lead = sorted(fresh, key=score, reverse=True)[:5]
+        from .meaning import similarities
+
+        shortlist = sorted(fresh, key=score, reverse=True)[:24]
+        matches = similarities(job, shortlist)
+        lead = sorted(
+            shortlist, key=lambda line: score(line) + 32 * matches.get(line, 0), reverse=True
+        )[:5]
         reports.append(url + "\n" + "\n".join("• " + line[:225] for line in lead))
     if not observed:
         raise ValueError("No readable sources")

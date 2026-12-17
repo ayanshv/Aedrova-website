@@ -7,6 +7,9 @@ COPY pyproject.toml uv.lock ./
 RUN uv sync --locked --no-dev --no-install-project --python /usr/local/bin/python
 ENV PLAYWRIGHT_BROWSERS_PATH=/opt/browsers
 RUN .venv/bin/playwright install --with-deps --only-shell chromium
+ENV BUD_ENCODER=/opt/bud-encoder TOKENIZERS_PARALLELISM=false OPENBLAS_NUM_THREADS=1
+COPY scripts/install_encoder.py /tmp/install_encoder.py
+RUN python /tmp/install_encoder.py
 COPY aedrova_site ./aedrova_site
 COPY scripts ./scripts
 COPY config ./config
