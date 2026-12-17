@@ -177,3 +177,13 @@ def test_local_encoder_distinguishes_markets():
     ]:
         scores = similarities(dict(objective="robotics", context=context), [a, b])
         assert scores[preferred] > scores[other]
+
+
+def test_excerpt_display():
+    from aedrova_site.bud_tasks.discovery import finding, useful
+
+    assert not useful("# robotics # ai # programming # machinelearning", "Example")
+    report = finding(
+        "# Example [redirect](file:///bad)", "https://example.org", "DEV", "### Heading"
+    )
+    assert report.count("](") == 1 and "###" not in report and "https://example.org" in report

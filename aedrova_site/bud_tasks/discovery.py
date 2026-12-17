@@ -87,7 +87,7 @@ def index(client, name, query):
     if name == "GitHub":
         result = client.get(
             "https://api.github.com/search/repositories",
-            params={"q": query, "per_page": 10, "sort": "stars"},
+            params={"q": query + " in:name,description", "per_page": 12},
         )
         result.raise_for_status()
         return [
@@ -137,6 +137,34 @@ def index(client, name, query):
     return [(item.get("title"), item.get("url")) for item in response.json()["hits"]]
 
 
+def useful(line, title):
+    if (
+        len(line) < 40
+        or line.lstrip().startswith(("#", "http", "GitHub -"))
+        or line.count("#") >= 2
+    ):
+        return False
+    if re.search(
+        r"sign in|accept cookies|skip to content|privacy policy|subscribe to|all rights reserved",
+        line,
+        re.I,
+    ):
+        return False
+    return line.casefold() != title.casefold()
+
+
+def finding(title, url, name, excerpt):
+    def plain(value):
+        return " ".join(re.sub(r"[<>\[\]#*_~`\\]", " ", value).split())
+
+    label = plain(title) or name
+    detail = plain(excerpt)
+    if len(detail) > 215:
+        detail = detail[:215].rsplit(" ", 1)[0] + "…"
+    line = f"[{label}]({url}) · {name}"
+    return line if not detail or label == detail else line + "\n\n" + detail
+
+
 def search(client, job):
     broad = job.get("source") == "Public web"
     indexes = ["Hacker News"]
@@ -156,10 +184,10 @@ def search(client, job):
                 if not isinstance(url, str) or not isinstance(title, str) or not title.strip():
                     continue
                 try:
-                    host, _ = pages.target(url)
+                    pages.target(url)
                 except ValueError:
                     continue
-                candidates.setdefault((name, host), (" ".join(title.split())[:180], url, name))
+                candidates.setdefault(url, (" ".join(title.split())[:180], url, name))
     if missed == len(indexes):
         raise ValueError("Search services unavailable")
     choices = list(candidates.values())
@@ -169,6 +197,14 @@ def search(client, job):
         return score(job, title) + 32 * semantic.get(title, 0)
 
     ranked = sorted(choices, key=lambda row: weight(row[0]), reverse=True)
+    # Sort before collapsing hosts so the first repository cannot hide a better match.
+    if broad:
+        distinct = {}
+        for row in ranked:
+            if semantic and semantic[row[0]] < 0.18 and not terms(row[0]) & terms(job["objective"]):
+                continue
+            distinct.setdefault(pages.target(row[1])[0], row)
+        ranked = list(distinct.values())
     # Reserve a page per index before filling remaining slots.
     picks = []
     for row in ranked:
@@ -184,14 +220,11 @@ def search(client, job):
             _, lines = pages.read_page(url, {})
         except (OSError, ValueError, pages.http.client.HTTPException):
             return None
-        shortlist = (
-            sorted(
-                (line for line in lines if len(line) > 30),
-                key=lambda line: score(job, line),
-                reverse=True,
-            )[:6]
-            or lines[:1]
-        )
+        shortlist = sorted(
+            (line for line in lines if useful(line, title)),
+            key=lambda line: score(job, line),
+            reverse=True,
+        )[:6] or [title]
         matches = similarities(job, shortlist)
         excerpt = max(shortlist, key=lambda line: score(job, line) + 32 * matches.get(line, 0))
         return (weight(title) + 32 * matches.get(excerpt, 0), title, url, excerpt[:300], name)
@@ -203,16 +236,21 @@ def search(client, job):
         raise ValueError("No pages readable")
     prior = job.get("seen") or []
     entries = {
-        pages.digest(url + excerpt): f"{title} · {name}\n{url}\n{excerpt}"
+        pages.digest(url + excerpt): (
+            finding(title, url, name, excerpt) if broad else f"{title} · {name}\n{url}\n{excerpt}"
+        )
         for _, title, url, excerpt, name in found
     }
     fresh = [v for key, v in entries.items() if key not in prior]
     body = "\n\n".join(fresh)
     if broad and body:
         if job.get("context") and semantic:
-            body = "I ranked these against your startup notes.\n\n" + body
+            body = (
+                "I checked these against your startup notes. I’d start with the first link.\n\n"
+                + body
+            )
         else:
-            body = "I ranked these by your topic.\n\n" + body
+            body = "Here’s what I found.\n\n" + body
     return dict(
         fingerprint=pages.digest(str(sorted(entries))),
         seen=list(dict.fromkeys([*entries, *prior]))[:120],
