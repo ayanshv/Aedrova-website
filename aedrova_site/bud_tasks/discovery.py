@@ -10,6 +10,7 @@ import httpx
 from . import pages
 from .meaning import similarities
 from .open_search import discover_web
+from .search_reply import research_reply
 
 _browser = threading.Lock()
 
@@ -301,13 +302,13 @@ def search(client, job):
     fresh = [v for key, v in entries.items() if key not in prior]
     body = "\n\n".join(fresh)
     if broad and body:
-        if job.get("context") and semantic and len(fresh) > 1:
-            body = (
-                "I checked these against your startup notes. I’d start with the first link.\n\n"
-                + body
-            )
-        else:
-            body = "Here’s what I found.\n\n" + body
+        rows = []
+        for _, title, url, excerpt, name in found:
+            if pages.digest(url + excerpt) in prior:
+                continue
+            detail = finding(title, url, name, excerpt).partition("\n\n")[2]
+            rows.append((title, url, detail))
+        body = research_reply(job["objective"], rows, watch=True)
     result = dict(
         fingerprint=pages.digest(str(sorted(entries))),
         seen=list(dict.fromkeys([*entries, *prior]))[:120],
