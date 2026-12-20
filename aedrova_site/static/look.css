@@ -1,8 +1,8 @@
 /*
  * One look for every page, the same one the home page uses.
  *
- * White canvas, soft grey cards with a faint wash of the app's three colours (indigo, violet,
- * cyan), generous type, and an ending that rises out of the page into the footer. Colour is
+ * White canvas, soft grey cards with a faint wash of the app's three colours (graphite, slate and
+ * silver), generous type, and an ending that rises out of the page into the footer. Colour is
  * kept for meaning; the wash is the only decoration. Both themes use the same layout.
  */
 :root {
@@ -10,8 +10,8 @@
   --look-ink-2: #50617a;
   --look-rule: #e3e8f0;
   --look-glow: inset 0 0 0 1px rgba(255, 255, 255, 0.9), 0 0 0 1px rgba(16, 19, 24, 0.07), 0 2px 6px rgba(16, 19, 24, 0.05), 0 26px 50px -28px rgba(16, 19, 24, 0.28);
-  --look-stage: linear-gradient(135deg, rgba(99, 102, 241, 0.06), rgba(139, 92, 246, 0.045) 48%, rgba(34, 211, 238, 0.065));
-  --look-wash: linear-gradient(90deg, rgba(99, 102, 241, 0.15), rgba(139, 92, 246, 0.13) 50%, rgba(34, 211, 238, 0.17));
+  --look-stage: linear-gradient(135deg, rgba(118, 122, 150, 0.06), rgba(150, 154, 178, 0.045) 48%, rgba(196, 201, 218, 0.065));
+  --look-wash: linear-gradient(90deg, rgba(118, 122, 150, 0.15), rgba(150, 154, 178, 0.13) 50%, rgba(196, 201, 218, 0.17));
   --look-canvas: #ffffff;
   --look-out: cubic-bezier(0.23, 1, 0.32, 1);
 }
@@ -20,8 +20,8 @@
   --look-ink-2: #b0bccf;
   --look-rule: #272f40;
   --look-glow: 0 0 0 1px rgba(255, 255, 255, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 18px 36px -18px rgba(0, 0, 0, 0.85);
-  --look-stage: radial-gradient(120% 90% at 0% 0%, rgba(120, 130, 255, 0.09), transparent 62%), linear-gradient(180deg, rgba(255, 255, 255, 0.035), transparent 55%);
-  --look-wash: linear-gradient(90deg, rgba(99, 102, 241, 0.1), rgba(139, 92, 246, 0.07) 50%, rgba(34, 211, 238, 0.06));
+  --look-stage: radial-gradient(120% 90% at 0% 0%, rgba(170, 176, 205, 0.09), transparent 62%), linear-gradient(180deg, rgba(255, 255, 255, 0.035), transparent 55%);
+  --look-wash: linear-gradient(90deg, rgba(118, 122, 150, 0.1), rgba(150, 154, 178, 0.07) 50%, rgba(196, 201, 218, 0.06));
   --look-canvas: #0b0e15;
 }
 

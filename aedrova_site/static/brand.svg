@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="40 70 830 420">
+  <defs>
+    <radialGradient id="bs-a" gradientUnits="userSpaceOnUse" cx="385" cy="270" r="300" gradientTransform="translate(385 270) rotate(-48) scale(1 .62) translate(-385 -270)">
+      <stop offset="0" stop-color="#07080a"/><stop offset=".45" stop-color="#14151a"/><stop offset=".7" stop-color="#262833"/><stop offset=".88" stop-color="#555972"/><stop offset="1" stop-color="#a3a8cb"/>
+    </radialGradient>
+    <linearGradient id="bs-a-lift" gradientUnits="userSpaceOnUse" x1="0" y1="330" x2="0" y2="485">
+      <stop offset="0" stop-color="#b9bfe0" stop-opacity="0"/><stop offset=".55" stop-color="#a9afd0" stop-opacity=".75"/><stop offset="1" stop-color="#f2f3ff"/>
+    </linearGradient>
+    <linearGradient id="bs-a-rim" gradientUnits="userSpaceOnUse" x1="660" y1="80" x2="60" y2="480">
+      <stop offset="0" stop-color="#c8cbe8"/><stop offset=".4" stop-color="#3a3c4c"/><stop offset=".7" stop-color="#4a4d62"/><stop offset="1" stop-color="#fff"/>
+    </linearGradient>
+    <linearGradient id="bs-b" gradientUnits="userSpaceOnUse" x1="860" y1="175" x2="380" y2="485">
+      <stop offset="0" stop-color="#eceef3"/><stop offset=".5" stop-color="#b9bdca"/><stop offset="1" stop-color="#eef1f7"/>
+    </linearGradient>
+    <radialGradient id="bs-b-core" gradientUnits="userSpaceOnUse" cx="590" cy="320" r="170" gradientTransform="translate(590 320) rotate(-45) scale(1 .6) translate(-590 -320)">
+      <stop offset="0" stop-color="#555a72" stop-opacity=".85"/><stop offset="1" stop-color="#555a72" stop-opacity="0"/>
+    </radialGradient>
+  </defs>
+  <path fill="url(#bs-a)" stroke="url(#bs-a-rim)" stroke-width="5" stroke-opacity=".9" d="M60 478 150 375C230 285 330 140 420 105 450 90 480 80 530 80L640 82Q668 86 660 108L400 410C360 450 320 480 250 482L70 482Q48 482 60 478Z"/>
+  <path fill="url(#bs-a-lift)" d="M60 478 150 375 400 410C360 450 320 480 250 482L70 482Q48 482 60 478Z"/>
+  <path fill="url(#bs-b)" stroke="#6c7086" stroke-opacity=".3" stroke-width="2" d="M385 465 640 195Q660 175 700 173L835 175Q865 178 855 200L600 455C570 478 540 482 500 482L400 482Q375 480 385 465Z"/>
+  <path fill="url(#bs-b-core)" d="M385 465 640 195Q660 175 700 173L835 175Q865 178 855 200L600 455C570 478 540 482 500 482L400 482Q375 480 385 465Z"/>
+</svg>

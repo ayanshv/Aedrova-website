@@ -84,7 +84,7 @@
               {% for mark, name, vendor in [('', 'Aedrova Auto', 'Default'), ('openai','GPT-6.2 Sol','OpenAI'), ('claude','Claude Opus 5.5','Anthropic'), ('gemini','Gemini 4 Carbon','Google')] %}
               <label>
                 <input type="radio" name="model-preview" value="{{ name }}"{% if loop.first %} checked{% endif %}>
-                {% if mark %}<img src="/static/models/{{ mark }}.svg" width="20" height="20" alt="">{% else %}<img src="/static/brand.png" width="20" height="20" alt="">{% endif %}
+                {% if mark %}<img src="/static/models/{{ mark }}.svg" width="20" height="20" alt="">{% else %}<img src="/static/brand.svg" width="20" height="20" alt="">{% endif %}
                 <strong>{{ name }}</strong><small>{{ vendor }}</small>
               </label>
               {% endfor %}
@@ -92,7 +92,7 @@
             <a class="more-models" href="/product#model-choice">And 18 more models <span aria-hidden="true">›</span></a>
             <div class="model-message">
               <p><b>@Aedrova</b> make the invite step optional</p>
-              <div><img src="/static/brand.png" width="16" height="16" alt=""><output aria-live="polite">Aedrova Auto</output> <span aria-hidden="true">↑</span></div>
+              <div><img src="/static/brand.svg" width="16" height="16" alt=""><output aria-live="polite">Aedrova Auto</output> <span aria-hidden="true">↑</span></div>
             </div>
           </div>
           <figcaption>Interactive preview · Change the model above to see it beside Send. No request is sent.</figcaption>
