@@ -40,8 +40,7 @@ text-decoration:none}
 header a{display:flex;align-items:center;min-height:44px;gap:9px;font-size:22px;
 font-weight:650;
 letter-spacing:-.7px}
-header img{width:30px;height:30px;object-fit:contain}
-header a svg{display:block;width:100px;height:auto}
+header a svg{display:block;height:20px;width:auto}
 header span{color:var(--muted);
 font-size:13px}
 main{min-height:70vh;
@@ -130,11 +129,8 @@ def atlas_url():
 
 
 @lru_cache(maxsize=1)
-def logo_url():
-    return (
-        "data:image/png;base64,"
-        + base64.b64encode((ROOT / "static" / "brand.png").read_bytes()).decode()
-    )
+def mark_svg():
+    return (ROOT / "templates" / "brand-mark.svg").read_text(encoding="utf-8")
 
 
 @lru_cache(maxsize=1)
@@ -192,7 +188,7 @@ def error_html(status):
 <body>
 <header>
 <a href="/" aria-label="Aedrova home">
-<img src="{logo_url()}" alt="" width="30" height="30">{wordmark_svg()}</a>
+{mark_svg()}{wordmark_svg()}</a>
 <span>Your team, plus Agents.</span>
 </header>
 <main>

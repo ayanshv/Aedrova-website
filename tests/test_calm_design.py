@@ -1315,7 +1315,7 @@ def test_model_demo_keeps_the_request_and_changes_the_model(browser, site, width
         demo = page.locator(".model-demo")
         demo.locator("p").filter(has_text="invite step").wait_for(state="visible", timeout=4000)
         assert "18 more" in demo.locator(".more-models").inner_text()
-        assert demo.locator(".model-message img").get_attribute("src") == "/static/brand.png"
+        assert demo.locator(".model-message img").get_attribute("src") == "/static/brand.svg"
         prompt = demo.locator("p").inner_text()
         assert "invite step" in prompt
         for name in ("GPT-6.2 Sol", "Claude Opus 5.5", "Gemini 4 Carbon", "Aedrova Auto"):

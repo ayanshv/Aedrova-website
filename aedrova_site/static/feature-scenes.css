@@ -378,7 +378,7 @@
  * carry on, unchanged, through the footer, so there is no seam anywhere.
  */
 .home-story > .story-cta {
-  --wash: linear-gradient(90deg, rgba(99, 102, 241, 0.15), rgba(139, 92, 246, 0.13) 50%, rgba(34, 211, 238, 0.17));
+  --wash: linear-gradient(90deg, rgba(118, 122, 150, 0.15), rgba(150, 154, 178, 0.13) 50%, rgba(196, 201, 218, 0.17));
 }
 .home-story > .story-cta {
   display: flex;
@@ -398,7 +398,7 @@
   mask-image: linear-gradient(transparent, rgba(0, 0, 0, 0.7) 22%, #000 55%);
 }
 :root[data-theme=dark] .home-story > .story-cta {
-  --wash: linear-gradient(90deg, rgba(99, 102, 241, 0.06), rgba(139, 92, 246, 0.04) 50%, rgba(34, 211, 238, 0.035));
+  --wash: linear-gradient(90deg, rgba(118, 122, 150, 0.06), rgba(150, 154, 178, 0.04) 50%, rgba(196, 201, 218, 0.035));
 }
 .home-story .story-cta h2 { max-width: 12em; font-size: clamp(38px, 5.6vw, 76px); line-height: 1.04; }
 .home-story .story-cta p { margin: 20px 0 30px; color: var(--muted); font-size: clamp(18px, 1.8vw, 21px); }
@@ -469,10 +469,10 @@
 
 /* Every illustration rests on a faint wash of the app's three colours, never a flat blue. */
 .home-story {
-  --stage: linear-gradient(135deg, rgba(99, 102, 241, 0.06), rgba(139, 92, 246, 0.045) 48%, rgba(34, 211, 238, 0.065));
+  --stage: linear-gradient(135deg, rgba(118, 122, 150, 0.06), rgba(150, 154, 178, 0.045) 48%, rgba(196, 201, 218, 0.065));
 }
 :root[data-theme=dark] .home-story, .home-story .band-dark {
-  --stage: linear-gradient(135deg, rgba(99, 102, 241, 0.05), rgba(139, 92, 246, 0.03) 48%, rgba(34, 211, 238, 0.03));
+  --stage: linear-gradient(135deg, rgba(118, 122, 150, 0.05), rgba(150, 154, 178, 0.03) 48%, rgba(196, 201, 218, 0.03));
 }
 .tile, .ask-bar, .bud-stage { background-image: var(--stage); }
 .chapters .screen:not([data-screen="0"]) { margin-bottom: 72px; padding: 20px 20px 0; border-radius: 28px; background: var(--field) var(--stage); }
@@ -651,7 +651,7 @@
 .keycaps b { font-size: 40px; font-weight: 500; line-height: 1; }
 .keycaps small { position: absolute; bottom: 9px; color: #5b6574; font-size: 12px; font-weight: 600; }
 .keycaps .key.lit { translate: 0 6px; box-shadow: 0 0 0 1px rgba(16, 19, 24, 0.07), 0 4px 0 -2px #c3c8d6, 0 8px 14px -8px rgba(16, 19, 24, 0.2), 0 22px 36px -24px rgba(16, 19, 24, 0.3); transition-duration: 90ms; }
-.keycaps .key.lit .cap { background: #ffffff; box-shadow: inset 0 0 0 1px rgba(99, 102, 241, 0.4), 0 0 16px rgba(99, 102, 241, 0.16); color: #20242c; }
+.keycaps .key.lit .cap { background: #ffffff; box-shadow: inset 0 0 0 1px rgba(118, 122, 150, 0.4), 0 0 16px rgba(118, 122, 150, 0.16); color: #20242c; }
 :root[data-theme=dark] .keycaps .key { background: linear-gradient(180deg, #2b303b, #1a1e27); box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.08), 0 12px 0 -2px #090b10, 0 42px 60px -26px #000; }
 :root[data-theme=dark] .keycaps .cap { background: radial-gradient(120% 90% at 30% 0%, #3a4150, #272c37 60%, #1f232d); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 2px 5px rgba(0, 0, 0, 0.4); color: #eef0f5; }
 :root[data-theme=dark] .keycaps small { color: #b3bccb; }
@@ -683,17 +683,17 @@
   --rule: #272f40;
   --lift: 0 0 0 1px rgba(255, 255, 255, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.07), 0 24px 44px -22px rgba(0, 0, 0, 0.9);
   --glow: 0 0 0 1px rgba(255, 255, 255, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.09), 0 18px 36px -18px rgba(0, 0, 0, 0.85);
-  --stage: radial-gradient(120% 90% at 0% 0%, rgba(120, 130, 255, 0.09), transparent 62%), linear-gradient(180deg, rgba(255, 255, 255, 0.035), transparent 55%);
+  --stage: radial-gradient(120% 90% at 0% 0%, rgba(170, 176, 205, 0.09), transparent 62%), linear-gradient(180deg, rgba(255, 255, 255, 0.035), transparent 55%);
 }
 :root[data-theme=dark] :is(.tile, .ask-bar, .bud-stage, .chapters .screen:not([data-screen="0"])) {
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.07), inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 :root[data-theme=dark] .home-story > .story-cta {
-  --wash: linear-gradient(90deg, rgba(99, 102, 241, 0.1), rgba(139, 92, 246, 0.07) 50%, rgba(34, 211, 238, 0.06));
+  --wash: linear-gradient(90deg, rgba(118, 122, 150, 0.1), rgba(150, 154, 178, 0.07) 50%, rgba(196, 201, 218, 0.06));
 }
 /* One soft light behind the keys, the way the day wash is lit from the right. */
 :root[data-theme=dark] .home-story > .story-cta {
-  background-image: radial-gradient(36% 50% at 84% 52%, rgba(120, 130, 255, 0.13), transparent 100%);
+  background-image: radial-gradient(36% 50% at 84% 52%, rgba(170, 176, 205, 0.13), transparent 100%);
 }
 
 /* Model choice follows the thread and precedes the build on every screen. */
@@ -706,7 +706,7 @@
 .model-demo label { display:flex; position:relative; align-items:center; gap:12px; min-height:48px; padding:6px 12px; border-radius:12px; cursor:pointer; }
 .model-demo label:hover, .model-demo label:has(:checked) { background:var(--panel-2); }
 .model-demo label:has(:focus-visible) { outline:2px solid var(--text); }
-.model-demo input { order:4; margin:0; width:16px; height:16px; flex:none; accent-color:#246bfd; }
+.model-demo input { order:4; margin:0; width:16px; height:16px; flex:none; accent-color:#2a2c36; }
 .model-demo .more-models { display:block; max-width:480px; margin:4px auto 0; padding:3px 10px; font-size:14px; color:var(--ink-2); }
 .model-demo .more-models:hover { text-decoration:underline; }
 .model-message img { margin-right:-6px; }
@@ -714,7 +714,7 @@
 .model-demo strong { font-weight:550; font-size:16px; }
 .model-message { max-width:480px; margin:18px auto 0; padding:16px; border:1px solid var(--rule); border-radius:16px; }
 .model-message div { display:flex; justify-content:flex-end; align-items:center; gap:12px; margin-top:14px; color:var(--ink-2); font-size:14px; }
-.model-message span { display:grid; place-items:center; width:32px; height:32px; background:#246bfd; color:white; font-size:20px; border-radius:50%; }
+.model-message span { display:grid; place-items:center; width:32px; height:32px; background:#2a2c36; color:white; font-size:20px; border-radius:50%; }
 :root[data-theme=dark] .model-demo img[src$="openai.svg"] { filter:invert(1); }
 @media (max-width:980px) { .chapters .screen[data-screen="1"] { margin-top:20px; } }
 @media (max-width:540px) {

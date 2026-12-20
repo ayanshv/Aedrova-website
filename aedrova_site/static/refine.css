@@ -41,9 +41,8 @@ p, figcaption { text-wrap: pretty; }
   color: var(--text);
   text-shadow: none;
 }
-.nav .wordmark img { width: 28px; height: 28px; }
+.nav .wordmark .brand-mark, .nav .brand-name { height: 20px; }
 @media (min-width: 1081px) { .nav { grid-template-columns: auto minmax(0, 1fr); } }
-.nav .brand-name { height: calc(17px * var(--wordmark-canvas-scale)); }
 .nav .desktop-nav { padding-block: 0; gap: 26px; }
 .nav .desktop-nav > a:not(.button) {
   display: inline-flex;
@@ -329,7 +328,7 @@ button, summary { -webkit-user-select: none; user-select: none; }
   --text: #f5f6f8;
   --muted: #a3aec0;
   --edge: rgba(255, 255, 255, 0.1);
-  --blue: #6c9eff;
+  --blue: #d5d8e6;
   --glass: rgba(28, 28, 30, 0.7);
   color-scheme: dark;
   color: var(--text);
@@ -377,12 +376,12 @@ button, summary { -webkit-user-select: none; user-select: none; }
   background: var(--surface);
   box-shadow: 0 30px 70px rgba(16, 19, 24, 0.22);
 }
-[data-theme=dark] .plans .plan.recommended { --surface: #252e3f; box-shadow: 0 0 0 1px #6c9eff; }
+[data-theme=dark] .plans .plan.recommended { --surface: #272a35; box-shadow: 0 0 0 1px #d5d8e6; }
 .plans .plan h2, .plans .plan .price { color: var(--text); }
 .plans .plan.recommended .button { background: #1f5fe0; color: #fff; }
 .plans .plan p, .plans .plan li { font-size: 14px; }
 .plans .plan.enterprise-highlight {
-  outline: 2px solid #4779e6;
+  outline: 2px solid #6b6f86;
   outline-offset: -2px;
 }
 .plans .enterprise-highlight .enterprise-recommendation {
