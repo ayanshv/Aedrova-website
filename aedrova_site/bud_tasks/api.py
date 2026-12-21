@@ -258,6 +258,10 @@ def install(app, config, store, identity, auth):
     device_api.install(app, service, store, identity, signed_in)
     profile_api.install(app, service, store, identity, signed_in)
 
+    from aedrova_site.bud_tasks import calls
+
+    calls.install(app, config, identity, auth)
+
     @app.get("/api/buds/features")
     def features(request: Request):
         identity.user(auth(request))

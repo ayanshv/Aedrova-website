@@ -19,7 +19,7 @@ dependencies = [
     "numpy>=2,<3",
 ]
 [dependency-groups]
-dev = ["pytest>=8,<10", "ruff", "playwright>=1.50,<2"]
+dev = ["pytest>=8,<10", "ruff", "playwright>=1.50,<2", "pgserver>=0.1.4"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]

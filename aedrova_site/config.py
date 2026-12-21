@@ -123,6 +123,8 @@ class Config:
     bud_tasks_enabled: bool = False
     # A Bud mentioned in a channel may start a task there (needs bud_tasks_enabled).
     bud_channel_tasks: bool = False
+    # An owner may call their personal Bud into a channel (migration 202612200001).
+    personal_bud_calls: bool = False
     bud_model_provider: str = "openai"
     # Included AI (the coding gateway, research, translations): "openai" or "azure".
     ai_provider: str = "openai"
