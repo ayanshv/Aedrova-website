@@ -103,7 +103,7 @@ def test_constructing_twice_keeps_rows(store):
 
 
 def test_invalid_app_or_origin_rejected(files):
-    with pytest.raises(Exception):
+    with pytest.raises(Exception):  # noqa: B017
         files.add(WS, "f1", "photos", "A", "picked", ME, "u")
-    with pytest.raises(Exception):
+    with pytest.raises(Exception):  # noqa: B017
         files.add(WS, "f1", "docs", "A", "uploaded", ME, "u")

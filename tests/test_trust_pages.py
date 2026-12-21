@@ -117,21 +117,21 @@ def test_subprocessors_lists_the_services_the_deployed_backend_calls(client):
 
 
 GOOGLE_FILES = (
-    "Buds can read, create and edit Google Docs, Slides and Sheets for a workspace that connects Google."
+    "Buds can read, create and edit Google Docs, Slides and Sheets for a workspace that connects Google."  # noqa: E501
 )
 GOOGLE_ACCESS = (
     "Aedrova can open only the files a person picks with Google Picker and the files a Bud creates "
     "in a Bud folder you choose."
 )
 GOOGLE_STORED = (
-    "Aedrova stores the file list (file ID, title, app, whether it was picked or created, who added it, "
+    "Aedrova stores the file list (file ID, title, app, whether it was picked or created, who added it, "  # noqa: E501
     "the Google account and the Bud folder you chose by ID and name) and "
-    "approval cards that hold only the changed section. It does not keep copies of your files or preview "
+    "approval cards that hold only the changed section. It does not keep copies of your files or preview "  # noqa: E501
     "images. Text a Bud reads or writes is saved with that task's history, like other Bud tasks."
 )
 GOOGLE_PROVIDER = "Document text a Bud reads from Google is sent to the selected AI provider."
 GOOGLE_DISCONNECT = (
-    "Disconnecting Google stops new use right away. A task already running can finish with its current access, "
+    "Disconnecting Google stops new use right away. A task already running can finish with its current access, "  # noqa: E501
     "which lasts up to an hour."
 )
 
@@ -163,6 +163,6 @@ def test_google_drive_attribution_is_in_the_license_and_the_trust_page():
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[1]
-    sentence = "Google Drive is a trademark of Google Inc. Use of this trademark is subject to Google Permissions."
+    sentence = "Google Drive is a trademark of Google Inc. Use of this trademark is subject to Google Permissions."  # noqa: E501
     assert sentence in (root / "aedrova_site" / "static" / "tools" / "LICENSE.md").read_text()
     assert sentence in (root / "aedrova_site" / "templates" / "trust.html").read_text()

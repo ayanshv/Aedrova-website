@@ -4,6 +4,7 @@ import base64
 import builtins
 import json
 import time
+from unittest.mock import MagicMock
 from uuid import uuid4
 
 import httpx
@@ -11,7 +12,6 @@ import pytest
 from cryptography.fernet import Fernet
 from fastapi.testclient import TestClient
 from sqlalchemy import text
-from unittest.mock import MagicMock
 
 from aedrova_site.app import create_app
 from aedrova_site.config import Config
@@ -205,7 +205,7 @@ def test_nothing_is_written_to_the_database_or_disk(env, monkeypatch):
     opened = []
     real = builtins.open
     monkeypatch.setattr(
-        builtins, "open", lambda f, mode="r", *a, **k: (opened.append((f, mode)), real(f, mode, *a, **k))[1]
+        builtins, "open", lambda f, mode="r", *a, **k: (opened.append((f, mode)), real(f, mode, *a, **k))[1]  # noqa: E501
     )
     assert get(env, "doc1").status_code == 200
     assert get(env, "deck1", slide=1).status_code == 200
