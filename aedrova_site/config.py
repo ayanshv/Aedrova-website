@@ -95,6 +95,13 @@ class Config:
     # tool pins are re-captured from a live connection.
     linear_mcp: bool = False
     supabase_mcp: bool = False
+    # Google Docs, Slides and Sheets share one Google connection; everything Google stays hidden
+    # until the flag is on.
+    google_docs_enabled: bool = False
+    google_bud_client_id: str = ""
+    google_bud_client_secret: str = field(default="", repr=False)
+    google_picker_api_key: str = field(default="", repr=False)
+    google_picker_app_id: str = ""
     search_bud_key: str = field(default="", repr=False)
     search_bud_daily_limit: int = 100
     search_bud_workspace_daily_limit: int = 10
@@ -114,6 +121,10 @@ class Config:
     ai_pilot_workspace: str = ""
     development_ai: bool = False
     bud_tasks_enabled: bool = False
+    # A Bud mentioned in a channel may start a task there (needs bud_tasks_enabled).
+    bud_channel_tasks: bool = False
+    # An owner may call their personal Bud into a channel (migration 202612200001).
+    personal_bud_calls: bool = False
     bud_model_provider: str = "openai"
     # Included AI (the coding gateway, research, translations): "openai" or "azure".
     ai_provider: str = "openai"
@@ -459,6 +470,8 @@ class Config:
             )
         if type(self.bud_task_max_steps) is not int or not 1 <= self.bud_task_max_steps <= 200:
             raise ValueError("Configure a bounded Bud task step limit between 1 and 200.")
+        if self.bud_channel_tasks and not self.bud_tasks_enabled:
+            raise ValueError("Channel Bud tasks require Bud tasks.")
         if self.bud_tasks_enabled and not self.openrouter_enabled:
             if "codex" not in self.models:
                 raise ValueError("Bud tasks require approved codex model rates.")

@@ -22,6 +22,8 @@ from aedrova_site.bud_providers import (
     MCP_PINNED,
     MCP_RESOURCE,
     META,
+    connection_provider,
+    is_google,
     mcp_setup,
     validate_resource,
 )
@@ -58,6 +60,18 @@ PROVIDERS = {
         "https://api.notion.com/v1/oauth/token",
         "",
     ),
+    "google": (
+        "https://accounts.google.com/o/oauth2/v2/auth",
+        "https://oauth2.googleapis.com/token",
+        REQUESTED["google"],
+    ),
+}
+GOOGLE_ISSUERS = {"https://accounts.google.com", "accounts.google.com"}
+GOOGLE_SCOPES = {
+    "openid",
+    "email",
+    "https://www.googleapis.com/auth/userinfo.email",
+    "https://www.googleapis.com/auth/drive.file",
 }
 SCHEMA = """CREATE TABLE IF NOT EXISTS bud_oauth (
  id TEXT PRIMARY KEY, payload TEXT NOT NULL, expires BIGINT NOT NULL,
@@ -67,6 +81,31 @@ SCHEMA = """CREATE TABLE IF NOT EXISTS bud_oauth (
 def workspace_of(payload):
     """Flows started before workspace binding stored only the Bud."""
     return payload.get("workspace") or payload["dot"]["workspace_id"]
+
+
+def google_email(config, token):
+    """The account email in Google's ``id_token``.
+
+    The token came straight from Google's token endpoint over TLS, so its signature is not
+    fetched; the audience, issuer and expiry are still checked."""
+    try:
+        segments = token.split(".")
+        padded = segments[1] + "=" * (-len(segments[1]) % 4)
+        claims = json.loads(base64.urlsafe_b64decode(padded))
+        email = claims["email"]
+        valid = (
+            claims["aud"] == config.google_bud_client_id
+            and claims["iss"] in GOOGLE_ISSUERS
+            and type(claims["exp"]) is int
+            and claims["exp"] > time.time()
+            and claims.get("email_verified", True) is True
+            and isinstance(email, str)
+        )
+    except (AttributeError, IndexError, KeyError, TypeError, ValueError):
+        valid = False
+    if not valid:
+        raise Denied("Google did not confirm your account. Connect Google again.")
+    return validate_resource("google", email.lower())
 
 
 def is_mcp(provider):
@@ -137,6 +176,9 @@ class BudOAuth:
         )
 
     def setup_hint(self, provider):
+        if is_google(provider) and not self.config.google_docs_enabled:
+            return "Google tools are not available yet."
+        provider = connection_provider(provider)  # Docs, Slides and Sheets share one sign-in
         if self.config.buffer_primary_social and provider in {"instagram", "tiktok"}:
             return "Connect Instagram and TikTok through Buffer."
         if provider == "buffer" and not self.config.social_publishing_enabled:
@@ -191,6 +233,7 @@ class BudOAuth:
     def start(self, session, workspace, bud, provider, resource, hours):
         """Authorize a provider for the workspace; ``bud`` only decides where the desktop
         returns afterwards."""
+        provider = connection_provider(provider)  # Docs, Slides and Sheets share one sign-in
         meta = META.get(provider)
         if meta is not None and meta.kind == "api_key":
             raise Denied(
@@ -312,6 +355,8 @@ class BudOAuth:
             )
         if provider == "notion":
             params["owner"] = "user"
+        if provider == "google":
+            params.update(access_type="offline", prompt="consent")
         return target + "?" + urlencode(params), payload
 
     def save(self, state, payload):
@@ -489,6 +534,30 @@ class BudOAuth:
                 result, refresh, 28800 if provider == "github" else 3600
             )
             scope = result.get("scope")
+            if provider == "google":
+                granted = set(scope.split()) if isinstance(scope, str) else set()
+                if refresh and not granted:  # a refresh may leave the scope out
+                    granted = set(REQUESTED["google"].split()) - {"email"}
+                if not granted <= GOOGLE_SCOPES:
+                    raise Denied(
+                        "This OAuth app requests excessive permissions. Ask the owner "
+                        "to configure only the scopes Aedrova requests."
+                    )
+                if "https://www.googleapis.com/auth/drive.file" not in granted:
+                    raise Denied(
+                        "Allow Aedrova to use the files you pick, then connect Google again."
+                    )
+                token = {
+                    "actor": "",
+                    "kind": "oauth",
+                    "access": access,
+                    "refresh": refresh_token,
+                    "token_expires": int(time.time()) + seconds,
+                    "scopes": sorted(granted),
+                }
+                if not refresh:
+                    token["email"] = google_email(self.config, result.get("id_token"))
+                return token
             if scope and provider == "figma":
                 scopes = set(scope.replace(",", " ").split() if isinstance(scope, str) else scope)
                 # Reading the design, plus posting and reading back Bud comments.
@@ -548,6 +617,8 @@ class BudOAuth:
                 payload["choices"] = self.mcp_choices(provider, token["access"])
                 if resource not in {choice["id"] for choice in payload["choices"]}:
                     resource = ""
+            if provider == "google":
+                resource = token["email"]  # the Google account; no picker
             if provider == "stripe":
                 if resource and resource != token["actor"]:
                     raise Denied("The provider authorized a different account.")
@@ -578,6 +649,17 @@ class BudOAuth:
                 oauth=token,
                 dot=payload["dot"],
             )
+            if provider == "google":
+                # One Google connection per workspace: the newly connected account replaces
+                # any earlier one.
+                with self.store.tx() as db:
+                    db.execute(
+                        text(
+                            "DELETE FROM workspace_connections WHERE workspace=:w "
+                            "AND provider='google' AND id<>:i"
+                        ),
+                        {"w": workspace_of(payload), "i": result["id"]},
+                    )
             connection_id, status = result["id"], "connected"
             return result
         finally:

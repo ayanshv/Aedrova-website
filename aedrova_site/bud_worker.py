@@ -12,8 +12,10 @@ import socket
 import sys
 import threading
 import time
+from types import SimpleNamespace
 from uuid import uuid4
 
+from aedrova_site.bud_tasks import channel
 from aedrova_site.bud_tasks.loop import Deps, run_task
 from aedrova_site.bud_tasks.store import LeaseLost
 from aedrova_site.config import Config
@@ -36,6 +38,7 @@ def build_deps(config):
     from aedrova_site.bud_tasks.device import DeviceStore
     from aedrova_site.bud_tasks.model import BudModel
     from aedrova_site.bud_tasks.monitors import MonitorStore
+    from aedrova_site.bud_tasks.personal import PersonalScheduler
     from aedrova_site.bud_tasks.profile_store import ProfileStore
     from aedrova_site.bud_tasks.scheduler import Scheduler
     from aedrova_site.bud_tasks.store import TaskStore
@@ -65,6 +68,8 @@ def build_deps(config):
     tasks, activity, authority = TaskStore(store), Activity(store), Authority(store)
     devices = DeviceStore(store)
     devices.attach(tasks)  # a task that ends expires its browser steps
+    # A channel task's state shows in its conversation.
+    tasks.moved.append(channel.publisher(SimpleNamespace(tasks=tasks, authority=authority)))
     monitors = MonitorStore(store)
     deps = Deps(
         tasks=tasks,
@@ -76,6 +81,7 @@ def build_deps(config):
         monitors=monitors,
         devices=devices,
         bud_profiles=ProfileStore(store),
+        personal_scheduler=PersonalScheduler(store),
         scheduler=Scheduler(monitors, tasks, authority, activity),
     )
 
@@ -161,6 +167,9 @@ def main(*, build=build_deps):
     if not logging.getLogger().handlers:
         logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(message)s")
     LOG.setLevel(logging.INFO)
+    # Request URLs contain private mission queries and provider resource names.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
     config = Config.load()
     stop = threading.Event()
     install_signals(stop)
@@ -173,9 +182,16 @@ def main(*, build=build_deps):
     deps, close = build(config)
     worker = worker_id()
     LOG.info("Bud worker %s started", worker)
+    scheduler = getattr(deps, "personal_scheduler", None)
+    if scheduler is not None:
+        monitor = threading.Thread(target=scheduler.serve, args=(stop,), name="public-monitors")
+        monitor.start()
     try:
         serve(deps, worker, stop)
     finally:
+        if scheduler is not None:
+            stop.set()
+            monitor.join()
         close()
     LOG.info("Bud worker %s stopped", worker)
     return 0

@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>{{ 'Pick a folder for Bud files' if mode == 'folder' else 'Add files from Google' }} · Aedrova</title>
+<link rel="icon" href="/favicon.png">
+<link rel="stylesheet" href="/static/site.css">
+<link rel="stylesheet" href="/static/bud-connected.css">
+<script src="/static/google-picker.js" defer></script>
+</head>
+<body class="bud-connection-page" data-workspace="{{ workspace }}" data-mode="{{ mode }}">
+<header class="bud-connection-header"><a class="wordmark" href="/" aria-label="Aedrova home"><img src="/static/brand.png" alt="" width="28" height="28">{% include "brand-wordmark.svg" %}</a></header>
+<main class="bud-connection-main">
+<section class="bud-connection-card" aria-labelledby="picker-title">
+<h1 id="picker-title">{{ 'Pick a folder for Bud files' if mode == 'folder' else 'Add files from Google' }}</h1>
+<p class="connection-lead">Showing {{ owner }}'s Google Drive</p>
+{% if mode == 'folder' %}<p><button type="button" id="create-folder">Create a folder named Aedrova</button></p>{% endif %}
+<p class="connection-return" id="picker-status" role="status" aria-live="polite"></p>
+</section>
+</main>
+</body>
+</html>

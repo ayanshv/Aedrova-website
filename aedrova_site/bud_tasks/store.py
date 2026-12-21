@@ -55,7 +55,7 @@ TRANSITIONS = {
     "failed": set(),
     "cancelled": set(),
 }
-ORIGINS = ("chat", "monitor", "handoff", "delegation")
+ORIGINS = ("chat", "monitor", "handoff", "delegation", "channel")
 STEP_STATES = ("started", "done", "failed")
 FITS = ("best_fit", "capable", "not_suitable", "collaborative")
 TOPIC_LIMIT = 80
@@ -112,7 +112,7 @@ def input_hash(value):
 TASK_COLUMNS = (
     "id, workspace, dot, assigned_by, parent_id, title, request, state, plan, result, error, "
     "attempts, lease_owner, lease_until, created, updated, origin, billing_workspace, "
-    "reply_to, retry_after, fit, topic, handoff, children_ended, run_key"
+    "reply_to, retry_after, fit, topic, handoff, children_ended, run_key, channel, thread, avatar"
 )  # never the conversation, which only conversation() reads
 OPAQUE = "encrypted_content"
 
@@ -172,8 +172,8 @@ def _task(row):
     if row is None:
         return None
     task = dict(row)
-    for key in ("plan", "result", "handoff"):
-        if task[key] is not None:
+    for key in ("plan", "result", "handoff", "avatar"):
+        if task.get(key) is not None:
             task[key] = json.loads(task[key])
     return task
 
@@ -183,7 +183,14 @@ def _step(row):
         return None
     step = dict(row)
     step["input"] = json.loads(step["input"]) if step.get("input") else None
+    step["card"] = json.loads(step["card"]) if step.get("card") else None
     return step
+
+
+def _approval_row(row):
+    approval = dict(row)
+    approval["card"] = json.loads(approval["card"]) if approval.get("card") else None
+    return approval
 
 
 class TaskStore:
@@ -191,6 +198,9 @@ class TaskStore:
         self.store, self.clock = store, clock
         # Called as hook(db, task_id) inside the transaction that ends a task (see _move).
         self.ended = []
+        # Called as hook(db, task, state) as a task moves to ``state``; ``task`` is its row
+        # from before the move. A failing hook must never undo the move (see channel.publisher).
+        self.moved = []
         with store.tx() as db:
             if self.postgres:
                 db.execute(text("SELECT pg_advisory_xact_lock(73114011)"))
@@ -210,6 +220,10 @@ class TaskStore:
                 ("children_ended", "INTEGER"),
                 ("part", "INTEGER"),  # a delegated part's place in its parent's split
                 ("run_key", "TEXT"),  # a monitor run's "<monitor id>:<local date>"
+                ("channel", "TEXT"),  # the channel a channel task was asked in
+                ("thread", "TEXT"),  # the thread root, when it was asked in a thread
+                ("avatar", "TEXT"),  # the Bud's avatar, for the answer posted in the channel
+                ("background", "TEXT"),  # recent messages around the mention, never listed
             ):
                 if name not in columns:
                     db.execute(text(f"ALTER TABLE bud_tasks ADD COLUMN {name} {kind}"))
@@ -220,6 +234,12 @@ class TaskStore:
                 db.execute(text("ALTER TABLE bud_task_steps ADD COLUMN input TEXT"))
             if "call_id" not in steps:
                 db.execute(text("ALTER TABLE bud_task_steps ADD COLUMN call_id TEXT"))
+            if "card" not in steps:  # a file card the desktop shows with the step
+                db.execute(text("ALTER TABLE bud_task_steps ADD COLUMN card TEXT"))
+            approvals = {column["name"] for column in inspect(db).get_columns("bud_approvals")}
+            for name in ("card", "guard"):  # the card shown and the guard the yes runs with
+                if name not in approvals:
+                    db.execute(text(f"ALTER TABLE bud_approvals ADD COLUMN {name} TEXT"))
 
     @property
     def postgres(self):
@@ -262,6 +282,8 @@ class TaskStore:
         if state not in LEASABLE:
             assignments += ", lease_owner=NULL, lease_until=NULL"
         db.execute(text(f"UPDATE bud_tasks SET {assignments} WHERE id=:id"), values)
+        for hook in self.moved:
+            hook(db, task, state)
         if state in TERMINAL:
             for hook in self.ended:
                 hook(db, task["id"])
@@ -338,11 +360,20 @@ class TaskStore:
             text(
                 "INSERT INTO bud_tasks (id, workspace, dot, assigned_by, parent_id, title, "
                 "request, origin, billing_workspace, reply_to, created, updated, part, "
-                "run_key) VALUES (:id, :workspace, :dot, :assigned_by, :parent_id, :title, "
-                ":request, :origin, :billing_workspace, :reply_to, :created, :updated, :part, "
-                ":run_key)" + conflict
+                "run_key, channel, thread, avatar, background) VALUES (:id, :workspace, :dot, "
+                ":assigned_by, :parent_id, :title, :request, :origin, :billing_workspace, "
+                ":reply_to, :created, :updated, :part, :run_key, :channel, :thread, :avatar, "
+                ":background)" + conflict
             ),
-            {"part": None, "run_key": None, **values},
+            {
+                "part": None,
+                "run_key": None,
+                "channel": None,
+                "thread": None,
+                "avatar": None,
+                "background": None,
+                **values,
+            },
         )
         if conflict:
             return None
@@ -359,8 +390,12 @@ class TaskStore:
         billing_workspace,
         reply_to,
         retry_failed=True,
+        channel=None,
     ):
         """One chat task per question: returns (task, created).
+
+        ``channel`` makes it a channel task: ``{"channel", "thread", "avatar", "background"}``,
+        where the question is the mention's message id.
 
         While a task for this (dot, assigner, question) is still open, or completed
         (the question is answered), that task is returned instead of a second one, so a retried
@@ -381,6 +416,14 @@ class TaskStore:
             created=now,
             updated=now,
         )
+        if channel is not None:
+            values.update(
+                origin="channel",
+                channel=channel["channel"],
+                thread=channel.get("thread"),
+                avatar=_json(channel.get("avatar") or {}),
+                background=_json(channel.get("background") or []),
+            )
         key = {"dot": dot, "user": assigned_by, "reply_to": reply_to}
         eligible = ""
         if retry_failed:
@@ -411,6 +454,12 @@ class TaskStore:
     def get(self, task_id):
         with self.store.tx(write=False) as db:
             return self._get(db, task_id)
+
+    def background(self, task_id):
+        """The recent messages saved with a channel task, oldest first; [] for any other."""
+        with self.store.tx(write=False) as db:
+            raw = db.scalar(text("SELECT background FROM bud_tasks WHERE id=:id"), {"id": task_id})
+        return json.loads(raw) if raw else []
 
     def listing(self, workspace, user, *, dot=None, limit=50, everyone=False, top_level=False):
         """The user's tasks in a workspace, or every task there when ``everyone`` (admins).
@@ -555,9 +604,12 @@ class TaskStore:
         )
         return _step(row)
 
-    def finish_step(self, step_id, state, *, external_ref=None, summary="", worker_id=None):
+    def finish_step(
+        self, step_id, state, *, external_ref=None, summary="", worker_id=None, card=None
+    ):
         if state not in ("done", "failed"):
             raise ValueError(f"A step can only finish as done or failed, not {state}.")
+        stored = None if card is None else _json(card)
         with self.store.tx() as db:
             if worker_id is not None:
                 step = self._step(db, step_id)
@@ -567,13 +619,15 @@ class TaskStore:
             changed = db.execute(
                 text(
                     "UPDATE bud_task_steps SET state=:state, external_ref=:ref, "
-                    "summary=:summary, updated=:now WHERE id=:id AND state='started'"
+                    "summary=:summary, card=:card, updated=:now "
+                    "WHERE id=:id AND state='started'"
                 ),
                 {
                     "id": step_id,
                     "state": state,
                     "ref": external_ref,
                     "summary": summary,
+                    "card": stored,
                     "now": self.now(),
                 },
             ).rowcount
@@ -668,24 +722,32 @@ class TaskStore:
         )
         if row is None:
             raise LookupError("That approval no longer exists.")
-        return dict(row)
+        return _approval_row(row)
 
-    def request_approval(self, task_id, step_seq, preview, *, worker_id=None, approval_id=None):
+    def request_approval(
+        self, task_id, step_seq, preview, *, worker_id=None, approval_id=None, card=None, guard=None
+    ):
+        """Ask for a decision. ``preview`` is the text every desktop shows; ``card`` (JSON,
+        credentials refused) is the richer view newer desktops show, and ``guard`` is what the
+        approved call runs with."""
         approval_id = approval_id or str(uuid4())
+        stored = None if card is None else _json(card)
         with self.store.tx() as db:
             task = self._get(db, task_id, lock=True)
             self._fence(task, worker_id)
             self._move(db, task, "awaiting_approval", attempts=0)
             db.execute(
                 text(
-                    "INSERT INTO bud_approvals (id, task, step, preview, state, created) "
-                    "VALUES (:id, :task, :step, :preview, 'pending', :now)"
+                    "INSERT INTO bud_approvals (id, task, step, preview, state, created, card, "
+                    "guard) VALUES (:id, :task, :step, :preview, 'pending', :now, :card, :guard)"
                 ),
                 {
                     "id": approval_id,
                     "task": task_id,
                     "step": step_seq,
                     "preview": preview,
+                    "card": stored,
+                    "guard": guard,
                     "now": self.now(),
                 },
             )
@@ -725,7 +787,7 @@ class TaskStore:
                 .mappings()
                 .first()
             )
-            return dict(row) if row else None
+            return _approval_row(row) if row else None
 
     def cancel(self, task_id, user, *, is_admin=False):
         """Cancel the task and its unfinished delegated parts, with their pending approvals."""
@@ -872,6 +934,9 @@ class TaskStore:
                         created=now,
                         updated=now,
                         part=index,
+                        # A part works in the conversation its parent was asked in.
+                        channel=parent["channel"],
+                        thread=parent["thread"],
                     ),
                 )
                 for index, part in enumerate(parts)

@@ -24,6 +24,8 @@ REQUESTED = {
     "buffer": BufferAdapter.SCOPES,
     "github": "offline_access",
     "figma": "file_content:read",
+    # Only files a member picks in Google's Picker, and files Aedrova creates.
+    "google": "openid email https://www.googleapis.com/auth/drive.file",
 }
 WRITE_REQUESTS = {"figma": "file_comments:read,file_comments:write"}
 
