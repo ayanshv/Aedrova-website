@@ -1,6 +1,6 @@
 {% macro head() %}<link rel="stylesheet" href="/static/auth.css?v={{ asset_version }}"><script src="/static/auth.js?v={{ asset_version }}" defer></script>{% endmacro %}
 
-{% macro top() %}<header class="auth-top"><a class="wordmark" href="/" aria-label="Aedrova home"><img src="/static/brand.png" alt="" width="28" height="28">{% include "brand-wordmark.svg" %}</a><button class="theme-toggle auth-theme" type="button" aria-label="Change color theme"><span aria-hidden="true">◐</span></button></header>{% endmacro %}
+{% macro top() %}<header class="auth-top"><a class="wordmark" href="/" aria-label="Aedrova home">{% include "brand-mark.svg" %}{% include "brand-wordmark.svg" %}</a><button class="theme-toggle auth-theme" type="button" aria-label="Change color theme"><span aria-hidden="true">◐</span></button></header>{% endmacro %}
 
 {% macro arrow() %}<svg class="auth-arrow" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M3 8h10M9 4l4 4-4 4"/></svg>{% endmacro %}
 
