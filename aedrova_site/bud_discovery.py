@@ -3,6 +3,7 @@
 from urllib.parse import urlencode
 
 from aedrova_site.bud_providers import ReadProvider, validate_resource
+from aedrova_site.credential_patterns import credential_rules
 from aedrova_site.store import Denied
 
 # Supabase is a picker too; its projects are listed over MCP (``mcp.supabase.projects``).
@@ -16,7 +17,10 @@ def resources(provider, token, transport=None, *, team=""):
     def add(identifier, title):
         identifier = validate_resource(provider, str(identifier))
         if identifier not in {row["id"] for row in choices}:
-            choices.append({"id": identifier, "name": str(title or identifier)[:160]})
+            name = str(title or identifier)
+            if credential_rules(name.encode()):
+                name = "Name withheld"
+            choices.append({"id": identifier, "name": name[:160]})
 
     try:
         if provider == "buffer":
