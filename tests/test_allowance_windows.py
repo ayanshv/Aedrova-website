@@ -176,6 +176,51 @@ def test_the_window_pauses_work_only_when_the_meter_reaches_zero(ledger):
         ledger.reserve(run, "after", 1)
 
 
+# Each case keeps one real Free window and widens the other to the monthly budget, so the
+# window under test is the only limit that can decide.
+FREE_WINDOWS = pytest.mark.parametrize(
+    ("window", "other", "refusal"),
+    [
+        ("five_hour", "weekly", "Shared five-hour AI capacity"),
+        ("weekly", "five_hour", "Weekly AI allowance"),
+    ],
+)
+
+
+def free(ledger, other):
+    ledger.usage_policy["free"][f"{other}_budget"] = USAGE_POLICY["free"]["budget"]
+    ledger.activate_free("owner", "one")
+    return ledger.run(ledger.create_run("owner", "one", "codex", "key")["token"])
+
+
+@FREE_WINDOWS
+def test_a_lone_free_request_larger_than_a_mostly_unused_window_is_allowed(
+    ledger, window, other, refusal
+):
+    run = free(ledger, other)
+    hold = USAGE_POLICY["free"][f"{window}_budget"] + 50_000
+    identifier, _ = ledger.reserve(run, "earlier", 20_000)
+    ledger.settle(identifier, 20_000, b"done")
+    # Neither the other window nor the month is near its limit, even counting the whole hold.
+    assert 20_000 + hold < USAGE_POLICY["free"]["budget"]
+    identifier, _ = ledger.reserve(run, "big-hold", hold)
+    ledger.settle(identifier, 5_000, b"done")
+    assert ledger.balance("one")[f"{window}_spent"] == 25_000
+
+
+@FREE_WINDOWS
+def test_a_lone_free_request_is_refused_once_the_window_is_used_up(ledger, window, other, refusal):
+    run = free(ledger, other)
+    budget = USAGE_POLICY["free"][f"{window}_budget"]
+    identifier, _ = ledger.reserve(run, "nearly", budget - 1)
+    ledger.settle(identifier, budget - 1, b"done")
+    identifier, _ = ledger.reserve(run, "last", 1)  # one micro-dollar left: still allowed
+    ledger.settle(identifier, 1, b"done")
+    with pytest.raises(BudgetDenied, match=refusal):
+        ledger.reserve(run, "after", 1)
+    assert ledger.balance("one")[f"{window}_spent"] == budget
+
+
 def test_limit_refusals_are_typed(ledger):
     run = pro(ledger)
     # One request larger than what remains: short, not used up.

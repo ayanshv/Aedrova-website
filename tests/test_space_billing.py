@@ -3,6 +3,7 @@
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
+from threading import Barrier
 
 import pytest
 from sqlalchemy import text
@@ -72,6 +73,28 @@ def test_parallel_subspaces_cannot_overspend_rolling_capacity(ledger):
         results = list(pool.map(attempt, (a, b)))
     assert sum(bool(x) for x in results) == 1
     assert ledger.balance("root")["five_hour_spent"] == 700_000
+
+
+def test_parallel_subspaces_cannot_overspend_the_weekly_window(ledger):
+    # Both requests together fit the five-hour and monthly limits, so only the week can refuse.
+    ledger.usage_policy["annual"].update(weekly_budget=1_000_000, five_hour_budget=4_000_000)
+    a, b = access(ledger, "child-a"), access(ledger, "child-b", user="v")
+    barrier = Barrier(2)
+
+    def attempt(run):
+        barrier.wait(timeout=10)
+        try:
+            return ledger.reserve(run, "charge", 700_000)[0], None
+        except Denied as error:
+            return None, str(error)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        results = list(pool.map(attempt, (a, b)))
+    assert sum(bool(identifier) for identifier, _ in results) == 1
+    refusals = [error for _, error in results if error]
+    assert len(refusals) == 1 and refusals[0].startswith("Weekly AI allowance reached")
+    balance = ledger.balance("root")
+    assert balance["weekly_spent"] == balance["five_hour_spent"] == 700_000
 
 
 def test_rolling_expiry_releases_capacity_without_monthly_reset(ledger):
