@@ -1,9 +1,9 @@
 """Bud model client: one billed run per active stretch of a task, an OpenAI/Azure switch and
 gateway-equal accounting.
 
-Every call reserves the worst case the managed-AI gateway would reserve (encoded request size
-plus 8 KiB as the input bound, and the full output limit) and settles the provider-reported
-cost at the approved `codex` rates. Secrets never appear in errors or logs.
+Every call reserves the worst case the managed-AI gateway would reserve (a conservative token
+estimate of the input, and the full output limit) and settles the provider-reported cost
+at the approved `codex` rates. Secrets never appear in errors or logs.
 """
 
 import hashlib
@@ -15,9 +15,9 @@ from concurrent.futures import TimeoutError as FutureTimeout
 
 import httpx
 
-from aedrova_site import ai_provider, openrouter
+from aedrova_site import ai_provider, openrouter, request_size
 from aedrova_site.bud_tasks import anthropic
-from aedrova_site.gateway import cost
+from aedrova_site.gateway import cost, unfinished_cost
 from aedrova_site.observability import emit
 from aedrova_site.store import Denied
 
@@ -234,20 +234,21 @@ class BudModel:
 
         def priced():
             encoded = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
-            input_bound = len(encoded) + 8192
             amount = math.ceil(
-                (input_bound * input_rate + body[output_key] * model["output_rate"]) / 1_000_000
+                (input_tokens * input_rate + body[output_key] * model["output_rate"]) / 1_000_000
             )
-            return encoded, input_bound, amount
+            return encoded, amount
 
-        encoded, input_bound, amount = priced()
+        input_tokens = request_size.estimate(body)
+        largest = request_size.ceiling(body)
         if routed:
-            model = openrouter.bounded_rates(model, input_bound)
+            model = openrouter.bounded_rates(model, input_tokens)
             input_rate = model["cache_write_rate"]
-            encoded, input_bound, amount = priced()
-            if input_bound + output > model["max_input_tokens"]:
+            if largest + output > model["max_input_tokens"]:
                 raise Denied("This conversation exceeds the model context window.")
-        if input_bound > min(model.get("max_input_tokens", 200_000), limits["input_tokens"]):
+        encoded, amount = priced()
+        window = model.get("max_input_tokens", 200_000)
+        if input_tokens > min(window, limits["input_tokens"]) or largest > window:
             raise Denied(
                 "This task's conversation is too long for the model. Start a smaller task."
             )
@@ -255,11 +256,11 @@ class BudModel:
         spent = self.store.run_spend(runs)
         if spent + amount > limit and (routed or quality_effort or task.get("origin") == "monitor"):
             # Fit the available budget before reserving the call.
-            room = (limit - spent) * 1_000_000 - input_bound * input_rate
+            room = (limit - spent) * 1_000_000 - input_tokens * input_rate
             fits = room // model["output_rate"] if room > 0 else 0
             if fits >= MIN_REPORT_OUTPUT_TOKENS:
                 body[output_key] = min(output, int(fits))
-                encoded, input_bound, amount = priced()
+                encoded, amount = priced()
         if spent + amount > limit:
             raise TaskLimit(TASK_LIMIT)
         if seq is None:
@@ -336,9 +337,15 @@ class BudModel:
                 raise ValueError("Invalid provider usage.")
             complete = not payload.get("error") and payload.get("status") == "completed"
             result = _parse(payload) if complete else None
+            if complete:
+                actual = cost(usage, model)
+            elif payload.get("status") == "incomplete" and not payload.get("error"):
+                actual = unfinished_cost(usage, model)
+            else:
+                actual = None
             self.store.settle(
                 identifier,
-                cost(usage, model) if complete else None,
+                actual,
                 raw if complete else None,
                 usage,
             )

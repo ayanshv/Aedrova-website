@@ -678,9 +678,9 @@ def test_large_harness_uses_provider_count_before_reservation(
 
     monkeypatch.setattr("aedrova_site.gateway.httpx.AsyncClient", Provider)
     body = (
-        {"input": "x" * 200000}
+        {"input": "7" * 200000}
         if provider == "codex"
-        else {"messages": [{"role": "user", "content": "x" * 200000}]}
+        else {"messages": [{"role": "user", "content": "7" * 200000}]}
     )
     path = (
         "/gateway/codex/v1/responses" if provider == "codex" else "/gateway/claude_code/v1/messages"
@@ -704,7 +704,7 @@ def test_count_failure_never_starts_generation(client, monkeypatch, mode):
     )
     response = client.post(
         "/gateway/codex/v1/responses",
-        json={"input": "x" * 200000},
+        json={"input": "7" * 200000},
         headers={"Authorization": "Bearer " + access["token"]},
     )
     assert response.status_code == 403

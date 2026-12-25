@@ -9,6 +9,7 @@ import pytest
 from cryptography.fernet import Fernet
 from sqlalchemy import text
 
+from aedrova_site import request_size
 from aedrova_site.bud_tasks.model import BudModel, TaskLimit
 from aedrova_site.config import Config
 from aedrova_site.gateway import cost
@@ -155,7 +156,7 @@ def test_openai_request_shape_and_settles_cost(ledger):
     assert len(rows) == 1
     reserved = math.ceil(
         (
-            (len(request.content) + 8192) * MODEL["input_rate"]
+            request_size.estimate(json.loads(request.content)) * MODEL["input_rate"]
             + free_output(ledger) * MODEL["output_rate"]
         )
         / 1_000_000
@@ -382,7 +383,10 @@ def test_output_limit_is_clamped_to_the_plan(ledger, monkeypatch):
     request = recorder.requests[0]
     assert json.loads(request.content)["max_output_tokens"] == 1000
     expected = math.ceil(
-        ((len(request.content) + 8192) * MODEL["input_rate"] + 1000 * MODEL["output_rate"])
+        (
+            request_size.estimate(json.loads(request.content)) * MODEL["input_rate"]
+            + 1000 * MODEL["output_rate"]
+        )
         / 1_000_000
     )
     assert inference_rows(ledger)[0]["amount"] == expected
@@ -391,11 +395,11 @@ def test_output_limit_is_clamped_to_the_plan(ledger, monkeypatch):
 @pytest.mark.parametrize(
     "transport",
     [
-        lambda request: httpx.Response(200, json={**RESPONSE, "status": "incomplete"}),
+        lambda request: httpx.Response(200, json={**RESPONSE, "status": "failed"}),
         lambda request: httpx.Response(200, content=b"{not json"),
         lambda request: (_ for _ in ()).throw(httpx.ReadTimeout("slow", request=request)),
     ],
-    ids=["incomplete", "bad-json", "read-timeout"],
+    ids=["failed", "bad-json", "read-timeout"],
 )
 def test_uncertain_results_charge_the_full_reservation(ledger, transport):
     model = BudModel(config(), ledger, transport=httpx.MockTransport(transport))
@@ -496,9 +500,9 @@ def test_monitor_call_reserves_a_short_answer(ledger):
     request = recorder.requests[0]
     body = json.loads(request.content)
     assert body["max_output_tokens"] == min(1500, free_output(ledger))
-    encoded = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
     expected = math.ceil(
-        ((len(encoded) + 8192) * MODEL["input_rate"] + 1500 * MODEL["output_rate"]) / 1_000_000
+        (request_size.estimate(body) * MODEL["input_rate"] + 1500 * MODEL["output_rate"])
+        / 1_000_000
     )
     assert inference_rows(ledger)[0]["amount"] == expected
     assert expected * 2 < Config().bud_monitor_report_budget_microusd  # well under the cap
