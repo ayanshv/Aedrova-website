@@ -13,7 +13,7 @@ from fastapi import Request
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.responses import Response, StreamingResponse
 
-from aedrova_site import ai_provider, openrouter, request_size
+from aedrova_site import ai_provider, known_input, openrouter, request_size
 from aedrova_site.observability import emit
 from aedrova_site.store import Denied, account_billing_key
 
@@ -507,6 +507,10 @@ async def inference(request: Request, provider, config, store, identity, *, comp
         body[output_key] = output
     encoded = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
     input_tokens = request_size.estimate(body)
+    if not compact and not searching:
+        known = await asyncio.to_thread(known_input.tokens, store, run, model["id"], body)
+        if known is not None:
+            input_tokens = min(input_tokens, known)
     # Hosted search adds page text to the input later, so its hold keeps the larger byte count.
     held_input = len(encoded) + 8192 if searching else input_tokens
     window = model.get("max_input_tokens", 200_000)

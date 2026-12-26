@@ -8,7 +8,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from cryptography.fernet import Fernet
-from sqlalchemy import create_engine, event, exc, inspect, text
+from sqlalchemy import bindparam, create_engine, event, exc, inspect, text
 
 from aedrova_site import budgets, promotion
 from aedrova_site.policy import LEGACY_PLAN_POLICY, PLAN_TIERS
@@ -1262,6 +1262,24 @@ class Store:
         if company * 100 >= self.company_budget * budgets.ALERTS[0]:
             self.budget_health()
         return identifier, None
+
+    def counted_input(self, run, model, hashes):
+        """The provider's usage for finished requests of this run, by request hash."""
+        names = {digest(run["id"] + value): value for value in hashes}
+        query = text(
+            "SELECT i.id,d.usage FROM inference i "
+            "JOIN inference_details d ON d.id=i.id "
+            "JOIN runs r ON r.id=i.run_id "
+            "WHERE i.id IN :ids AND i.run_id=:run AND r.user_id=:user "
+            "AND i.state='completed' AND d.model=:model"
+        ).bindparams(bindparam("ids", expanding=True))
+        with self.single() as db:
+            rows = db.execute(
+                query,
+                {"ids": list(names), "run": run["id"], "user": run["user_id"], "model": model},
+            ).all()
+        found = {names[identifier]: json.loads(usage) for identifier, usage in rows}
+        return {value: usage for value, usage in found.items() if isinstance(usage, dict)}
 
     def settle(self, identifier, actual, response=None, usage=None):
         usage = usage or {}

@@ -36,6 +36,9 @@ PIECES = re.compile(
 IMAGE_PATCH = 28
 IMAGE_MULTIPLIER = 1.2
 IMAGE_MINIMUM = 2500
+# A model's private reasoning comes back encrypted, and is billed as the reasoning inside it. In
+# saved builds that was one token for every 28 to 104 characters.
+SEALED_CHARACTERS = 3
 PNG_PREFIX = "data:image/png;base64,"
 PNG_HEADER = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
 
@@ -77,6 +80,23 @@ def image_tokens(item):
     return max(IMAGE_MINIMUM, math.ceil(patches * IMAGE_MULTIPLIER))
 
 
+def sealed_tokens(value):
+    return math.ceil(len(value) / SEALED_CHARACTERS)
+
+
+def sealed(item):
+    """The tokens counted for the encrypted reasoning in one history item."""
+    if not isinstance(item, dict) or item.get("type") != "reasoning":
+        return 0
+    value = item.get("encrypted_content")
+    return sealed_tokens(value) if isinstance(value, str) else 0
+
+
+def added(items):
+    """The estimate for history items on their own, without the fixed allowance."""
+    return estimate({"input": items}) - FIXED_TOKENS
+
+
 def estimate(body):
     """A conservative token count for a request body."""
     total = FIXED_TOKENS
@@ -91,8 +111,12 @@ def estimate(body):
             if image is not None:
                 total += image
                 continue
+            private = sealed(value)
             for key, item in value.items():
                 total += VALUE_TOKENS + text_tokens(key)
+                if private and key == "encrypted_content":
+                    total += VALUE_TOKENS + private
+                    continue
                 stack.append(item)
         elif isinstance(value, list):
             stack.extend(value)
