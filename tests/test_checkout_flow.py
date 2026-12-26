@@ -497,3 +497,30 @@ def test_provisioner_only_creates_approved_test_prices_and_reuses_lookup(tmp_pat
     assert renames == [("price_power_annual", "Aedrova Teams · per person")]
     with pytest.raises(ValueError, match="Only Stripe test"):
         provision(Config(stripe_key="sk_live_fixture"), output)
+
+
+@pytest.mark.parametrize("individual_billing", [False, True])
+def test_the_balance_shows_the_plan_that_a_run_is_charged_to(client, individual_billing):
+    """A paid person's work is charged to their own plan, so that is the plan to show."""
+    store = client.app.state.store
+    client.app.state.config.personal_billing_enabled = individual_billing
+    store.personal_billing_enabled = individual_billing
+    now = int(time.time())
+    store.customer("space-a", "cus_a")
+    before = client.get("/api/balance/space-a").json()
+    assert not before.get("personal")
+    account = account_billing_key("user-a")
+    store.customer(account, "cus_individual")
+    store.subscription(
+        "evt_seat", "cus_individual", "sub_seat", "pro_monthly", "active",
+        now - 60, now + 30 * 24 * 3600, PLAN_POLICY["pro_monthly"],
+    )  # fmt: skip
+
+    run = store.run(store.create_run("user-a", "space-a", "codex", "seat-run-1")["token"])
+    reservation, _ = store.reserve(run, "first", 10_000)
+    store.settle(reservation, 10_000)
+
+    shown = client.get("/api/balance/space-a").json()
+    assert run["billing_workspace"] == account
+    assert (shown["plan"], shown["personal"]) == ("monthly", True)
+    assert shown["monthly_spent"] == 10_000
