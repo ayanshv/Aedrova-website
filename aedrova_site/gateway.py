@@ -13,7 +13,7 @@ from fastapi import Request
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.responses import Response, StreamingResponse
 
-from aedrova_site import ai_provider, openrouter
+from aedrova_site import ai_provider, openrouter, request_size
 from aedrova_site.observability import emit
 from aedrova_site.store import Denied, account_billing_key
 
@@ -112,8 +112,18 @@ def searches(result, streaming):
     return min(count, WEB_SEARCH_CALLS)
 
 
+def unfinished_cost(usage, model):
+    """The reported cost of a reply that was cut off, or None to keep the full hold.
+
+    A cut-off reply normally reports final usage. A zero is treated as missing: input was sent,
+    so something was billed.
+    """
+    return cost(usage, model) or None
+
+
 def usage_from_events(data, provider):
-    usage, completed = {}, False
+    """A stream's usage and how it ended: "completed", "incomplete" (cut off) or "" (unknown)."""
+    usage, ended = {}, ""
     for line in data.decode("utf-8", errors="replace").splitlines():
         if not line.startswith("data: "):
             continue
@@ -124,11 +134,11 @@ def usage_from_events(data, provider):
         if not isinstance(event, dict):
             raise ValueError("Invalid provider event.")
         kind = event.get("type")
-        if provider == "codex" and kind == "response.completed":
+        if provider == "codex" and kind in ("response.completed", "response.incomplete"):
             response = event.get("response", {})
             if not isinstance(response, dict):
                 raise ValueError("Invalid provider completion.")
-            usage, completed = response.get("usage", {}), True
+            usage, ended = response.get("usage") or {}, kind.removeprefix("response.")
         elif provider == "claude_code":
             if kind == "message_start":
                 message = event.get("message", {})
@@ -142,8 +152,8 @@ def usage_from_events(data, provider):
                     raise ValueError("Invalid provider usage.")
                 usage.update(update)
             elif kind == "message_stop":
-                completed = True
-    return usage, completed
+                ended = "completed"
+    return usage, ended
 
 
 def requested_effort(body):
@@ -496,14 +506,20 @@ async def inference(request: Request, provider, config, store, identity, *, comp
     else:
         body[output_key] = output
     encoded = json.dumps(body, sort_keys=True, separators=(",", ":")).encode()
-    input_bound = len(encoded) + 8192
-    context_limit = min(model.get("max_input_tokens", 200_000), limits["input_tokens"])
+    input_tokens = request_size.estimate(body)
+    # Hosted search adds page text to the input later, so its hold keeps the larger byte count.
+    held_input = len(encoded) + 8192 if searching else input_tokens
+    window = model.get("max_input_tokens", 200_000)
     if run.get("route"):
-        context_limit = min(context_limit, model["max_input_tokens"] - output)
-        model = openrouter.bounded_rates(model, input_bound)
-    elif input_bound > context_limit:
-        input_bound = await counted_input(body, provider, headers, config)
-    if input_bound > context_limit:
+        window -= output
+    context_limit = min(window, limits["input_tokens"])
+    too_large = input_tokens > context_limit or request_size.ceiling(body) > window
+    if run.get("route"):
+        model = openrouter.bounded_rates(model, input_tokens)
+    elif too_large:
+        held_input = await counted_input(body, provider, headers, config)
+        too_large = held_input > context_limit
+    if too_large:
         raise Denied(
             "This request exceeds the beta model context limit. "
             "Narrow the build or start a fresh run."
@@ -511,7 +527,7 @@ async def inference(request: Request, provider, config, store, identity, *, comp
 
     reserve = math.ceil(
         (
-            input_bound
+            held_input
             * (
                 model["input_rate"] * 2
                 if provider == "claude_code"
@@ -536,8 +552,14 @@ async def inference(request: Request, provider, config, store, identity, *, comp
     if cached is not None:
         return Response(cached, media_type=media)
 
-    def actual_cost(usage, complete, result):
-        amount = cost(usage, model) if complete else None
+    def actual_cost(usage, ended, result):
+        # Without final usage the provider may have billed the whole reply: many keep writing
+        # after a disconnect. The full hold covers that, so it stands.
+        amount = None
+        if ended == "completed":
+            amount = cost(usage, model)
+        elif ended == "incomplete":
+            amount = unfinished_cost(usage, model)
         if amount is not None and searching:
             amount += searches(result, streaming) * WEB_SEARCH_MICROUSD
         return amount
@@ -598,23 +620,28 @@ async def inference(request: Request, provider, config, store, identity, *, comp
                         if await request.is_disconnected():
                             raise Denied("The local agent disconnected.")
             if streaming:
-                usage, complete = usage_from_events(bytes(result), provider)
+                usage, ended = usage_from_events(bytes(result), provider)
             else:
                 response = json.loads(result)
                 if not isinstance(response, dict):
                     raise ValueError("Invalid provider response.")
                 openrouter.check_identity(response, model)
                 usage = response.get("usage", {})
-                complete = not response.get("error") and (
-                    provider != "codex"
-                    or response.get("status") == "completed"
-                    or (compact and response.get("object") == "response.compaction")
-                )
+                ended = ""
+                if not response.get("error"):
+                    if (
+                        provider != "codex"
+                        or response.get("status") == "completed"
+                        or (compact and response.get("object") == "response.compaction")
+                    ):
+                        ended = "completed"
+                    elif response.get("status") == "incomplete":
+                        usage, ended = usage or {}, "incomplete"
             await asyncio.to_thread(
                 store.settle,
                 identifier,
-                actual_cost(usage, complete, result),
-                bytes(result) if complete else None,
+                actual_cost(usage, ended, result),
+                bytes(result) if ended == "completed" else None,
                 usage,
             )
             settled = True
@@ -622,7 +649,7 @@ async def inference(request: Request, provider, config, store, identity, *, comp
                 "ai_settled",
                 provider=provider,
                 model=model["id"],
-                complete=complete,
+                complete=ended == "completed",
                 input_tokens=usage.get("input_tokens")
                 if type(usage.get("input_tokens")) is int
                 else None,
@@ -651,10 +678,10 @@ async def inference(request: Request, provider, config, store, identity, *, comp
                 yield b'{"error":{"message":"Managed model connection interrupted."}}'
         finally:
             if not settled:
-                usage, complete = {}, False
+                usage, ended = {}, ""
                 if streaming and len(result) <= 16 * 1024 * 1024:
                     try:
-                        usage, complete = usage_from_events(bytes(result), provider)
+                        usage, ended = usage_from_events(bytes(result), provider)
                     except (ValueError, RecursionError):
                         pass
                 # Codex can close as soon as it reads the terminal event. If it arrived,
@@ -664,8 +691,8 @@ async def inference(request: Request, provider, config, store, identity, *, comp
                         asyncio.to_thread(
                             store.settle,
                             identifier,
-                            actual_cost(usage, complete, result),
-                            bytes(result) if complete else None,
+                            actual_cost(usage, ended, result),
+                            bytes(result) if ended == "completed" else None,
                             usage if isinstance(usage, dict) else {},
                         )
                     )
