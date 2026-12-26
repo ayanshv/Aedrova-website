@@ -7,11 +7,36 @@ import math
 from starlette.datastructures import MutableHeaders
 from starlette.responses import JSONResponse
 
-from aedrova_site import discovery
+from aedrova_site import discovery, plain_text
+
+MALFORMED = "Malformed request or excessive nesting. Check your input."
+CONTROL_CHARACTER = (
+    "Malformed request: a field holds a hidden control character. Remove it and send it again."
+)
+
+
+class ControlCharacter(ValueError):
+    pass
 
 
 def reject_constant(_value):
     raise ValueError("Non-finite JSON number")
+
+
+def strings_with_controls(value):
+    """True when any key or value holds a control character. The value is already bounded."""
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            if plain_text.unsafe(item):
+                return True
+        elif isinstance(item, dict):
+            pending.extend(item.keys())
+            pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+    return False
 
 
 class BodyLimit:
@@ -65,15 +90,17 @@ class BodyLimit:
         chunks.clear()
         headers = dict(scope.get("headers", []))
         media_type = headers.get(b"content-type", b"").split(b";", 1)[0].strip().lower()
+        gateway = scope["path"].startswith("/gateway/")
         if (
             media_type == b"application/json"
             or (media_type.startswith(b"application/") and media_type.endswith(b"+json"))
-            or scope["path"].startswith("/gateway/")
+            or gateway
         ):
             try:
                 value = json.loads(body, parse_constant=reject_constant)
                 pending = [(value, 0)]
                 count = 0
+                unsafe = False
                 while pending:
                     item, depth = pending.pop()
                     count += 1
@@ -81,19 +108,25 @@ class BodyLimit:
                         raise ValueError("Non-finite JSON number")
                     if depth > 64 or count > 20000:
                         raise ValueError("structure")
-                    if isinstance(item, str) and any(
-                        ord(c) < 32 and c not in "\t\n\r" for c in item
-                    ):
-                        raise ValueError("control")
+                    if isinstance(item, str) and plain_text.UNSAFE.search(item):
+                        unsafe = True
                     if isinstance(item, dict):
                         pending.extend((entry, depth + 1) for entry in item.keys())
                         pending.extend((entry, depth + 1) for entry in item.values())
                     elif isinstance(item, list):
                         pending.extend((entry, depth + 1) for entry in item)
-            except (ValueError, RecursionError, UnicodeError):
-                gateway = scope["path"].startswith("/gateway/")
+                if unsafe:
+                    # What a command printed may hold them. Everything else stays strict.
+                    if gateway:
+                        value, changed = plain_text.clean_request(value)
+                        if changed:
+                            body = plain_text.dump(value)
+                    if strings_with_controls(value):
+                        raise ControlCharacter
+            except (ValueError, RecursionError, UnicodeError) as error:
+                refused = isinstance(error, ControlCharacter)
                 await JSONResponse(
-                    {"error": "Malformed request or excessive nesting. Check your input."},
+                    {"error": CONTROL_CHARACTER if refused else MALFORMED},
                     status_code=403 if gateway else 422,
                     headers={"Cache-Control": "no-store"},
                 )(scope, receive, send)
