@@ -174,7 +174,10 @@ def test_csrf_workspace_checks_and_no_paid_checkout(tmp_path, clock, monkeypatch
 
     app.state.identity.require = require
     app.state.identity.user = lambda token: {"id": "owner"}
-    app.state.identity.billing_context = lambda token, w: {"billing_workspace": w}
+    app.state.identity.billing_context = lambda token, w: {
+        "billing_workspace": w,
+        "user_id": "owner",
+    }
     with TestClient(app) as client:
         client.cookies.set("aedrova_session", "browser")
         assert client.post("/api/free/one").status_code == 403

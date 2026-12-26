@@ -957,11 +957,8 @@ def create_app(config=None):
         context = identity.billing_context(token, workspace)
         try:
             root = context["billing_workspace"]
-            capacity = (
-                store.member_balance(workspace, context["user_id"], root)
-                if config.personal_billing_enabled
-                else store.balance(root)
-            )
+            # The same choice a run makes, so this is always the plan that gets charged.
+            capacity = store.member_balance(workspace, context["user_id"], root)
             return {
                 **capacity,
                 **context,
