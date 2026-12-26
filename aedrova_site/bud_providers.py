@@ -8,7 +8,13 @@ from uuid import UUID
 
 import httpx
 
+from aedrova_site.credential_patterns import credential_rules
 from aedrova_site.store import Denied
+
+
+class ProviderBusy(Denied):
+    """A rate limit, timeout or outage: asking the same provider again now will not help."""
+
 
 RETIRED = frozenset({"instagram", "tiktok"})
 
@@ -432,40 +438,123 @@ def notion_line(block):
     return NOTION_PREFIXES.get(kind, "") + text
 
 
+def notion_results(data):
+    """The list in a Notion response; a missing or malformed one is never an empty page."""
+    results = data.get("results")
+    if not isinstance(results, list) or any(not isinstance(row, dict) for row in results):
+        raise Denied("Notion returned an incomplete response. Retry shortly.")
+    return results
+
+
+def notion_state(requests, blocks):
+    """Budgets for one page. ``gaps`` collects, in order, what the read left out."""
+    return {
+        "requests": requests,
+        "blocks": blocks,
+        "limits": {"requests": requests, "blocks": blocks},
+        "seen": set(),
+        "gaps": {},
+    }
+
+
+def notion_spent(state):
+    """True, with the gap noted, when a budget is used up and there is still more to read."""
+    for budget in ("requests", "blocks"):
+        if state[budget] <= 0:
+            state["gaps"][f"content past {state['limits'][budget]} {budget} was not read"] = True
+            return True
+    return False
+
+
 def notion_blocks(get, headers, block_id, state, depth=0):
     """Read a page's blocks with pagination and nesting, inside fixed request/block budgets."""
-    lines, pages, cursor = [], [], None
-    while state["requests"] > 0 and state["blocks"] > 0:
+    lines, pages, cursor, cursors = [], [], None, set()
+    while not notion_spent(state):
         state["requests"] -= 1
         url = "https://api.notion.com/v1/blocks/" + block_id + "/children?page_size=100"
         if cursor:
             url += "&start_cursor=" + quote(cursor, safe="")
         data = get(url, headers=headers)
-        for block in data.get("results", []):
+        for block in notion_results(data):
+            try:
+                identifier = str(UUID(str(block.get("id", ""))))
+            except ValueError:
+                identifier = None
+            if identifier in state["seen"]:
+                continue  # Notion repeated itself; the text is already here
             if state["blocks"] <= 0:
-                break
+                break  # the loop condition notes the gap
             state["blocks"] -= 1
             line = notion_line(block)
             if line:
                 lines.append("  " * depth + line)
-            try:
-                identifier = str(UUID(str(block.get("id", ""))))
-            except ValueError:
+            if identifier is None:
+                if block.get("has_children") or block.get("type") == "child_page":
+                    state["gaps"]["Notion sent an incomplete response"] = True
                 continue
+            state["seen"].add(identifier)
             if block.get("type") == "child_page":
                 title = str(block.get("child_page", {}).get("title", ""))[:200] or "Untitled page"
                 pages.append((identifier, title))
-            elif (
-                block.get("has_children")
-                and depth < 3
-                and block.get("type") not in {"child_database", "unsupported"}
-            ):
-                inner, _ = notion_blocks(get, headers, identifier, state, depth + 1)
+            elif block.get("has_children") and block.get("type") not in {
+                "child_database",
+                "unsupported",
+            }:
+                if depth >= 3:
+                    state["gaps"]["content nested past three levels was not read"] = True
+                    continue
+                inner, nested = notion_blocks(get, headers, identifier, state, depth + 1)
                 lines.extend(inner)
-        cursor = data.get("next_cursor")
-        if not data.get("has_more") or not isinstance(cursor, str) or not cursor:
-            break
+                pages.extend(nested)
+        else:
+            if not data.get("has_more"):
+                break
+            cursor = data.get("next_cursor")
+            if not isinstance(cursor, str) or not cursor:
+                state["gaps"]["Notion sent an incomplete response"] = True
+                break
+            if cursor in cursors:
+                state["gaps"]["Notion repeated the same position, so reading stopped"] = True
+                break
+            cursors.add(cursor)
     return lines, pages
+
+
+def notion_sub_pages(get, headers, sub_pages, state):
+    """The first five sub-pages, and notes on what was left out. One failing never loses the rest,
+    except an expired sign-in, which fails every read."""
+    children, notes, tried = [], [], 0
+    for identifier, title in sub_pages[:5]:
+        if state["requests"] < 3:
+            break
+        state["requests"] -= 3
+        tried += 1
+        name, own = f'Sub-page "{title}": ', notion_state(3, 80)
+        try:
+            inner, deeper = notion_blocks(get, headers, identifier, own)
+        except ProviderBusy as error:
+            notes.append(name + "could not be read. " + str(error))
+            break
+        except Denied as error:
+            if str(error) == "Needs authorization":
+                raise
+            notes.append(name + "could not be read. " + str(error))
+            continue
+        except (AttributeError, TypeError):
+            notes.append(name + "could not be read. Unsupported provider response.")
+            continue
+        text = "\n".join(inner)
+        children.append({"title": title, "text": text[:5000]})
+        notes.extend(name + gap for gap in own["gaps"])
+        if len(text) > 5000:
+            notes.append(name + "text past 5,000 characters was cut")
+        if deeper:
+            count = f"{len(deeper)} page{'s' if len(deeper) > 1 else ''}"
+            notes.append(name + count + " inside it not read")
+    unread = len(sub_pages) - tried
+    if unread:
+        notes.append(f"{unread} sub-page{'s were' if unread > 1 else ' was'} not read")
+    return children, notes
 
 
 def descriptor(key):
@@ -571,7 +660,7 @@ class ReadProvider:
                 if response.status_code in {403, 404}:
                     raise Denied("Permission issue")
                 if response.status_code == 429:
-                    raise Denied("Provider rate limit reached. Try again later.")
+                    raise ProviderBusy("Provider rate limit reached. Try again later.")
                 response.raise_for_status()
                 payload = bytearray()
                 for block in response.iter_bytes():
@@ -585,7 +674,7 @@ class ReadProvider:
         except Denied:
             raise
         except (httpx.HTTPError, ValueError):
-            raise Denied("The provider is temporarily unavailable. Retry shortly.") from None
+            raise ProviderBusy("The provider is temporarily unavailable. Retry shortly.") from None
 
     def execute(self, token, resource, tool, *, oauth=False):
         try:
@@ -631,9 +720,8 @@ class ReadProvider:
                             "id": str(page.get("id", ""))[:40],
                             "last_edited": str(page.get("last_edited_time", ""))[:30],
                         }
-                        for page in found.get("results", [])[:25]
-                        if isinstance(page, dict)
-                        and not (page.get("archived") or page.get("in_trash"))
+                        for page in notion_results(found)[:25]
+                        if not (page.get("archived") or page.get("in_trash"))
                     ]
                 }
                 source = "https://www.notion.so/"
@@ -642,27 +730,25 @@ class ReadProvider:
                 page = get("https://api.notion.com/v1/pages/" + resource, headers=headers)
                 if page.get("id", "").replace("-", "") != resource.replace("-", ""):
                     raise Denied("Notion returned a different page.")
-                state = {"requests": 18, "blocks": 300}
+                state = notion_state(18, 300)
                 lines, sub_pages = notion_blocks(get, headers, resource, state)
-                children = []
-                for identifier, title in sub_pages[:5]:
-                    if state["requests"] < 3:
-                        break
-                    state["requests"] -= 3
-                    inner, _ = notion_blocks(
-                        get, headers, identifier, {"requests": 3, "blocks": 80}, 0
-                    )
-                    children.append({"title": title, "text": "\n".join(inner)[:5000]})
+                children, notes = notion_sub_pages(get, headers, sub_pages, state)
                 text = "\n".join(lines)
+                left_out = ["This page: " + gap for gap in state["gaps"]] + notes
+                if len(text) > 20000:
+                    left_out.insert(0, "This page: text past 20,000 characters was cut")
                 records = {
                     "title": [notion_title(page)],
+                    # Before the text: a Bud's tool loop may cut a long result short.
+                    "truncated": bool(left_out),
+                    "left_out": left_out,
                     "text": text[:20000],
                     "sub_pages": children,
-                    "truncated": len(text) > 20000 or state["blocks"] <= 0 or len(sub_pages) > 5,
                 }
                 source = "https://www.notion.so/" + resource.replace("-", "")
                 coverage = (
-                    "Up to 300 blocks nested three levels deep and the first 5 sub-pages; "
+                    "Up to 300 blocks nested three levels deep and the first 5 sub-pages, "
+                    "up to 80 blocks each; "
                     "databases, images and files are not read"
                 )
         elif self.key == "figma":
@@ -751,11 +837,15 @@ class ReadProvider:
         serialized = json.dumps(records, ensure_ascii=False)
         if len(serialized.encode()) > 64 * 1024:
             raise Denied("The selected evidence is too large.")
-        if token in serialized or re.search(
-            r"(?:gh[pousr]_[A-Za-z0-9]{20,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]+|"
-            r"sk-[A-Za-z0-9_-]{20,}|(?:sbp|ntn|figd)_[A-Za-z0-9_-]{20,}|"
-            r"-----BEGIN .*PRIVATE KEY)",
-            serialized,
+        if (
+            token in serialized
+            or credential_rules(serialized.encode())
+            or re.search(
+                r"(?:gh[pousr]_[A-Za-z0-9]{20,}|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]+|"
+                r"sk-[A-Za-z0-9_-]{20,}|(?:sbp|ntn|figd)_[A-Za-z0-9_-]{20,}|"
+                r"-----BEGIN .*PRIVATE KEY)",
+                serialized,
+            )
         ):
             raise Denied("Sensitive provider content was withheld.")
         return {"records": records, "source": source, "coverage": coverage, "untrusted": True}
